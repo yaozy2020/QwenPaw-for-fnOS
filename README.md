@@ -134,6 +134,8 @@
 
 ## 开发与验证
 
+在 GitHub 的 **Actions → CI** 中可以分别查看仓库检查、前端、Chromium Gateway、Rust 和运行时回归的结果。五项全部通过后，`candidate` 才构建并审计未签名 FPK。需要在 fnOS 上验收该提交时，可从该次运行的 **Artifacts** 下载 `qwenpaw-candidate-<提交 SHA>`，其中包含 FPK、SHA-256 校验文件和 fnpack 工具记录，保留 14 天。
+
 生产管理核心使用 Rust（`supervisor/`），控制台前端使用 Vue 3 + TypeScript（`web/src/`，Vite 构建时预编译为静态单页），fnOS `cmd/*` 仅作生命周期薄入口转发；QwenPaw 本体不在本仓库内。
 
 ```bash
@@ -163,7 +165,7 @@ bash build.sh
 
 每次运行 `build.sh` 都从飞牛开发者文档选取版本号最高的 Linux amd64 正式版 `fnpack`，从官方 CDN 下载并核对工具自报版本。无法确认最新版时构建终止。工具版本、下载地址和实测 SHA-256 写入产物旁的 `.fpk.fnpack.json`。2026-11-19 发布的 1.3.3 下载件 SHA-256 为 `1464d6aa9b995ebecb263c5ec60f0f4a7cbf45e0ce887836755fd65abd647d1e`，脚本另行核对此值。后续新版本自动取自同一官方渠道。[官方下载页](https://developer.fnnas.com/docs/cli/fnpack/) · [更新日志](https://developer.fnnas.com/docs/update-log/)
 
-`bash build.sh` 默认使用 `fnpack` 已导入的开发者证书签名，也可用 `FNPACK_KEY` 和 `FNPACK_CERT` 指定私钥与证书文件。Release 从 GitHub Secrets `FNPACK_KEY_PEM` 和 `FNPACK_CERT_PEM` 读取 PEM 内容，两次构建核对相同的工具版本与摘要，对原始签名包做内容审计和整包 SHA-256 比对。仅本地调试可用 `FPK_MODE=debug bash build.sh`，该模式传入 `--nosign` 并对归档做可复现处理，生成 `-debug.fpk`。1.3.3 的调试包已通过本地双构建和内容审计；正式签名包的内容审计与整包可复现性仍待用有效开发者证书验证。
+`bash build.sh` 默认使用 `fnpack` 已导入的开发者证书签名，也可用 `FNPACK_KEY` 和 `FNPACK_CERT` 指定私钥与证书文件。Release 从 GitHub Secrets `FNPACK_KEY_PEM` 和 `FNPACK_CERT_PEM` 读取 PEM 内容，两次构建核对相同的工具版本与摘要，对原始签名包做内容审计和整包 SHA-256 比对。本地调试和 CI 候选包使用 `FPK_MODE=debug bash build.sh`，该模式传入 `--nosign` 并对归档做可复现处理，生成 `-debug.fpk`。1.3.3 的调试包已通过本地双构建和内容审计；正式签名包的内容审计与整包可复现性仍待用有效开发者证书验证。
 
 ## 反馈与许可证
 

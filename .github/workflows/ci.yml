@@ -71,6 +71,15 @@ jobs:
           python3 -B scripts/test-console-static-runner.py
           python3 scripts/run-console-static-tests.py
 
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+
       - name: Setup web toolchain (npm ci,锁文件一致性)
         # 默认走官方 registry:硬编码国内镜像会让境外 runner 变慢甚至失败,
         # 也会掩盖上游包缺失的真实故障。需要镜像时用仓库变量覆盖即可。
@@ -91,11 +100,6 @@ jobs:
       - name: Frontend strict typecheck
         run: npm run typecheck --prefix web
 
-      - name: Chromium Gateway UDS E2E delivery gate
-        run: |
-          sudo -E env "PATH=$PATH" npm run test:e2e:gateway --prefix web
-          sudo chown -R "$(id -u):$(id -g)" supervisor/target
-
       - name: Build release binaries for runtime regressions
         run: cargo build --locked --release --manifest-path supervisor/Cargo.toml
 
@@ -109,9 +113,32 @@ jobs:
           grep -q "QwenPaw 控制台" web/dist/index.html
           grep -q "/app/qwenpaw/api" web/dist/index.html
           grep -q "statusCardMount" web/dist/index.html
-          ! grep -q "api.cgi\|index.cgi" web/dist/index.html
+          if grep -F -e 'api.cgi' -e 'index.cgi' web/dist/index.html >/dev/null; then
+            echo '::error::控制台构建产物仍引用 CGI 入口'
+            exit 1
+          fi
           test ! -e app/ui/api.cgi
           test ! -e app/ui/index.cgi
+
+  gateway:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/build/playwright-browsers
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Install web dependencies
+        env:
+          NPM_REGISTRY: ${{ vars.NPM_REGISTRY || 'https://registry.npmjs.org' }}
+        run: npm ci --prefix web --registry="$NPM_REGISTRY" --no-audit --no-fund
+      - name: Install Chromium and system dependencies
+        working-directory: web
+        run: npx playwright install --with-deps chromium
+      - name: Chromium Gateway UDS E2E delivery gate
+        run: sudo -E env "PATH=$PATH" npm run test:e2e:gateway --prefix web
 
   rust:
     runs-on: ubuntu-24.04
@@ -136,45 +163,49 @@ jobs:
       - name: cargo clippy --locked (warnings = errors)
         run: cargo clippy --locked --all-targets -- -D warnings
 
-      - name: cargo build --locked --release
-        run: cargo build --locked --release
+  runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Build release binaries for runtime regressions
+        id: binaries
+        working-directory: supervisor
+        run: |
+          cargo build --locked --release
+          test -x target/release/qwenpaw-supervisor
+          test -x target/release/qwenpaw-test-runtime
+          file target/release/qwenpaw-supervisor
+          sha256sum target/release/qwenpaw-supervisor target/release/qwenpaw-test-runtime
 
-      # 这两项需要刚构建的 release supervisor/test-runtime 与真实 venv；
-      # 故与 lint 分开在产物就绪后显式执行，不提供静默 skip。
+      # 各回归复用同一组二进制。前一项失败仍执行其余项，失败会阻断候选包。
       - name: Platform callback regression
-        working-directory: .
+        if: ${{ !cancelled() && steps.binaries.outcome == 'success' }}
         run: python3 scripts/test-platform-callbacks.py
 
       - name: Real venv runtime contract
-        working-directory: .
+        if: ${{ !cancelled() && steps.binaries.outcome == 'success' }}
         run: python3 scripts/test-runtime-venv-contract.py
 
-      - name: Binary sanity
-        run: |
-          test -x target/release/qwenpaw-supervisor
-          file target/release/qwenpaw-supervisor
-          sha256sum target/release/qwenpaw-supervisor
-
-      - name: Build instrumented supervisor for crash injection
-        working-directory: .
-        run: CARGO_TARGET_DIR="$PWD/supervisor/target/test-hooks" cargo build --locked --release --features test-hooks --bin qwenpaw-supervisor --manifest-path supervisor/Cargo.toml
-
-      # 真实 SIGKILL 故障注入:逐个中断点杀进程,重启后验证自愈。
-      # 单元测试只验证纯函数语义,这条才真正覆盖"断电/被 KILL"的磁盘状态。
-      - name: Venv transaction crash-injection (7 real SIGKILL points)
-        working-directory: .
-        run: bash scripts/test-venv-recovery.sh
-
       - name: Supervisor API and configuration transactions
-        working-directory: .
+        if: ${{ !cancelled() && steps.binaries.outcome == 'success' }}
         run: python3 scripts/test-supervisor-api.py
 
       - name: Gateway disconnected mutation recovery
-        working-directory: .
+        if: ${{ !cancelled() && steps.binaries.outcome == 'success' }}
         run: sudo -E env "PATH=$PATH" python3 scripts/test-gateway-uds.py GatewayUDSTests.test_disconnected_configuration_retains_gate_until_rollback
 
+      - name: Build instrumented supervisor for crash injection
+        id: hooks
+        if: ${{ !cancelled() && steps.binaries.outcome == 'success' }}
+        run: CARGO_TARGET_DIR="$PWD/supervisor/target/test-hooks" cargo build --locked --release --features test-hooks --bin qwenpaw-supervisor --manifest-path supervisor/Cargo.toml
+
+      - name: Venv transaction crash-injection (7 real SIGKILL points)
+        if: ${{ !cancelled() && steps.hooks.outcome == 'success' }}
+        run: bash scripts/test-venv-recovery.sh
+
   candidate:
-    needs: [validate, rust]
+    needs: [validate, web, gateway, rust, runtime]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:

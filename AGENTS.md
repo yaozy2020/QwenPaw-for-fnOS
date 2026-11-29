@@ -186,7 +186,7 @@ python3 scripts/test-supervisor-api.py
 - 测试断言对外承诺的结果，不把偶然的执行时序当契约。例如 `/status` 首次响应不等版本探测；安装、升级或回滚后，应在明确时限内读到与实际运行内核一致的版本。到期仍为空或版本不符必须失败，不能只检查请求成功。
 - 浏览器故障注入须区分主动取消与真实请求失败。例如切页关闭 SSE 时，只允许**同一次请求**已收到 `200 text/event-stream` 且因预期操作取消；同 URL 的新订阅建连失败仍须报错。安装响应丢失及进度恢复单独断言，不按 URL 批量忽略错误。
 - 编排 CI 时，只让有真实依赖的检查串行（如先构建 release 二进制，再测运行时）。Gateway E2E、静态检查及互不依赖的运行时回归应分别报告结果；拆分后仍为必过项，不得让一个失败遮住其他独立检查。
-- `.github/workflows/upstream.yml` 每天核对 PyPI stable 与 `patches/verified-version`，只为新版创建一个适配 Issue，不自动改变版本钉、载荷或 Release。`ci.yml` 的 `candidate` 在 validate 和 rust 全部通过后构建并审计未签名候选 FPK，上传保留 14 天的 FPK、SHA-256 和 fnpack 身份记录；它不能替代真实 fnOS 验收，也不改变现有签名 Release 的触发条件。
+- `.github/workflows/upstream.yml` 每天核对 PyPI stable 与 `patches/verified-version`，只为新版创建一个适配 Issue，不自动改变版本钉、载荷或 Release。`ci.yml` 的 `candidate` 在仓库检查、前端、Gateway E2E、Rust 和运行时回归五个作业全部通过后构建并审计未签名候选 FPK，上传保留 14 天的 FPK、SHA-256 和 fnpack 身份记录；它不能替代真实 fnOS 验收，也不改变现有签名 Release 的触发条件。
 - 排查红灯先看各任务首个失败步骤、断言的期望值与实际值；同一断言在多个场景失败时先核对共同原因。报告区分失败、通过与未运行；被前序失败跳过的检查不算通过，也不算已证实的故障。修复后先复跑原失败用例，不以自动重试、无依据延长超时或跳过用例换取通过。
 
 ## 版本与修改约定
