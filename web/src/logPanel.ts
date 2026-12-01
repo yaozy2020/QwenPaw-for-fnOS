@@ -97,30 +97,16 @@ export function createLogPanel({ api, showToast, confirm, errorMessage, visible 
   let liveLogFetchSeq = 0;
   let followLatest = true;
   let disconnectDom: (() => void) | null = null;
-  const raw = shallowReactive({
+  const view = shallowReactive({
     lines: [] as SequencedLogEntry[],
     exportBusy: false,
     hasError: false,
+    get error(): string { return this.hasError ? t("logs.readError") : ""; },
     level: 'all' as LogLevelFilter,
     query: '',
     autoScroll: true,
     autoRefresh: true,
   });
-  const view = {
-    get lines() { return raw.lines; },
-    set lines(value: SequencedLogEntry[]) { raw.lines = value; },
-    get exportBusy() { return raw.exportBusy; },
-    set exportBusy(value: boolean) { raw.exportBusy = value; },
-    get error() { return raw.hasError ? t("logs.readError") : ""; },
-    get level() { return raw.level; },
-    set level(value: LogLevelFilter) { raw.level = value; },
-    get query() { return raw.query; },
-    set query(value: string) { raw.query = value; },
-    get autoScroll() { return raw.autoScroll; },
-    set autoScroll(value: boolean) { raw.autoScroll = value; },
-    get autoRefresh() { return raw.autoRefresh; },
-    set autoRefresh(value: boolean) { raw.autoRefresh = value; },
-  };
 
   let inLogs: boolean | undefined;
 
@@ -152,18 +138,18 @@ export function createLogPanel({ api, showToast, confirm, errorMessage, visible 
           const complete = await api.logs(LOG_WINDOW_MAX);
           if (!canRead() || generation !== logClearGeneration || mySeq !== liveLogFetchSeq) return;
           if (!complete.ok || !complete.data.success || !Array.isArray(complete.data.logs)) {
-            raw.hasError = true;
+            view.hasError = true;
             return;
           }
           merged = mergeLogWindow(logLines, complete.data.logs, nextLogSeq);
         }
-        raw.hasError = false;
+        view.hasError = false;
         logLines = merged.lines;
         nextLogSeq = merged.nextSeq;
         render();
-      } else raw.hasError = true;
+      } else view.hasError = true;
     } catch (error) {
-      if (mySeq === liveLogFetchSeq && generation === logClearGeneration && canRead()) raw.hasError = true;
+      if (mySeq === liveLogFetchSeq && generation === logClearGeneration && canRead()) view.hasError = true;
     }
   }
 
@@ -234,7 +220,7 @@ export function createLogPanel({ api, showToast, confirm, errorMessage, visible 
     inLogs = next;
     ++liveLogFetchSeq;
     if (!next) { polling.stop(); return; }
-    if (raw.autoRefresh) polling.start();
+    if (view.autoRefresh) polling.start();
     void polling.refresh();
   }
 
@@ -309,8 +295,8 @@ export function createLogPanel({ api, showToast, confirm, errorMessage, visible 
   }
   return {
     view, connect, refresh,
-    watching: () => raw.autoRefresh && visible() && !document.hidden,
-    notifyChange: () => { if (raw.autoRefresh && visible() && !document.hidden) void polling.refresh(); },
+    watching: () => view.autoRefresh && visible() && !document.hidden,
+    notifyChange: () => { if (view.autoRefresh && visible() && !document.hidden) void polling.refresh(); },
     viewChanged,
     clear,
     destroy: () => {

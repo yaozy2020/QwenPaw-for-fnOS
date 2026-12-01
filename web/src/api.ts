@@ -75,31 +75,32 @@ export class ApiClientError extends Error {
 
 export type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
-export async function fetchWithTimeout(
+async function withTimeout<T>(
+  operation: (signal: AbortSignal | undefined) => Promise<T>,
+  timeoutMs: number,
+): Promise<T> {
+  const controller = typeof globalThis.AbortController === "function" ? new AbortController() : undefined;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<never>((_resolve, reject) => {
+    timeout = setTimeout(() => {
+      controller?.abort();
+      reject(new ApiClientError("network", `API request timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([operation(controller?.signal), timedOut]);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export function fetchWithTimeout(
   input: RequestInfo | URL,
   init: RequestInit = {},
   timeoutMs = 5_000,
   fetcher: FetchLike = globalThis.fetch.bind(globalThis),
 ): Promise<Response> {
-  let controller: AbortController | undefined;
-  if (typeof globalThis.AbortController === "function") {
-    try { controller = new globalThis.AbortController(); } catch {}
-  }
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-  const timedOut = new Promise<never>((_resolve, reject) => {
-    timeout = setTimeout(() => {
-      try { controller?.abort(); } catch {}
-      reject(new ApiClientError("network", `API request timed out after ${timeoutMs}ms`));
-    }, timeoutMs);
-  });
-  try {
-    return await Promise.race([
-      fetcher(input, controller ? { ...init, signal: controller.signal } : init),
-      timedOut,
-    ]);
-  } finally {
-    if (timeout !== undefined) clearTimeout(timeout);
-  }
+  return withTimeout(signal => fetcher(input, signal ? { ...init, signal } : init), timeoutMs);
 }
 
 export interface ApiClientOptions {
@@ -113,12 +114,8 @@ export interface ApiClientOptions {
 
 export type ServiceAction = "start" | "stop" | "restart";
 
-function isGatewayPathname(pathname: string): boolean {
-  return pathname === "/app/qwenpaw" || pathname.startsWith("/app/qwenpaw/");
-}
-
 export function deriveApiBase(pathname: string): string {
-  if (!isGatewayPathname(pathname)) {
+  if (pathname !== "/app/qwenpaw" && !pathname.startsWith("/app/qwenpaw/")) {
     throw new Error("Gateway API requires the /app/qwenpaw console path");
   }
   return "/app/qwenpaw/api";
@@ -171,36 +168,15 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
   const cookie = options.cookie || (() => typeof document === "undefined" ? "" : document.cookie);
   const fetcher = options.fetch || globalThis.fetch.bind(globalThis);
   const now = options.now || Date.now;
-  const configuredReadTimeout = options.readTimeoutMs;
-  const readTimeoutMs = typeof configuredReadTimeout === "number"
-    && Number.isFinite(configuredReadTimeout)
-    && configuredReadTimeout > 0
-    ? configuredReadTimeout
-    : 5_000;
-  const configuredWriteTimeout = options.writeTimeoutMs;
-  const writeTimeoutMs = typeof configuredWriteTimeout === "number"
-    && Number.isFinite(configuredWriteTimeout)
-    && configuredWriteTimeout > 0
-    ? configuredWriteTimeout
-    : 10_000;
+  const readTimeoutMs = options.readTimeoutMs ?? 5_000;
+  const writeTimeoutMs = options.writeTimeoutMs ?? 10_000;
 
-  function csrfHeaders(): Record<string, string> {
-    const token = readCsrfToken(cookie());
-    return token ? { "X-CSRF-Token": token } : {};
-  }
-
-  async function request<T>(url: string, init?: RequestInit, timeoutMs?: number): Promise<ApiResult<T>> {
-    let controller: AbortController | undefined;
-    if (timeoutMs !== undefined && typeof globalThis.AbortController === "function") {
-      try {
-        controller = new globalThis.AbortController();
-      } catch {}
-    }
-    const requestInit = controller ? { ...init, signal: controller.signal } : init;
-    const operation = async (): Promise<ApiResult<T>> => {
+  function request<T>(url: string, init: RequestInit | undefined, timeoutMs: number): Promise<ApiResult<T>> {
+    // Keep body decoding inside the deadline as well as waiting for headers.
+    return withTimeout(async signal => {
       let response: Response;
       try {
-        response = await fetcher(url, requestInit);
+        response = await fetcher(url, signal ? { ...init, signal } : init);
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
         throw new ApiClientError("network", `API network request failed: ${detail}`);
@@ -218,35 +194,18 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
         throw new ApiClientError("json", `API returned invalid or truncated JSON (HTTP ${response.status})${detail}`, response.status);
       }
       return { status: response.status, ok: response.ok, data };
-    };
-
-    if (timeoutMs === undefined) return operation();
-
-    let timeout: ReturnType<typeof setTimeout> | undefined;
-    const timedOut = new Promise<never>((_resolve, reject) => {
-      timeout = setTimeout(() => {
-        try { controller?.abort(); } catch {}
-        reject(new ApiClientError("network", `API request timed out after ${timeoutMs}ms`));
-      }, timeoutMs);
-    });
-    try {
-      return await Promise.race([operation(), timedOut]);
-    } finally {
-      if (timeout !== undefined) clearTimeout(timeout);
-    }
-  }
-
-  function getWithTimeout<T>(route: string, routeParams: string, timeoutMs: number): Promise<ApiResult<T>> {
-    const query = routeParams ? `${routeParams}&_t=${now()}` : `_t=${now()}`;
-    return request<T>(`${base}/${route}?${query}`, undefined, timeoutMs);
+    }, timeoutMs);
   }
 
   function get<T>(route: string, routeParams = ""): Promise<ApiResult<T>> {
-    return getWithTimeout(route, routeParams, readTimeoutMs);
+    const query = routeParams ? `${routeParams}&_t=${now()}` : `_t=${now()}`;
+    return request<T>(`${base}/${route}?${query}`, undefined, readTimeoutMs);
   }
 
   function post<T>(route: string, body?: unknown, keepalive = false): Promise<ApiResult<T>> {
-    const headers = new Headers(csrfHeaders());
+    const headers = new Headers();
+    const token = readCsrfToken(cookie());
+    if (token) headers.set("X-CSRF-Token", token);
     const init: RequestInit = { method: "POST", headers, keepalive };
     if (body !== undefined) {
       headers.set("Content-Type", "application/json");

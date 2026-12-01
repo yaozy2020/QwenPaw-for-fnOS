@@ -114,9 +114,7 @@ export function createNavigation(router: Router, onView: (view: ConsoleView | nu
     removeAfterEach = router.afterEach(to => {
       const requested = location.hash.slice(1);
       const view = isView(requested) ? requested : 'overview';
-      if (to.meta.view === view) {
-        sync(view);
-      } else if (router.currentRoute.value.meta.view === view) {
+      if (to.meta.view === view || router.currentRoute.value.meta.view === view) {
         sync(view);
       } else {
         void router.push({ name: view }).catch(routerFailed);

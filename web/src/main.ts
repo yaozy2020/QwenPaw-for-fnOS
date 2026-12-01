@@ -27,10 +27,7 @@ const prompt = createPrompt();
 const showModal = prompt.show;
 const trimApp = new TrimApp();
 
-// 灵动岛风格置顶 Toast
-// 定时器必须单例:每次 showToast 都新建 setTimeout 会让先前那条的计时器
-// 继续跑,在后一条刚显示时把它移除 —— 连续提示(如"正在保存…"→"已保存")
-// 会出现闪一下就消失。改为始终重置同一个计时器。
+// 新提示重置计时器，避免被上一条提示提前关闭。
 const toast = reactive({ message: "", visible: false });
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 function showToast(msg: string) {
@@ -62,10 +59,6 @@ const settingsPanel = createSettingsPanel({
   supervisorReachable,
   fetchStatus, fetchLogs: () => fetchLogs(), fetchVersionList,
 });
-const fetchWebProxyPort = settingsPanel.fetchWebProxyPort;
-const loadMirror = settingsPanel.loadMirror;
-const toggleMirrorDropdown = settingsPanel.toggleMirrorDropdown;
-const currentMirror = settingsPanel.currentMirror;
 
 async function uninstallKernel() {
   if (!versionPanel.currentRunningVersion()) {
@@ -133,11 +126,9 @@ function fetchVersionList(sourceChanged = false): Promise<boolean> { return vers
 async function checkOnlineVersions(): Promise<void> {
   if (versionPanel.view.loading) return;
   deploymentLoaded = true;
-  if (!settingsPanel.mirror.ready) void loadMirror();
+  if (!settingsPanel.mirror.ready) void settingsPanel.loadMirror();
   await versionPanel.checkOnlineVersions();
 }
-const pickVersion = versionPanel.pickVersion;
-const currentInstallAction = versionPanel.currentInstallAction;
 
 const statusPanel = createStatusPanel({ api, state: management, versionPanel, errorMessage, updateOverviewInstaller,
   visible: () => navigation.section === 'overview' || navigation.section === null });
@@ -147,12 +138,12 @@ function recoveryReason(): string { return statusPanel.recoveryReason(); }
 
 const installProgress = createInstallProgressPanel({
   api, showToast, errorMessage, fetchStatus, fetchLogs: () => fetchLogs(),
-  currentInstallAction,
+  currentInstallAction: versionPanel.currentInstallAction,
   selectedVersion: versionPanel.selectedVersion,
   pendingInstallAction: versionPanel.pendingInstallAction,
 });
 const installCoordinator = createInstallCoordinator({
-  api, progress: installProgress, versionPanel, currentMirror, recoveryReason,
+  api, progress: installProgress, versionPanel, currentMirror: settingsPanel.currentMirror, recoveryReason,
   supervisorReachable, showModal, showToast, errorMessage,
 });
 function checkOrUpgrade() {
@@ -162,18 +153,12 @@ function checkOrUpgrade() {
   }
   return installCoordinator.checkOrUpgrade();
 }
-const attachRunningInstall = installProgress.attachRunning;
-const closeUpgradeModal = installProgress.close;
-const minimizeUpgradeModal = installProgress.minimize;
-const showTaskDetails = installProgress.showTaskDetails;
-const updateTaskCenterButton = installProgress.updateTaskCenterButton;
 
 
 const router = createConsoleRouter();
 const navigation = createNavigation(router, enterView);
 const logPanel = createLogPanel({ api, showToast, confirm: showModal, errorMessage, visible: () => navigation.section === 'logs' });
 const fetchLogs = logPanel.refresh;
-const clearTerminalLogs = logPanel.clear;
 function toggleAutoRefresh(enabled: boolean): void {
   logPanel.setAutoRefresh(enabled);
   syncStatusEvents();
@@ -269,9 +254,10 @@ const panel = {
   toast, webEntry,
   navigation, visited, prompt, management, settings: settingsPanel, dirs: authorizedDirsPanel, status: statusPanel,
   versions: versionPanel, logs: logPanel, progress: installProgress,
-  showTaskDetails, serviceControl, controlService, checkOrUpgrade,
-  checkOnlineVersions, needsInstaller, toggleMirrorDropdown, attachRunningInstall,
-  closeUpgradeModal, minimizeUpgradeModal, toggleAutoRefresh, clearTerminalLogs, uninstallKernel,
+  showTaskDetails: installProgress.showTaskDetails, serviceControl, controlService, checkOrUpgrade,
+  checkOnlineVersions, needsInstaller, toggleMirrorDropdown: settingsPanel.toggleMirrorDropdown,
+  attachRunningInstall: installProgress.attachRunning, closeUpgradeModal: installProgress.close,
+  minimizeUpgradeModal: installProgress.minimize, toggleAutoRefresh, clearTerminalLogs: logPanel.clear, uninstallKernel,
   openConsole, dismissWeb, openBackup: () => openWebPage("/app/qwenpaw/web/backups", document.getElementById("openBackupBtn")),
   exportLogs: logPanel.exportLogs, copyLogs: logPanel.copyLogs,
 };
@@ -302,13 +288,13 @@ app.onUnmount(() => {
 });
 app.mount('#consoleRoot');
 logPanel.connect();
-updateTaskCenterButton();
+installProgress.updateTaskCenterButton();
 void authorizedDirsPanel.restorePending();
 let deploymentLoaded = false;
 function loadDeployment(): void {
   if (deploymentLoaded) return;
   deploymentLoaded = true;
-  void loadMirror();
+  void settingsPanel.loadMirror();
   void fetchVersionList();
 }
 function enterView(view: ConsoleView | null): void {
@@ -318,7 +304,7 @@ function enterView(view: ConsoleView | null): void {
   if (view === null || view === 'version' || (view === 'overview' && needsInstaller())) loadDeployment();
   if (view === null || view === 'configuration') {
     visited.configuration = true;
-    void fetchWebProxyPort();
+    void settingsPanel.fetchWebProxyPort();
   }
   if (view === null || view === 'authorization') {
     visited.authorization = true;
@@ -330,17 +316,15 @@ statusPolling.start();
 
 function resumeVisiblePage(): void {
   statusPanel.viewChanged();
-  if (document.hidden) {
-    syncStatusEvents();
-    return;
-  }
   syncStatusEvents();
-  installProgress.resume();
+  if (!document.hidden) installProgress.resume();
 }
 document.addEventListener("visibilitychange", resumeVisiblePage);
 window.addEventListener("pageshow", resumeVisiblePage);
 
 installProgress.restore();
 
-if (__PANEL_TEST__) Object.assign(window, { fetchStatus, fetchLogs, pickVersion, clearTerminalLogs,
-  checkOrUpgrade, checkOnlineVersions, attachRunningInstall });
+if (__PANEL_TEST__) Object.assign(window, {
+  fetchStatus, fetchLogs, pickVersion: versionPanel.pickVersion, clearTerminalLogs: logPanel.clear,
+  checkOrUpgrade, checkOnlineVersions, attachRunningInstall: installProgress.attachRunning,
+});

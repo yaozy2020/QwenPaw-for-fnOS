@@ -313,6 +313,38 @@ test("GET requests time out and abort the underlying request", async () => {
   assert.equal(capturedSignal.aborted, true);
 });
 
+test("request deadlines include a stalled JSON body for both GET and POST", { timeout: 1000 }, async () => {
+  for (const method of ["status", "upgrade"]) {
+    let signal;
+    let body;
+    const response = new Response(new ReadableStream({
+      start(controller) {
+        body = controller;
+        controller.enqueue(new TextEncoder().encode('{"success":'));
+      },
+    }), { headers: { "content-type": "application/json" } });
+    const client = createApiClient({
+      pathname: "/app/qwenpaw/",
+      readTimeoutMs: 15,
+      writeTimeoutMs: 15,
+      fetch: async (_url, init) => {
+        signal = init.signal;
+        signal.addEventListener("abort", () => body.error(signal.reason), { once: true });
+        return response;
+      },
+    });
+    const pending = method === "status" ? client.status() : client.upgrade("2.3.0", "");
+    await assert.rejects(pending, error => {
+      assert.ok(error instanceof ApiClientError);
+      assert.equal(error.kind, "network");
+      assert.match(error.message, /timed out after 15ms/);
+      return true;
+    });
+    assert.equal(response.bodyUsed, true, `${method} must begin reading the response body`);
+    assert.equal(signal.aborted, true, `${method} must abort on timeout`);
+  }
+});
+
 test("GET timeout remains bounded without AbortController support", async () => {
   const previous = globalThis.AbortController;
   Object.defineProperty(globalThis, "AbortController", { configurable: true, writable: true, value: undefined });
