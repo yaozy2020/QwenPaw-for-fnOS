@@ -42,6 +42,7 @@ pub(crate) fn wait_for_version_deadline_at(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn wait_for_version_cancellable(
     port: u16,
     target_version: &str,

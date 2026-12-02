@@ -1,4 +1,4 @@
-import { fetchWithTimeout, readCsrfToken } from "./api.ts";
+import { fetchJson, readCsrfToken } from "./api.ts";
 import { t } from "./i18n.ts";
 
 export interface ProjectDirEntry {
@@ -109,29 +109,38 @@ function managementToken(): string {
   } catch { return ""; }
 }
 
-async function upstreamRequest(path: string, init: RequestInit = {}): Promise<Response> {
+function upstreamRequest(path: string, init: RequestInit = {}) {
   const headers = new Headers(init.headers);
   const token = upstreamToken();
   if (token) headers.set("Authorization", `Bearer ${token}`);
   if (init.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
-  return fetchWithTimeout(`/app/qwenpaw/web/api${path}`, { ...init, headers }, 10_000);
+  return fetchJson<{ project_dirs?: unknown; detail?: unknown; message?: unknown } | null>(
+    `/app/qwenpaw/web/api${path}`, { ...init, headers }, 10_000,
+  );
 }
 
-function upstreamError(data: { detail?: unknown; message?: unknown }, fallback: string): Error {
-  const detail = data.detail ?? data.message;
+function upstreamError(data: { detail?: unknown; message?: unknown } | null, fallback: string): Error {
+  const detail = data?.detail ?? data?.message;
   if (typeof detail === "string") return new Error(detail);
   return new Error(detail == null ? fallback : JSON.stringify(detail));
 }
 
 export async function loadProjectDirs(): Promise<ProjectDirEntry[]> {
-  const response = await upstreamRequest("/workspace/project-directory/dirs");
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw upstreamError(data, t("authz.err.loadFailed", { status: response.status }));
-  return Array.isArray(data.project_dirs) ? data.project_dirs : [];
+  const { ok, status, data } = await upstreamRequest("/workspace/project-directory/dirs");
+  if (!ok) throw upstreamError(data, t("authz.err.loadFailed", { status }));
+  if (!Array.isArray(data?.project_dirs)) throw new Error(t("authz.err.invalidList"));
+  return data.project_dirs.map((entry: unknown) => {
+    if (!entry || typeof entry !== "object" || !("path" in entry) || typeof entry.path !== "string") {
+      throw new Error(t("authz.err.invalidList"));
+    }
+    const label = "label" in entry ? entry.label : undefined;
+    if (label != null && typeof label !== "string") throw new Error(t("authz.err.invalidList"));
+    return { path: normalizeProjectDir(entry.path), ...(typeof label === "string" ? { label } : {}) };
+  });
 }
 
 async function saveProjectDirs(entries: ProjectDirEntry[]): Promise<void> {
-  const response = await upstreamRequest("/workspace/project-directory/dirs", {
+  const { ok, status, data } = await upstreamRequest("/workspace/project-directory/dirs", {
     method: entries.length ? "PUT" : "DELETE",
     body: entries.length ? JSON.stringify({
       project_dirs: entries.map(entry => ({
@@ -140,19 +149,20 @@ async function saveProjectDirs(entries: ProjectDirEntry[]): Promise<void> {
       })),
     }) : undefined,
   });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw upstreamError(data, t("authz.err.saveFailed", { status: response.status }));
+  if (!ok) throw upstreamError(data, t("authz.err.saveFailed", { status }));
 }
 
 export async function checkDirectory(path: string): Promise<DirectoryHealth> {
-  const response = await fetchWithTimeout("/app/qwenpaw/api/authorized-dirs/check", {
+  const { ok, status, data } = await fetchJson<DirectoryHealth & { success?: boolean; message?: string; error?: string } | null>("/app/qwenpaw/api/authorized-dirs/check", {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-CSRF-Token": managementToken() },
     body: JSON.stringify({ path }),
   });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok || !data.success) throw new Error(data.message || data.error || t("authz.err.checkFailed", { status: response.status }));
-  return data as DirectoryHealth;
+  if (!ok || data?.success !== true || typeof data.path !== "string"
+    || typeof data.readable !== "boolean" || typeof data.writable !== "boolean") {
+    throw new Error(data?.message || data?.error || t("authz.err.checkFailed", { status }));
+  }
+  return data;
 }
 
 export async function bindAuthorizedDirectory(path: string, onStage?: (stage: "read" | "save") => void): Promise<void> {
@@ -177,34 +187,7 @@ export interface AuthSurface {
   close(): void;
 }
 
-function openAuthorizationSurface(): AuthSurface {
-  if (window.parent !== window) {
-    const overlay = document.createElement("div");
-    overlay.style.cssText = "position:fixed;inset:0;z-index:2147483000;display:flex;flex-direction:column;background:var(--bg,#f3f3f0)";
-    const bar = document.createElement("div");
-    bar.style.cssText = "display:flex;justify-content:space-between;align-items:center;padding:12px 16px;border-bottom:1px solid var(--card-border,#ded6cb)";
-    const title = document.createElement("strong");
-    title.textContent = t("authz.surfaceTitle");
-    const cancel = document.createElement("button");
-    cancel.type = "button";
-    cancel.textContent = t("common.cancel");
-    cancel.style.cssText = "min-height:36px;padding:4px 12px";
-    const frame = document.createElement("iframe");
-    frame.title = t("authz.surfaceTitle");
-    frame.style.cssText = "flex:1;width:100%;border:0;background:#fff";
-    let closed = false;
-    const close = () => {
-      if (closed) return;
-      closed = true;
-      overlay.remove();
-    };
-    cancel.addEventListener("click", close);
-    overlay.addEventListener("keydown", (event) => { if (event.key === "Escape") close(); });
-    bar.append(title, cancel);
-    overlay.append(bar, frame);
-    document.body.appendChild(overlay);
-    return { get closed() { return closed; }, navigate: (next) => { frame.src = next; }, close };
-  }
+function openAuthorizationPopup(): AuthSurface {
   const popup = window.open("about:blank", "_blank", "width=720,height=760");
   if (!popup) throw new Error(t("authz.err.popupBlocked"));
   return {
@@ -214,13 +197,13 @@ function openAuthorizationSurface(): AuthSurface {
   };
 }
 
-function waitForAuthorization(path: string, providedSurface?: AuthSurface): Promise<AuthResult> {
+export async function authorizeDirectory(path = "", providedSurface?: AuthSurface): Promise<AuthResult> {
   const state = randomState();
   const url = buildAuthorizationUrl(window.location.origin, state, CALLBACK_PATH, path);
-  const surface = providedSurface ?? openAuthorizationSurface();
+  const surface = providedSurface ?? openAuthorizationPopup();
   return new Promise((resolve, reject) => {
     let settled = false;
-    let resultPolling = false;
+    let resultPolling: Promise<void> | null = null;
     let closing = false;
     const finish = (error?: Error, result?: AuthResult) => {
       if (settled) return;
@@ -269,15 +252,14 @@ function waitForAuthorization(path: string, providedSurface?: AuthSurface): Prom
     const onVisibility = () => {
       if (!document.hidden) lookupStored();
     };
-    const pollResult = async () => {
-      if (settled || resultPolling) return;
-      resultPolling = true;
-      try {
-        const search = await readAuthorizationResult(state);
-        if (search) accept({ state, search });
-      } catch {} finally {
-        resultPolling = false;
-      }
+    const pollResult = (): Promise<void> => {
+      if (settled) return Promise.resolve();
+      if (resultPolling) return resultPolling;
+      resultPolling = readAuthorizationResult(state)
+        .then(search => { if (search) accept({ state, search }); })
+        .catch(() => {})
+        .finally(() => { resultPolling = null; });
+      return resultPolling;
     };
     const pollTimer = window.setInterval(() => {
       if (!surface.closed || closing) return;
@@ -293,7 +275,10 @@ function waitForAuthorization(path: string, providedSurface?: AuthSurface): Prom
     window.addEventListener("focus", lookupStored);
     document.addEventListener("visibilitychange", onVisibility);
     lookupStored();
-    if (!settled) surface.navigate(url);
+    if (!settled) {
+      try { surface.navigate(url); }
+      catch (error) { finish(error instanceof Error ? error : new Error(String(error))); }
+    }
     void pollResult();
   });
 }
@@ -321,12 +306,8 @@ export function clearStoredAuthorizationResult(): void {
 }
 
 export async function readAuthorizationResult(state: string): Promise<string> {
-  const response = await fetchWithTimeout(`/app/qwenpaw/api/authorized-dirs/result?state=${encodeURIComponent(state)}`, { cache: "no-store" });
-  if (!response.ok) return "";
-  const data = await response.json().catch(() => ({}));
-  return data.ok && typeof data.search === "string" ? data.search : "";
-}
-
-export async function authorizeDirectory(path = "", surface?: AuthSurface): Promise<AuthResult> {
-  return waitForAuthorization(path, surface);
+  const { ok, data } = await fetchJson<{ ok?: boolean; search?: string } | null>(
+    `/app/qwenpaw/api/authorized-dirs/result?state=${encodeURIComponent(state)}`, { cache: "no-store" },
+  );
+  return ok && data?.ok === true && typeof data.search === "string" ? data.search : "";
 }

@@ -1,8 +1,7 @@
 <script setup lang="ts">
 import type { AuthorizedDirsState } from '../authorizedDirsPanel';
-import type { ManagementState } from '../managementState';
 import { t } from '../i18n';
-defineProps<{ state: AuthorizedDirsState; service: ManagementState }>();
+defineProps<{ state: AuthorizedDirsState; backupAvailable: boolean }>();
 const emit = defineEmits<{ refresh: []; add: []; open: [path: string]; reauthorize: [path: string]; remove: [path: string]; backup: [] }>();
 </script>
 
@@ -37,7 +36,7 @@ const emit = defineEmits<{ refresh: []; add: []; open: [path: string]; reauthori
       <span class="info-label">{{ t('authz.backupTitle') }}</span>
       <p class="card-note">{{ t('authz.backupDesc') }}</p>
     </div>
-    <button id="openBackupBtn" type="button" class="btn-outline btn-xs" :disabled="!service.backupAvailable" :title="service.backupAvailable ? t('authz.openBackupReadyTitle') : t('authz.openBackupDisabledTitle')" @click="emit('backup')">{{ t('authz.openBackup') }}</button>
+    <button id="openBackupBtn" type="button" class="btn-outline btn-xs" :disabled="!backupAvailable" :title="backupAvailable ? t('authz.openBackupReadyTitle') : t('authz.openBackupDisabledTitle')" @click="emit('backup')">{{ t('authz.openBackup') }}</button>
   </div>
   <details class="card-note">
     <summary>{{ t('authz.offlineRecoverySummary') }}</summary>

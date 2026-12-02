@@ -1,19 +1,13 @@
 import type { ApiClient, VersionItem } from "./api";
 import { shallowReactive } from "vue";
-import { t, type MessageKey } from "./i18n.ts";
+import { t } from "./i18n.ts";
 
 export type InstallActionKind = "install" | "reinstall" | "downgrade" | "upgrade";
-
-const actionShortKeys: Record<InstallActionKind, MessageKey> = {
-  install: "deploy.actionShort.install",
-  reinstall: "deploy.actionShort.reinstall",
-  downgrade: "deploy.actionShort.downgrade",
-  upgrade: "deploy.actionShort.upgrade",
-};
 
 interface VersionPanelOptions {
   api: Pick<ApiClient, "versionList">;
   showToast(message: string): void;
+  currentVersion(): string;
 }
 
 const emptyText = () => "";
@@ -70,53 +64,34 @@ export function compareVersion(v1: string, v2: string): number {
   return 0;
 }
 
-export function createVersionPanel({ api, showToast }: VersionPanelOptions) {
+export function createVersionPanel({ api, showToast, currentVersion }: VersionPanelOptions) {
   const raw = shallowReactive({
-    list: [] as VersionItem[], backup: false, manual: false, selected: '', stable: '', beta: '', recommended: '',
-    current: '', errorText: emptyText as () => string, fresh: false, loading: false, actionsFor: '',
+    list: [] as VersionItem[], backup: false, manual: false, selected: '', recommended: '',
+    errorText: emptyText as () => string, fresh: false, loading: false, actionsFor: '',
   });
   const view = {
     get list() { return raw.list; },
     get backup() { return raw.backup; },
     set backup(value: boolean) { raw.backup = value; },
-    get manual() { return raw.manual; },
     get selected() { return raw.selected; },
-    get stable() { return raw.stable; },
-    get beta() { return raw.beta; },
     get recommended() { return raw.recommended; },
-    get current() { return raw.current; },
+    get current() { return currentVersion(); },
     get error() { return raw.errorText(); },
     get fresh() { return raw.fresh; },
     get loading() { return raw.loading; },
-    get actionsFor() { return raw.actionsFor; },
   };
   let listRequest = 0;
-  let pendingInstallAction: InstallActionKind | '' = '';
-
-  function listedAction(current: string, selected: string) {
-    return current === raw.actionsFor ? raw.list.find(item => item.version === selected)?.action : undefined;
-  }
-
-  function isDowngradeOf(current: string, selected: string): boolean {
-    const action = listedAction(current, selected);
-    if (action) return action === "downgrade";
-    return compareVersion(current, selected) > 0;
-  }
-
-  function isSameVersion(current: string, selected: string): boolean {
-    if (!current || !selected) return false;
-    if (listedAction(current, selected) === "reinstall") return true;
-    return current.replace(/^v/i, "").trim() === selected.replace(/^v/i, "").trim();
-  }
 
   function currentInstallActionKind(): InstallActionKind {
-    if (!raw.current) return "install";
-    if (isSameVersion(raw.current, raw.selected)) return "reinstall";
-    return isDowngradeOf(raw.current, raw.selected) ? "downgrade" : "upgrade";
-  }
-
-  function currentInstallAction(): string {
-    return t(actionShortKeys[currentInstallActionKind()]);
+    const current = currentVersion();
+    const { selected, actionsFor, list } = raw;
+    if (!current) return "install";
+    const action = current === actionsFor ? list.find(item => item.version === selected)?.action : undefined;
+    if (selected && (action === "reinstall" || current.replace(/^v/i, "").trim() === selected.replace(/^v/i, "").trim())) {
+      return "reinstall";
+    }
+    const downgrade = action ? action === "downgrade" : compareVersion(current, selected) > 0;
+    return downgrade ? "downgrade" : "upgrade";
   }
 
   function pickVersion(version: string): void {
@@ -134,8 +109,8 @@ export function createVersionPanel({ api, showToast }: VersionPanelOptions) {
 
   async function fetchVersionList(sourceChanged = false): Promise<boolean> {
     const request = ++listRequest;
-    const currentAtRequest = raw.current;
-    if (sourceChanged) Object.assign(raw, { list: [], manual: false, selected: '', stable: '', beta: '', recommended: '', errorText: emptyText });
+    const currentAtRequest = currentVersion();
+    if (sourceChanged) Object.assign(raw, { list: [], manual: false, selected: '', recommended: '', errorText: emptyText });
     raw.fresh = false;
     raw.loading = true;
     const manual = raw.manual ? raw.selected : '';
@@ -147,8 +122,6 @@ export function createVersionPanel({ api, showToast }: VersionPanelOptions) {
         raw.list = data.versions;
         raw.actionsFor = data.versions.find(item => item.action === 'reinstall')?.version || currentAtRequest;
         const listed = (value?: string | null) => raw.list.find(v => v.version === value)?.version || "";
-        raw.stable = listed(data.latest_stable);
-        raw.beta = listed(data.latest_beta) || raw.list.find(version => version.is_beta)?.version || "";
         raw.recommended = listed(data.recommended_version);
         raw.manual = !!listed(manual);
         raw.selected = raw.manual ? manual : raw.recommended;
@@ -176,13 +149,10 @@ export function createVersionPanel({ api, showToast }: VersionPanelOptions) {
   }
 
   return {
-    view, fetchVersionList, checkOnlineVersions, pickVersion, currentInstallAction, currentInstallActionKind, isSameVersion, isDowngradeOf,
+    view, fetchVersionList, checkOnlineVersions, pickVersion, currentInstallActionKind,
     selectedVersion: () => raw.fresh ? raw.selected : '',
     isRecommended: () => !!raw.selected && raw.selected === raw.recommended,
     hasVersion: (value: string) => raw.fresh && raw.list.some(item => item.version === value),
-    currentRunningVersion: () => raw.current,
-    setCurrentRunningVersion: (version: string) => { raw.current = version; },
-    pendingInstallAction: () => pendingInstallAction ? t(actionShortKeys[pendingInstallAction]) : '',
-    setPendingInstallAction: (action: InstallActionKind | '') => { pendingInstallAction = action; },
+    currentRunningVersion: currentVersion,
   };
 }

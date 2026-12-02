@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   validate:
     runs-on: ubuntu-24.04
@@ -42,6 +46,9 @@ jobs:
 
       - name: Preflight (version SSOT + repo hygiene)
         run: bash scripts/preflight.sh
+
+      - name: Static lint (Shell and management boundary)
+        run: STRICT_CI=1 bash scripts/lint.sh
 
       - name: Official fnpack resolver regressions
         run: python3 -B scripts/test-fnpack-resolver.py
@@ -99,12 +106,6 @@ jobs:
 
       - name: Frontend strict typecheck
         run: npm run typecheck --prefix web
-
-      - name: Build release binaries for runtime regressions
-        run: cargo build --locked --release --manifest-path supervisor/Cargo.toml
-
-      - name: Lint (bash -n + shellcheck + management boundary + Vite 编译)
-        run: STRICT_CI=1 bash scripts/lint.sh
 
       - name: Console build + Gateway artifact sanity (web/src 经 Vite 出单文件)
         run: |
@@ -179,6 +180,14 @@ jobs:
           sha256sum target/release/qwenpaw-supervisor target/release/qwenpaw-test-runtime
 
       # 各回归复用同一组二进制。前一项失败仍执行其余项，失败会阻断候选包。
+      - name: Lifecycle identity and concurrency regression
+        if: ${{ !cancelled() && steps.binaries.outcome == 'success' }}
+        run: STRICT_CI=1 bash scripts/test-lifecycle.sh
+
+      - name: Configuration callback regression
+        if: ${{ !cancelled() && steps.binaries.outcome == 'success' }}
+        run: bash scripts/test-config-callback.sh
+
       - name: Platform callback regression
         if: ${{ !cancelled() && steps.binaries.outcome == 'success' }}
         run: python3 scripts/test-platform-callbacks.py

@@ -646,7 +646,11 @@ if pathlib.Path(sys.argv[0]).name == 'uv' and sys.argv[1:3] == ['pip', 'install'
             let read = stream.read(&mut request).unwrap();
             let request = String::from_utf8_lossy(&request[..read]);
             assert!(request.starts_with("GET /simple/qwenpaw/ HTTP/1.1"));
-            let body = "<a href='qwenpaw-2.0.0-py3-none-any.whl'>stable</a><a href='qwenpaw-2.1.0b1.zip'>beta</a>";
+            let mut releases: Vec<String> = (0..11)
+                .map(|n| format!("<a href='qwenpaw-3.{n}.0-py3-none-any.whl'>stable</a>"))
+                .collect();
+            releases.push("<a href='qwenpaw-4.0.0b1.zip'>beta</a>".into());
+            let body = releases.join("");
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
@@ -673,8 +677,12 @@ if pathlib.Path(sys.argv[0]).name == 'uv' and sys.argv[1:3] == ['pip', 'install'
             .await
             .unwrap();
         let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(value["latest_stable"], "2.0.0");
-        assert_eq!(value["latest_beta"], "2.1.0b1");
+        assert_eq!(value["latest_stable"], "3.10.0");
+        assert_eq!(value["latest_beta"], "4.0.0b1");
+        let versions = value["versions"].as_array().unwrap();
+        assert_eq!(versions.len(), 10);
+        assert_eq!(versions.first().unwrap()["version"], "4.0.0b1");
+        assert_eq!(versions.last().unwrap()["version"], "3.2.0");
     }
 
     #[tokio::test]

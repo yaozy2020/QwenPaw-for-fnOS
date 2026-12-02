@@ -51,10 +51,10 @@ async function refreshDashboard() {
     <div class="overview-details" :aria-label="t('overview.detailsAria')">
       <div><span>{{ t('overview.pid') }}</span><strong id="overviewPid">{{ status.data?.running ? status.data.pid : '—' }}</strong></div>
       <div><span>{{ t('overview.currentVersion') }}</span><strong id="overviewVersion">{{ status.reachable ? status.version : '—' }}</strong></div>
-      <div><span>{{ t('overview.servicePort') }}</span><strong id="overviewPort">{{ status.reachable ? panel.management.servicePort : '—' }}</strong></div>
-      <div><span>{{ t('overview.authStatus') }}</span><strong id="overviewAuth">{{ status.reachable ? panel.management.auth.label : '—' }}</strong></div>
+      <div><span>{{ t('overview.servicePort') }}</span><strong id="overviewPort">{{ status.reachable ? status.servicePort : '—' }}</strong></div>
+      <div><span>{{ t('overview.authStatus') }}</span><strong id="overviewAuth">{{ status.reachable ? status.auth.label : '—' }}</strong></div>
     </div>
-    <div class="overview-installer" id="overviewInstaller" :hidden="!panel.needsInstaller()">
+    <div class="overview-installer" id="overviewInstaller" :hidden="!status.needsInstaller">
       <div class="installer-summary">
         <div>
           <span>{{ t('overview.targetVersion') }}</span>
@@ -66,16 +66,16 @@ async function refreshDashboard() {
       </div>
       <p class="card-note">{{ t('overview.changeTargetNote') }}</p>
     </div>
-    <button type="button" id="overviewRunningInstall" class="btn-outline" :hidden="!status.busyInstall || panel.progress.view.open" aria-haspopup="dialog" @click="panel.attachRunningInstall()">{{ t('overview.runningInstall') }}</button>
+    <button type="button" id="overviewRunningInstall" class="btn-outline" :hidden="!status.busyInstall || panel.progress.view.open" aria-haspopup="dialog" @click="panel.progress.attachRunning()">{{ t('overview.runningInstall') }}</button>
     <div class="overview-footer">
-      <span class="card-note" id="statusCheckedAt">{{ panel.serviceControl.pending || status.checked }}</span>
+      <span class="card-note" id="statusCheckedAt">{{ panel.service.view.pending || status.checked }}</span>
       <div class="card-actions">
-        <button class="btn-primary btn-sm" id="btnStartService" :disabled="!!panel.serviceControl.pending" @click="panel.controlService('start')" :hidden="!usable || !!status.data?.running">{{ t('overview.startService') }}</button>
-        <button class="btn-outline btn-sm" id="btnRestartService" :disabled="!!panel.serviceControl.pending" @click="panel.controlService('restart')" :hidden="!usable || !status.data?.running">{{ t('overview.restartService') }}</button>
-        <button class="btn-danger-ghost btn-sm" id="btnStopService" :disabled="!!panel.serviceControl.pending" @click="panel.controlService('stop')" :hidden="!usable || !status.data?.running">{{ t('overview.stopService') }}</button>
+        <button class="btn-primary btn-sm" id="btnStartService" :disabled="!!panel.service.view.pending" @click="panel.service.control('start')" :hidden="!usable || !!status.data?.running">{{ t('overview.startService') }}</button>
+        <button class="btn-outline btn-sm" id="btnRestartService" :disabled="!!panel.service.view.pending" @click="panel.service.control('restart')" :hidden="!usable || !status.data?.running">{{ t('overview.restartService') }}</button>
+        <button class="btn-danger-ghost btn-sm" id="btnStopService" :disabled="!!panel.service.view.pending" @click="panel.service.control('stop')" :hidden="!usable || !status.data?.running">{{ t('overview.stopService') }}</button>
       </div>
     </div>
-    <div class="overview-guide" id="overviewGuide" :hidden="!panel.needsInstaller()">
+    <div class="overview-guide" id="overviewGuide" :hidden="!status.needsInstaller">
       <h3>{{ t('overview.firstUse') }}</h3>
       <ol>
         <li>{{ t('overview.guideStep1') }}</li>

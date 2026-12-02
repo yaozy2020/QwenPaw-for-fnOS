@@ -300,9 +300,6 @@ async fn settings_request(
             Err(e) => return err_json(StatusCode::BAD_REQUEST, &e.to_string()),
         }
     };
-    if let Err(error) = patch.validate(state.supervisor_port) {
-        return management_error_response(error);
-    }
     match state.apply_runtime_settings(patch).await {
         Ok(message) => Json(json!({"ok": true, "success": true, "message": message,
             "port": state.kernel.port(), "log_level": state.kernel.log_level()}))

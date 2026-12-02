@@ -305,6 +305,7 @@ export const zhCN = {
   "authz.err.absoluteRequired": "目录必须是绝对路径",
   "authz.err.invalidSegment": "目录包含非法路径段",
   "authz.err.loadFailed": "读取工作区目录失败 ({status})",
+  "authz.err.invalidList": "无法确认工作区目录列表，请刷新后重试",
   "authz.err.saveFailed": "保存工作区目录失败 ({status})",
   "authz.err.checkFailed": "目录权限复查失败 ({status})",
   "authz.err.popupBlocked": "浏览器拦截了授权窗口，请允许弹窗后重试",

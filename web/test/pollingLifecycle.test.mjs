@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createPollingLifecycle } from "../src/pollingLifecycle.ts";
+import { createLogPanel } from "../src/logPanel.ts";
 
 function fakeHost() {
   const originalDocument = globalThis.document;
@@ -86,6 +87,65 @@ function deferred() {
 }
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
+
+function logFixture(t, api) {
+  const host = fakeHost();
+  const terminal = { scrollHeight: 100, clientHeight: 100, scrollTop: 0 };
+  globalThis.document.getElementById = () => terminal;
+  const messages = [];
+  const panel = createLogPanel({
+    api,
+    showToast: message => messages.push(message),
+    confirm: async () => true,
+    errorMessage: String,
+    visible: () => true,
+  });
+  t.after(() => { panel.destroy(); host.restore(); });
+  return { panel, messages, terminal, ...host };
+}
+
+for (const outcome of ["success", "failure"]) {
+  test(`destroyed log panel ignores late ${outcome} and stops reads`, async t => {
+    const held = deferred();
+    let requests = 0;
+    const { panel, timers } = logFixture(t, { logs: () => { requests++; return held.promise; } });
+    const pending = panel.refresh();
+    panel.destroy();
+    if (outcome === "success") held.resolve({ ok: true, data: { success: true, logs: ["late log"] } });
+    else held.reject(new Error("late network failure"));
+    await pending;
+    assert.deepEqual(panel.view.lines, []);
+    assert.equal(panel.view.error, "");
+    await panel.refresh(true);
+    panel.viewChanged();
+    panel.notifyChange();
+    assert.equal(requests, 1);
+    assert.equal(timers.size, 0);
+    assert.equal(panel.watching(), false);
+  });
+}
+
+test("log clear requires an explicit acknowledgement and invalidates in-flight reads", async t => {
+  const held = deferred();
+  let reply = { success: true, logs: ["original log"] };
+  let clearReply = {};
+  const { panel } = logFixture(t, {
+    logs: async () => reply === null ? held.promise : { ok: true, data: reply },
+    clearLogs: async () => ({ ok: true, status: 200, data: clearReply }),
+  });
+  await panel.refresh();
+  const original = panel.view.lines;
+  await panel.clear();
+  assert.equal(panel.view.lines, original, "missing success must not clear the visible log window");
+  reply = null;
+  const pending = panel.refresh();
+  clearReply = { success: true };
+  await panel.clear();
+  assert.deepEqual(panel.view.lines, []);
+  held.resolve({ ok: true, data: { success: true, logs: ["original log", "stale log"] } });
+  await pending;
+  assert.deepEqual(panel.view.lines, [], "a pre-clear read must not restore old logs");
+});
 
 test("slow refreshes stay single-flight and repeated ticks become one trailing refresh", async () => {
   const host = fakeHost();

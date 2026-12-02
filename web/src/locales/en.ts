@@ -307,6 +307,7 @@ export const en: Record<MessageKey, string> = {
   "authz.err.absoluteRequired": "Directory must be an absolute path",
   "authz.err.invalidSegment": "Directory contains invalid path segment",
   "authz.err.loadFailed": "Failed to load workspace directories ({status})",
+  "authz.err.invalidList": "Could not confirm the workspace directory list. Refresh and try again.",
   "authz.err.saveFailed": "Failed to save workspace directories ({status})",
   "authz.err.checkFailed": "Directory permission check failed ({status})",
   "authz.err.popupBlocked": "Authorization popup was blocked. Allow popups and retry.",

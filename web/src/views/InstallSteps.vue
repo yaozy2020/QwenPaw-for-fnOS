@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { t, type MessageKey } from '../i18n';
-export type InstallStep = 'downloading' | 'installing' | 'starting';
-export interface InstallStepsState { current: InstallStep | null; outcome: 'done' | 'failed' | null }
+import type { InstallStep, InstallStepsState } from '../installProgressPanel';
 const props = defineProps<InstallStepsState>();
 const steps: [InstallStep, MessageKey][] = [
   ['downloading', 'progress.step.downloading'],

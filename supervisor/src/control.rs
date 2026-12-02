@@ -239,76 +239,27 @@ fn read_request_with_timeout(
 }
 
 #[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct MirrorSetRequest {
-    operation: String,
-    value: String,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct InstallRequest {
-    operation: String,
-    version: String,
-    #[serde(default)]
-    mirror: String,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct OperationRequest {
-    operation: String,
-}
-
+#[serde(tag = "operation", rename_all = "kebab-case", deny_unknown_fields)]
 enum ControlRequest {
+    MirrorSet {
+        value: String,
+    },
+    Install {
+        version: String,
+        #[serde(default)]
+        mirror: String,
+    },
+    InstallStatus {},
+    RuntimeHealth {},
+    EnsureInitialized {},
+    // Platform settings requests predate the operation tag. SettingsPatch rejects
+    // unknown fields, so an invalid operation cannot fall through to a mutation.
+    #[serde(untagged)]
     Settings(SettingsPatch),
-    MirrorSet(String),
-    Install { version: String, mirror: String },
-    InstallStatus,
-    RuntimeHealth,
-    EnsureInitialized,
 }
 
-fn parse_control_request(body: &[u8]) -> Result<ControlRequest, ()> {
-    let value: serde_json::Value = serde_json::from_slice(body).map_err(|_| ())?;
-    let operation = match value.get("operation").and_then(serde_json::Value::as_str) {
-        Some(operation) => operation,
-        None if value.get("operation").is_none() => {
-            return serde_json::from_value(value)
-                .map(ControlRequest::Settings)
-                .map_err(|_| ());
-        }
-        None => return Err(()),
-    };
-    match operation {
-        "mirror-set" => {
-            let request: MirrorSetRequest = serde_json::from_value(value).map_err(|_| ())?;
-            if request.operation != "mirror-set" {
-                return Err(());
-            }
-            Ok(ControlRequest::MirrorSet(request.value))
-        }
-        "install" => {
-            let request: InstallRequest = serde_json::from_value(value).map_err(|_| ())?;
-            if request.operation != "install" {
-                return Err(());
-            }
-            Ok(ControlRequest::Install {
-                version: request.version,
-                mirror: request.mirror,
-            })
-        }
-        "install-status" | "runtime-health" | "ensure-initialized" => {
-            let request: OperationRequest = serde_json::from_value(value).map_err(|_| ())?;
-            match request.operation.as_str() {
-                "install-status" => Ok(ControlRequest::InstallStatus),
-                "runtime-health" => Ok(ControlRequest::RuntimeHealth),
-                "ensure-initialized" => Ok(ControlRequest::EnsureInitialized),
-                _ => Err(()),
-            }
-        }
-        _ => Err(()),
-    }
+fn parse_control_request(body: &[u8]) -> Result<ControlRequest, serde_json::Error> {
+    serde_json::from_slice(body)
 }
 
 fn handle_connection(mut stream: UnixStream, state: AppState, runtime: tokio::runtime::Handle) {
@@ -333,14 +284,14 @@ fn handle_connection(mut stream: UnixStream, state: AppState, runtime: tokio::ru
     };
     let request = match parse_control_request(&body) {
         Ok(request) => request,
-        Err(()) => {
+        Err(_) => {
             let _ = write_error(&mut stream, 400, "invalid control request JSON");
             return;
         }
     };
 
     let result = match request {
-        ControlRequest::MirrorSet(value) => state.core.set_mirror(&value).map(|()| {
+        ControlRequest::MirrorSet { value } => state.core.set_mirror(&value).map(|()| {
             serde_json::json!({
                 "status": 200,
                 "ok": true,
@@ -373,7 +324,7 @@ fn handle_connection(mut stream: UnixStream, state: AppState, runtime: tokio::ru
                     "running": true,
                 }),
             }),
-        ControlRequest::InstallStatus => {
+        ControlRequest::InstallStatus {} => {
             let snapshot = state.core.install_snapshot();
             Ok(serde_json::json!({
                 "status": 200,
@@ -390,13 +341,13 @@ fn handle_connection(mut stream: UnixStream, state: AppState, runtime: tokio::ru
                 "error": snapshot.error,
             }))
         }
-        ControlRequest::RuntimeHealth => Ok(serde_json::json!({
+        ControlRequest::RuntimeHealth {} => Ok(serde_json::json!({
             "status": 200,
             "ok": true,
             "success": true,
             "runtime": state.core.runtime_health(),
         })),
-        ControlRequest::EnsureInitialized => {
+        ControlRequest::EnsureInitialized {} => {
             runtime.block_on(state.core.ensure_initialized()).map(|()| {
                 serde_json::json!({
                     "status": 200,
@@ -1012,16 +963,63 @@ mod tests {
 
     #[test]
     fn private_control_parses_installation_and_runtime_operations() {
+        assert!(matches!(
+            parse_control_request(br#"{"operation":"install","version":"latest","mirror":"aliyun"}"#),
+            Ok(ControlRequest::Install { version, mirror }) if version == "latest" && mirror == "aliyun"
+        ));
+        assert!(matches!(
+            parse_control_request(br#"{"operation":"install","version":"2.3.0"}"#),
+            Ok(ControlRequest::Install { version, mirror }) if version == "2.3.0" && mirror.is_empty()
+        ));
+        assert!(matches!(
+            parse_control_request(br#"{"operation":"mirror-set","value":""}"#),
+            Ok(ControlRequest::MirrorSet { value }) if value.is_empty()
+        ));
+        assert!(matches!(
+            parse_control_request(br#"{"operation":"install-status"}"#),
+            Ok(ControlRequest::InstallStatus {})
+        ));
+        assert!(matches!(
+            parse_control_request(br#"{"operation":"runtime-health"}"#),
+            Ok(ControlRequest::RuntimeHealth {})
+        ));
+        assert!(matches!(
+            parse_control_request(br#"{"operation":"ensure-initialized"}"#),
+            Ok(ControlRequest::EnsureInitialized {})
+        ));
+        assert!(matches!(
+            parse_control_request(br#"{"port":18088,"log_level":"debug"}"#),
+            Ok(ControlRequest::Settings(SettingsPatch { port: Some(18088), log_level: Some(level) })) if level == "debug"
+        ));
+        assert!(matches!(
+            parse_control_request(b"{}"),
+            Ok(ControlRequest::Settings(SettingsPatch {
+                port: None,
+                log_level: None
+            }))
+        ));
+    }
+
+    #[test]
+    fn private_control_rejects_unknown_operations_fields_and_invalid_types() {
         for request in [
-            br#"{"operation":"install","version":"latest","mirror":"aliyun"}"#.as_slice(),
-            br#"{"operation":"install-status"}"#.as_slice(),
-            br#"{"operation":"runtime-health"}"#.as_slice(),
-            br#"{"operation":"ensure-initialized"}"#.as_slice(),
+            r#"{"operation":"unknown","log_level":"debug"}"#,
+            r#"{"operation":null,"log_level":"debug"}"#,
+            r#"{"operation":1}"#,
+            r#"{"operation":"install","version":1}"#,
+            r#"{"operation":"install","version":"latest","mirror":null}"#,
+            r#"{"operation":"install","version":"latest","extra":true}"#,
+            r#"{"operation":"mirror-set"}"#,
+            r#"{"operation":"mirror-set","value":"","extra":true}"#,
+            r#"{"operation":"install-status","log_level":"debug"}"#,
+            r#"{"operation":"runtime-health","extra":true}"#,
+            r#"{"operation":"ensure-initialized","extra":true}"#,
+            r#"{"port":"18088"}"#,
+            r#"{"log_level":"debug","extra":true}"#,
         ] {
             assert!(
-                parse_control_request(request).is_ok(),
-                "request was rejected: {}",
-                String::from_utf8_lossy(request)
+                parse_control_request(request.as_bytes()).is_err(),
+                "accepted {request}"
             );
         }
     }

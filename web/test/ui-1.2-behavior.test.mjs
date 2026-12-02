@@ -93,7 +93,7 @@ async function fixture(t, options = {}) {
         if (state.resetHeld) await state.resetHeld;
         if (state.resetReply) return route.fulfill(state.resetReply);
       }
-      if (path === "authorized-dirs/check") return route.fulfill({ json: { success: true, readable: true, writable: true } });
+      if (path === "authorized-dirs/check") return route.fulfill({ json: { success: true, path: req.postDataJSON().path, readable: true, writable: true } });
       if (path === "logs/clear") {
         if (state.clearStatus === 200) state.logs = [];
         return route.fulfill({ status: state.clearStatus, json: { success: state.clearStatus === 200, message: "删除失败" } });
@@ -2114,6 +2114,29 @@ browserTest("page reconstruction resumes only the stored task identity without a
   assert.ok(state.logQueries.every(query => query.seq === "42" && query.instance === "worker-a"));
 });
 
+browserTest("install dialog manages scrolling, terminal focus and trigger restoration", async t => {
+  const { page, state } = await fixture(t, { installLogs: Array.from({ length: 120 }, (_, i) => `install output ${i}`) });
+  await page.goto(origin + prefix);
+  await openInstall(page);
+  await expect(page.locator('html')).toHaveClass(/upgrade-modal-open/);
+  await expect(page.locator('#btnUpMinimize')).toBeFocused();
+  const terminal = page.locator('#upTerminal');
+  await expect(terminal).toContainText('install output 119');
+  await expect.poll(() => terminal.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2);
+  await terminal.evaluate(el => { el.scrollTop = 0; });
+  state.installLogs.push('last install output');
+  await pollNow(page, state);
+  await expect(terminal).toContainText('last install output');
+  await expect.poll(() => terminal.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2);
+  state.install = { ...state.install, phase: 'done', upgrading: false, running: false };
+  await pollNow(page, state);
+  await expect(page.locator('#btnUpClose')).toBeFocused();
+  await expect(page.locator('#btnUpMinimize')).toBeHidden();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('html')).not.toHaveClass(/upgrade-modal-open/);
+  await expect(page.locator('#btnUpgradeAction')).toBeFocused();
+});
+
 browserTest("reopening a terminal task refreshes logs written after completion", async t => {
   const { page, state } = await fixture(t, { installLogs: [] });
   await page.goto(origin + prefix);
@@ -2403,6 +2426,30 @@ browserTest("SSE disconnect and foreground resume recover while closed-stream ca
   assert.equal(await page.evaluate(() => window.EventSource.instances.length), 2, "resume must not duplicate a live stream");
 });
 
+browserTest("install confirmations preserve each action's warning, version and cancellation", async t => {
+  const { page, state } = await fixture(t);
+  await page.goto(origin + prefix + "#version");
+  for (const [installed, version, title, confirm, tone] of [
+    [false, "2.0.0", "安装内核确认", "开始安装", "primary"],
+    [true, "2.0.0", "重新安装当前版本", "重新安装", "warn"],
+    [true, "2.1.0b1", "在线升级确认", "开始升级", "warn"],
+    [true, "1.9.0", "降级风险警告", "确认降级", "danger"],
+  ]) {
+    state.status = { ...runningStatus, installed };
+    await page.evaluate(() => window.fetchStatus());
+    await pickVersion(page, version);
+    await page.locator("#btnUpgradeAction").click();
+    await expect(page.locator("#modalTitle")).toHaveText(title);
+    await expect(page.locator("#modalMessage")).toContainText(`v${version}`);
+    await expect(page.locator("#modalConfirmBtn")).toHaveText(confirm);
+    await expect(page.locator("#modalBadge")).toHaveClass(new RegExp(`\\b${tone}\\b`));
+    if (version === "1.9.0") await expect(page.locator("#modalMessage")).toContainText("从 v2.0.0 降级到 v1.9.0");
+    await page.locator("#modalCancelBtn").click();
+  }
+  assert.equal(state.posts.length, 0);
+  await expect(page.locator("#taskCenterButton")).toBeHidden();
+});
+
 browserTest("install submits the version confirmed before an asynchronous selection change", async t => {
   const { page, state } = await fixture(t);
   await page.goto(origin + prefix + "#version");
@@ -2413,8 +2460,31 @@ browserTest("install submits the version confirmed before an asynchronous select
   await page.locator("#modalConfirmBtn").click();
   await expect.poll(() => state.posts.filter(post => post.path === "kernel/install").length).toBe(1);
   assert.equal(state.posts.find(post => post.path === "kernel/install").body.version, "2.0.0");
+  await expect(page.locator("#upTitle")).toHaveText("正在安装 QwenPaw v2.0.0");
 });
 
+for (const outcome of ["done", "failed"]) {
+  browserTest(`owned install keeps its confirmed action after another confirmation is cancelled (${outcome})`, async t => {
+    const { page, state } = await fixture(t, { status: { ...runningStatus } });
+    await page.goto(origin + prefix + "#version");
+    await pickVersion(page, "2.1.0b1");
+    await openInstall(page);
+    await expect(page.locator("#upTitle")).toHaveText("正在升级 QwenPaw v2.1.0b1");
+    await page.locator("#btnUpMinimize").click();
+    await pickVersion(page, "1.9.0");
+    await page.locator("#btnUpgradeAction").click();
+    await expect(page.locator("#modalMessage")).toContainText("降级到 v1.9.0");
+    await page.locator("#modalCancelBtn").click();
+    await page.locator("#localeToggleBtn").click();
+    await page.locator("#taskCenterButton").click();
+    await expect(page.locator("#upTitle")).toHaveText("Upgrade QwenPaw v2.1.0b1…");
+    state.install = { ...state.install, upgrading: false, running: false, phase: outcome };
+    await pollNow(page, state);
+    await expect(page.locator("#upTitle")).toHaveText(outcome === "done" ? "Upgrade Completed!" : "Upgrade Encountered an Issue");
+    assert.deepEqual(state.posts.filter(post => post.path === "kernel/install").map(post => post.body.version), ["2.1.0b1"]);
+    assert.deepEqual(await page.evaluate(() => sessionStorage.getItem("qwenpaw.install-task.v1")), null);
+  });
+}
 
 browserTest("polling uses low-frequency fallbacks and never requests release notes", async t => {
   const { page, state } = await fixture(t, { initScript: () => {
@@ -2562,6 +2632,23 @@ browserTest("settings actions: cancelling public access restores the private tog
   await expect(scope).not.toBeChecked();
   await expect(scope).toBeFocused();
   assert.deepEqual(state.posts, []);
+});
+
+browserTest("directory removal preserves existing bindings when the latest list is invalid", async t => {
+  const entries = [{ path: "/vol1/keep", label: "保留" }, { path: "/vol1/old" }];
+  const { page, state } = await fixture(t, { projectDirs: entries });
+  await page.goto(origin + prefix + "#authorization");
+  const row = page.locator('#authorizedDirsList .info-row').filter({ hasText: '/vol1/old' });
+  await expect(row).toBeVisible();
+  await page.route('**/web/api/workspace/project-directory/dirs', route => route.request().method() === 'GET'
+    ? route.fulfill({ json: {} }) : route.fallback());
+  await row.getByRole('button', { name: '移除绑定' }).click();
+  await page.locator('#modalConfirmBtn').click();
+  await expect(page.locator('#toast')).toContainText('无法确认工作区目录列表');
+  await expect(row).toBeVisible();
+  await expect(row.getByRole('button', { name: '移除绑定' })).toBeEnabled();
+  assert.deepEqual(state.projectWrites ?? [], []);
+  assert.deepEqual(state.projectDirs, entries);
 });
 
 browserTest("settings actions: double removal keeps confirmation focus and only unbinds the selected directory", async t => {

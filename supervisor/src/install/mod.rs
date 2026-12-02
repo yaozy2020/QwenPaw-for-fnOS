@@ -3,7 +3,6 @@ mod channel;
 mod data_backup;
 mod io;
 mod pip;
-#[allow(dead_code)]
 mod process;
 pub(crate) mod removal;
 mod transaction;
@@ -95,7 +94,7 @@ pub struct InstallState {
 }
 
 impl InstallState {
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn new(
         on_change: Arc<dyn Fn(InstallSnapshot) + Send + Sync>,
         on_success: Arc<dyn Fn() -> Result<i32, String> + Send + Sync>,
@@ -103,7 +102,7 @@ impl InstallState {
         Self::with_spawner(Arc::new(RealSpawner), on_change, on_success)
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn with_stop(
         on_change: Arc<dyn Fn(InstallSnapshot) + Send + Sync>,
         on_success: Arc<dyn Fn() -> Result<i32, String> + Send + Sync>,

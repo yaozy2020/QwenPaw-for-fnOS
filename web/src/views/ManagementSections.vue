@@ -17,7 +17,7 @@ const panel = usePanel();
         {{ t('config.title') }}
       </h2>
     </div>
-    <div v-if="panel.visited.configuration" id="configurationFields"><ConfigurationFields :state="panel.management" @service-port="panel.settings.changeServicePort" @proxy-port="panel.settings.changeWebProxyPort" @scope="panel.settings.setWebProxyPublic" @migrate="panel.settings.migrateEntry" @reset="panel.settings.resetAuth" /></div>
+    <div v-if="panel.visited.configuration" id="configurationFields"><ConfigurationFields :state="panel.settings.state" :service="panel.status.view" @service-port="panel.settings.changeServicePort" @proxy-port="panel.settings.changeWebProxyPort" @scope="panel.settings.setWebProxyPublic" @migrate="panel.settings.migrateEntry" @reset="panel.settings.resetAuth" /></div>
   </section>
 
   <section class="card" id="authorization" tabindex="-1" data-mobile-panel="authorization" :hidden="panel.navigation.hides('authorization')" aria-labelledby="authorizationTitle">
@@ -29,6 +29,6 @@ const panel = usePanel();
         {{ t('authz.title') }}
       </h2>
     </div>
-    <div v-if="panel.visited.authorization" class="card-body" id="authorizationFields"><AuthorizationFields :state="panel.dirs.state" :service="panel.management" @refresh="panel.dirs.refresh" @add="panel.dirs.add" @open="panel.dirs.openDirectory" @reauthorize="panel.dirs.reauthorize" @remove="panel.dirs.remove" @backup="panel.openBackup" /></div>
+    <div v-if="panel.visited.authorization" class="card-body" id="authorizationFields"><AuthorizationFields :state="panel.dirs.state" :backup-available="panel.status.view.backupAvailable" @refresh="panel.dirs.refresh" @add="panel.dirs.add" @open="panel.dirs.openDirectory" @reauthorize="panel.dirs.reauthorize" @remove="panel.dirs.remove" @backup="panel.openBackup" /></div>
   </section>
 </template>

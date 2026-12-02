@@ -2,6 +2,7 @@ import { ApiClientError, type ApiClient } from "./api";
 import type { createInstallProgressPanel } from "./installProgressPanel";
 import type { ModalOptionsWithoutInput } from "./modal";
 import type { createVersionPanel } from "./versionPanel";
+import type { StatusView } from "./statusPanel";
 import { localizeBackendMessage, t } from "./i18n";
 
 interface InstallCoordinatorOptions {
@@ -9,8 +10,7 @@ interface InstallCoordinatorOptions {
   progress: ReturnType<typeof createInstallProgressPanel>;
   versionPanel: ReturnType<typeof createVersionPanel>;
   currentMirror(): string;
-  recoveryReason(): string;
-  supervisorReachable(): boolean | null;
+  service: Pick<StatusView, "recovery" | "reachable" | "data" | "versionValue">;
   showModal(options: ModalOptionsWithoutInput): Promise<boolean>;
   showToast(message: string): void;
   errorMessage(error: unknown): string;
@@ -21,83 +21,50 @@ export function createInstallCoordinator({
   progress,
   versionPanel,
   currentMirror,
-  recoveryReason,
-  supervisorReachable,
+  service,
   showModal,
   showToast,
   errorMessage,
 }: InstallCoordinatorOptions) {
   function blocked(): boolean {
-    const reason = recoveryReason();
-    if (!reason && supervisorReachable() === true) return false;
-    versionPanel.setPendingInstallAction("");
+    const reason = service.recovery;
+    if (!reason && service.reachable === true) return false;
     showToast(reason ? t("install.paused", { reason }) : t("install.unreachable"));
     return true;
   }
 
   async function checkOrUpgrade(): Promise<void> {
-    if (!versionPanel.selectedVersion()) {
+    if (service.data?.installed && !service.versionValue) {
+      showToast(t("service.versionUnconfirmed"));
+      return;
+    }
+    const requestedVersion = versionPanel.selectedVersion();
+    if (!requestedVersion) {
       showToast(t("install.pickFirst"));
       return;
     }
     if (blocked()) return;
-    const requestedVersion = versionPanel.selectedVersion();
     const requestedMirror = currentMirror();
     const backup = versionPanel.view.backup;
+    const action = versionPanel.currentInstallActionKind();
     const compatibilityNote = (backup ? t("install.backupNote") : "") + (versionPanel.isRecommended() ? "" : t("install.unpatchedNote"));
-    let ok = false;
-
-    if (!versionPanel.currentRunningVersion()) {
-      versionPanel.setPendingInstallAction("install");
-      ok = await showModal({
-        title: t("install.confirm.installTitle"),
-        message: t("install.confirm.installMsg", { note: compatibilityNote, version: versionPanel.selectedVersion() }),
-        type: "primary",
-        confirmText: t("install.confirm.installBtn"),
-        cancelText: t("common.cancel"),
-      });
-    } else if (versionPanel.isSameVersion(versionPanel.currentRunningVersion(), versionPanel.selectedVersion())) {
-      versionPanel.setPendingInstallAction("reinstall");
-      ok = await showModal({
-        title: t("install.confirm.reinstallTitle"),
-        message: t("install.confirm.reinstallMsg", { note: compatibilityNote, version: versionPanel.selectedVersion() }),
-        type: "warn",
-        confirmText: t("install.confirm.reinstallBtn"),
-        cancelText: t("common.cancel"),
-      });
-    } else if (versionPanel.isDowngradeOf(versionPanel.currentRunningVersion(), versionPanel.selectedVersion())) {
-      versionPanel.setPendingInstallAction("downgrade");
-      ok = await showModal({
-        title: t("install.confirm.downgradeTitle"),
-        message: t("install.confirm.downgradeMsg", {
-          note: compatibilityNote,
-          current: versionPanel.currentRunningVersion(),
-          version: versionPanel.selectedVersion(),
-        }),
-        type: "danger",
-        confirmText: t("install.confirm.downgradeBtn"),
-        cancelText: t("install.confirm.downgradeCancel"),
-      });
-    } else {
-      versionPanel.setPendingInstallAction("upgrade");
-      ok = await showModal({
-        title: t("install.confirm.upgradeTitle"),
-        message: t("install.confirm.upgradeMsg", { note: compatibilityNote, version: versionPanel.selectedVersion() }),
-        type: "warn",
-        confirmText: t("install.confirm.upgradeBtn"),
-        cancelText: t("common.cancel"),
-      });
-    }
-    if (!ok) {
-      versionPanel.setPendingInstallAction("");
-      return;
-    }
+    const ok = await showModal({
+      title: t(`install.confirm.${action}Title`),
+      message: t(`install.confirm.${action}Msg`, {
+        note: compatibilityNote,
+        current: versionPanel.currentRunningVersion(),
+        version: requestedVersion,
+      }),
+      type: action === "install" ? "primary" : action === "downgrade" ? "danger" : "warn",
+      confirmText: t(`install.confirm.${action}Btn`),
+      cancelText: t(action === "downgrade" ? "install.confirm.downgradeCancel" : "common.cancel"),
+    });
+    if (!ok) return;
 
     if (blocked()) return;
     try {
       const status = await api.upgradeStatus();
       if (status.ok && status.data.recovery_required === true) {
-        versionPanel.setPendingInstallAction("");
         showToast(status.data.recovery_error || t("install.recoveryBlocked"));
         return;
       }
@@ -113,7 +80,7 @@ export function createInstallCoordinator({
       showToast(t("install.changedRetry"));
       return;
     }
-    const requestRunId = progress.begin();
+    const requestRunId = progress.begin(requestedVersion, action);
 
     try {
       const result = await api.upgrade(requestedVersion, requestedMirror, backup);
@@ -123,7 +90,7 @@ export function createInstallCoordinator({
         const backendMsg = localizeBackendMessage(data.code, data.message);
         if (data.running) {
           showToast(backendMsg || t("install.alreadyRunningFallback"));
-          progress.open(true, data.seq, data.instance);
+          progress.attach(data.seq, data.instance);
           return;
         }
         showToast(t("install.notStarted", { reason: backendMsg || t("install.backendRejected") }));
@@ -133,9 +100,7 @@ export function createInstallCoordinator({
       if (!result.ok || data.success !== true) {
         throw new Error(localizeBackendMessage(data.code, data.message) || t("install.acceptFailed", { status: result.status }));
       }
-      if (typeof data.seq === "number") {
-        progress.accept(data.seq, data.instance);
-      }
+      progress.accept(data.seq, data.instance);
     } catch (error) {
       if (!progress.isCurrent(requestRunId)) return;
       if (!(error instanceof ApiClientError) || error.kind !== "network") {
@@ -143,7 +108,7 @@ export function createInstallCoordinator({
         progress.close();
         return;
       }
-      progress.open(true);
+      progress.attach();
     }
   }
 

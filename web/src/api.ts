@@ -94,13 +94,35 @@ async function withTimeout<T>(
   }
 }
 
-export function fetchWithTimeout(
+export function fetchJson<T = unknown>(
   input: RequestInfo | URL,
   init: RequestInit = {},
   timeoutMs = 5_000,
   fetcher: FetchLike = globalThis.fetch.bind(globalThis),
-): Promise<Response> {
-  return withTimeout(signal => fetcher(input, signal ? { ...init, signal } : init), timeoutMs);
+): Promise<ApiResult<T>> {
+  // Keep body decoding inside the deadline as well as waiting for headers.
+  return withTimeout(async signal => {
+    let response: Response;
+    try {
+      response = await fetcher(input, signal ? { ...init, signal } : init);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new ApiClientError("network", `API network request failed: ${detail}`);
+    }
+
+    if (!isJsonContentType(response.headers.get("content-type") || "")) {
+      throw new ApiClientError("non-json", `API returned a non-JSON response (HTTP ${response.status})`, response.status);
+    }
+
+    let data: T;
+    try {
+      data = await response.json() as T;
+    } catch (error) {
+      const detail = error instanceof Error ? `: ${error.message}` : "";
+      throw new ApiClientError("json", `API returned invalid or truncated JSON (HTTP ${response.status})${detail}`, response.status);
+    }
+    return { status: response.status, ok: response.ok, data };
+  }, timeoutMs);
 }
 
 export interface ApiClientOptions {
@@ -171,35 +193,9 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
   const readTimeoutMs = options.readTimeoutMs ?? 5_000;
   const writeTimeoutMs = options.writeTimeoutMs ?? 10_000;
 
-  function request<T>(url: string, init: RequestInit | undefined, timeoutMs: number): Promise<ApiResult<T>> {
-    // Keep body decoding inside the deadline as well as waiting for headers.
-    return withTimeout(async signal => {
-      let response: Response;
-      try {
-        response = await fetcher(url, signal ? { ...init, signal } : init);
-      } catch (error) {
-        const detail = error instanceof Error ? error.message : String(error);
-        throw new ApiClientError("network", `API network request failed: ${detail}`);
-      }
-
-      if (!isJsonContentType(response.headers.get("content-type") || "")) {
-        throw new ApiClientError("non-json", `API returned a non-JSON response (HTTP ${response.status})`, response.status);
-      }
-
-      let data: T;
-      try {
-        data = await response.json() as T;
-      } catch (error) {
-        const detail = error instanceof Error ? `: ${error.message}` : "";
-        throw new ApiClientError("json", `API returned invalid or truncated JSON (HTTP ${response.status})${detail}`, response.status);
-      }
-      return { status: response.status, ok: response.ok, data };
-    }, timeoutMs);
-  }
-
   function get<T>(route: string, routeParams = ""): Promise<ApiResult<T>> {
     const query = routeParams ? `${routeParams}&_t=${now()}` : `_t=${now()}`;
-    return request<T>(`${base}/${route}?${query}`, undefined, readTimeoutMs);
+    return fetchJson<T>(`${base}/${route}?${query}`, undefined, readTimeoutMs, fetcher);
   }
 
   function post<T>(route: string, body?: unknown, keepalive = false): Promise<ApiResult<T>> {
@@ -211,7 +207,7 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       headers.set("Content-Type", "application/json");
       init.body = JSON.stringify(body);
     }
-    return request<T>(`${base}/${route}`, init, writeTimeoutMs);
+    return fetchJson<T>(`${base}/${route}`, init, writeTimeoutMs, fetcher);
   }
 
   function upgrade(version: string, mirror: string, backup?: boolean): Promise<ApiResult<InstallStatusResponse>> {

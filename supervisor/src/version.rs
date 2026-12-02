@@ -266,7 +266,7 @@ pub fn determine_action(current: &str, selected: &str) -> &'static str {
     }
 }
 
-/// 对原始版本字符串列表做 PEP 440 权威排序并生成结构化响应
+/// 对原始版本字符串列表排序并生成最多十个最近版本的结构化响应
 pub fn build_version_list(
     raw_versions: &crate::version_index::Releases,
     current_version: &str,
@@ -281,7 +281,6 @@ pub fn build_version_list(
     parsed.dedup_by(|a, b| a.raw == b.raw);
 
     let verified = verified_kernel_version();
-    let recommended = parsed.iter().position(|v| v.raw == verified);
 
     let mut latest_stable = String::new();
     let mut latest_beta = String::new();
@@ -295,6 +294,8 @@ pub fn build_version_list(
     }
 
     parsed.sort_by(|a, b| raw_versions[&b.raw].cmp(&raw_versions[&a.raw]));
+    parsed.truncate(10);
+    let recommended = parsed.iter().any(|v| v.raw == verified);
     let items: Vec<VersionItem> = parsed
         .into_iter()
         .map(|v| {
@@ -313,7 +314,7 @@ pub fn build_version_list(
         versions: items,
         latest_stable,
         latest_beta,
-        recommended_version: recommended.map(|_| verified.to_owned()),
+        recommended_version: recommended.then(|| verified.to_owned()),
         message: String::new(),
     }
 }
@@ -402,19 +403,16 @@ mod tests {
     }
 
     #[test]
-    fn all_releases_and_the_recommendation_remain_selectable() {
+    fn only_the_latest_ten_releases_are_returned() {
         let mut mirror: Vec<String> = (0..20).map(|n| format!("98.{n}.0")).collect();
-        let verified = "2.3.0.post1";
-        mirror.push(verified.into());
+        mirror.push(verified_kernel_version().into());
         let list = build_version_list(&index(&mirror), "99.0.0");
         let json = serde_json::to_value(&list).unwrap();
-        assert_eq!(json["recommended_version"], verified);
+        let expected: Vec<String> = (10..20).rev().map(|n| format!("98.{n}.0")).collect();
+        let actual: Vec<String> = list.versions.iter().map(|v| v.version.clone()).collect();
+        assert_eq!(actual, expected);
         assert_eq!(list.latest_stable, "98.19.0");
-        assert_eq!(list.versions.len(), 21);
-        assert!(list
-            .versions
-            .iter()
-            .any(|v| v.version == verified && v.action == "downgrade"));
+        assert_eq!(json["recommended_version"], serde_json::Value::Null);
     }
 
     #[test]
@@ -436,11 +434,16 @@ mod tests {
             "2.9.0".into(),
             "2.1.0b2".into(),
             "2.1.0".into(),
+            verified_kernel_version().into(),
         ];
         let res = build_version_list(&index(&list), "2.1.0");
         assert!(res.success);
         assert_eq!(res.latest_stable, "2.10.0");
         assert_eq!(res.latest_beta, "2.1.0b2");
+        assert_eq!(
+            res.recommended_version.as_deref(),
+            Some(verified_kernel_version())
+        );
         assert_eq!(res.versions[0].version, "2.10.0");
         assert_eq!(res.versions[0].action, "upgrade");
         assert_eq!(

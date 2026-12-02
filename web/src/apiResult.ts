@@ -1,4 +1,4 @@
-import { localizeBackendMessage, t } from "./i18n";
+import { localizeBackendMessage, t } from "./i18n.ts";
 
 export function operationSucceeded<T extends { success?: boolean; code?: string; message?: string }>(
   result: { ok: boolean; status: number; data: T },

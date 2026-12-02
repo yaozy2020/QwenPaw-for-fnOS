@@ -1,6 +1,47 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { compareVersion } from "../src/versionPanel.ts";
+import { compareVersion, createVersionPanel } from "../src/versionPanel.ts";
+import { computed, ref } from "vue";
+
+test("version actions follow the service version without a synchronized copy", async () => {
+  const current = ref("2.3.0");
+  const panel = createVersionPanel({
+    currentVersion: () => current.value,
+    showToast() {},
+    api: { versionList: async () => ({ ok: true, status: 200, data: {
+      success: true, recommended_version: "2.3.0.post1",
+      versions: [{ version: "2.3.0", action: "reinstall" }, { version: "2.3.0.post1", action: "upgrade" }],
+    } }) },
+  });
+  await panel.fetchVersionList();
+  const action = computed(() => panel.currentInstallActionKind());
+  assert.equal(action.value, "upgrade");
+  current.value = "2.3.0.post1";
+  assert.equal(panel.view.current, current.value);
+  assert.equal(action.value, "reinstall");
+  current.value = "2.4.0";
+  assert.equal(action.value, "downgrade", "old server action must not override the new running version");
+  current.value = "";
+  assert.equal(panel.currentRunningVersion(), "");
+  assert.equal(action.value, "install");
+});
+
+test("a version change during list loading invalidates actions for the previous version", async () => {
+  const current = ref("2.3.0");
+  let resolve;
+  const response = new Promise(done => { resolve = done; });
+  const panel = createVersionPanel({
+    currentVersion: () => current.value, showToast() {}, api: { versionList: () => response },
+  });
+  const request = panel.fetchVersionList();
+  current.value = "2.4.0";
+  resolve({ ok: true, status: 200, data: {
+    success: true, recommended_version: "2.3.0.post1",
+    versions: [{ version: "2.3.0.post1", action: "upgrade" }],
+  } });
+  await request;
+  assert.equal(panel.currentInstallActionKind(), "downgrade");
+});
 
 test("combined pre, post and dev versions preserve PEP 440 fallback ordering", () => {
   const ordered = [

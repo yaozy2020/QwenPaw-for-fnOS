@@ -3,21 +3,14 @@ import { computed } from 'vue';
 import MirrorPicker from './MirrorPicker.vue';
 import VersionPicker from './VersionPicker.vue';
 import { usePanel } from '../panelContext';
-import { t, type MessageKey } from '../i18n';
-import type { InstallActionKind } from '../versionPanel';
+import { t } from '../i18n';
 
 const panel = usePanel();
 const v = panel.versions.view;
 const status = panel.status.view;
 const mirror = panel.settings.mirror;
 const actionKind = computed(() => panel.versions.currentInstallActionKind());
-const actionLabelKeys: Record<InstallActionKind, MessageKey> = {
-  install: 'deploy.action.install',
-  downgrade: 'deploy.action.downgrade',
-  upgrade: 'deploy.action.upgrade',
-  reinstall: 'deploy.action.reinstall',
-};
-const actionLabel = computed(() => !v.selected ? t('deploy.selectTarget') : `${t(actionLabelKeys[actionKind.value])} v${v.selected}`);
+const actionLabel = computed(() => !v.selected ? t('deploy.selectTarget') : `${t(`deploy.action.${actionKind.value}`)} v${v.selected}`);
 const sortHint = computed(() => v.list.every(item => item.published_at) ? t('deploy.sort.allDates') : v.list.some(item => item.published_at) ? t('deploy.sort.partialDates') : t('deploy.sort.noDates'));
 </script>
 
@@ -36,7 +29,7 @@ const sortHint = computed(() => v.list.every(item => item.published_at) ? t('dep
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10"/></svg>
         <span>{{ t('deploy.uninstalledTip') }}</span>
       </div>
-      <button type="button" aria-haspopup="dialog" id="installRunningTip" class="notice notice-warn notice-click" :hidden="!status.busyInstall || panel.progress.view.open" @click="panel.attachRunningInstall()">{{ t('deploy.runningTip') }}</button>
+      <button type="button" aria-haspopup="dialog" id="installRunningTip" class="notice notice-warn notice-click" :hidden="!status.busyInstall || panel.progress.view.open" @click="panel.progress.attachRunning()">{{ t('deploy.runningTip') }}</button>
       <MirrorPicker />
       <div id="versionSourceStatus" class="notice notice-danger" role="alert" :hidden="!v.error">{{ v.error }}</div>
       <VersionPicker>
@@ -47,7 +40,7 @@ const sortHint = computed(() => v.list.every(item => item.published_at) ? t('dep
     </div>
     <div class="card-actions">
       <button type="button" class="btn-primary btn-sm" id="btnUpgradeAction" :class="{ 'btn-danger': v.selected && actionKind === 'downgrade' }" :disabled="!v.fresh || !v.selected || !status.reachable || (status.data?.installed && !v.current) || !!status.recovery || mirror.saving" :title="status.recovery || (!status.reachable ? t('deploy.unreachableTitle') : '')" @click="panel.checkOrUpgrade()">{{ actionLabel }}</button>
-      <button type="button" class="btn-danger-ghost btn-sm" id="btnUninstallKernel" :disabled="!v.current" :hidden="!status.data?.installed || !status.reachable || !!status.recovery" @click="panel.uninstallKernel()">{{ t('deploy.uninstallKernel') }}</button>
+      <button type="button" class="btn-danger-ghost btn-sm" id="btnUninstallKernel" :disabled="!v.current || !!panel.service.view.pending" :hidden="!status.data?.installed || !status.reachable || !!status.recovery" @click="panel.service.uninstall()">{{ t('deploy.uninstallKernel') }}</button>
     </div>
   </section>
 </template>

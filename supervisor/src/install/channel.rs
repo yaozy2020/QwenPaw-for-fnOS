@@ -65,9 +65,9 @@ pub fn uv_bootstrap_args() -> Vec<String> {
         "pip>=26.2.2",
         "uv",
     ]
-        .iter()
-        .map(|value| (*value).to_string())
-        .collect()
+    .iter()
+    .map(|value| (*value).to_string())
+    .collect()
 }
 
 /// uv 只向当前暂存 venv 安装；镜像经 UV_DEFAULT_INDEX 传递。

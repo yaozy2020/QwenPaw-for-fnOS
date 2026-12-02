@@ -1,6 +1,6 @@
 #!/bin/bash
 # test-lifecycle.sh — 原生生命周期回归与多进程竞争覆盖。
-# 可独立运行：bash scripts/test-lifecycle.sh；lint.sh 最后一层自动调用。
+# 独立运行：STRICT_CI=1 bash scripts/test-lifecycle.sh；CI runtime 与 Release 显式调用。
 # 全部数据和进程均隔离在临时环境；使用真实 release 监督者与专用 runtime。
 # 注意：不用 set -e（工程铁律），失败显式计数并 exit 1。
 

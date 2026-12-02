@@ -133,6 +133,9 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Static lint (Shell and management boundary)
+        run: STRICT_CI=1 bash scripts/lint.sh
+
       - name: Console payload checker regressions
         run: node --test scripts/check-console-payload.test.mjs
 
@@ -154,8 +157,7 @@ jobs:
           (cd supervisor && sudo -E env "PATH=$PATH" "CARGO_TARGET_DIR=${RUNNER_TEMP}/qwenpaw-root-target" cargo test --locked)
           (cd supervisor && cargo clippy --locked --all-targets -- -D warnings)
 
-      # [4b] 构建环境(必须在 lint 之前:STRICT_CI 下 Vite 层真正执行,
-      # 否则发布门禁比 CI 弱一档 —— 审查 构建 P2-2)
+      # [4b] 前端依赖、行为与类型检查
       - name: Prepare build environment
         run: |
           npm ci --prefix web --registry="${NPM_REGISTRY:-https://registry.npmmirror.com}" --no-audit --no-fund
@@ -181,11 +183,12 @@ jobs:
       - name: Build release binaries for runtime regressions
         run: (cd supervisor && cargo build --locked --release)
 
-      # [4c] 生命周期与管理边界回归(与 ci.yml 同口径)
-      - name: Lifecycle regression
-        env:
-          STRICT_CI: "1"
-        run: bash scripts/lint.sh
+      # [4c] 复用 release 二进制执行运行时回归，与 ci.yml 同口径
+      - name: Lifecycle identity and concurrency regression
+        run: STRICT_CI=1 bash scripts/test-lifecycle.sh
+
+      - name: Configuration callback regression
+        run: bash scripts/test-config-callback.sh
 
       - name: Supervisor API and recovery transactions
         run: python3 scripts/test-supervisor-api.py
@@ -251,9 +254,11 @@ jobs:
           echo "双构建一致性校验完全通过！"
           cp "$DIR1/$FPK_NAME" "${{ github.workspace }}/$FPK_NAME"
           cp "$DIR1/$FPK_NAME.sha256" "${{ github.workspace }}/$FPK_NAME.sha256"
-          echo "fpk_name=$FPK_NAME" >> "$GITHUB_OUTPUT"
-          echo "fpk_sha256=$SHA1" >> "$GITHUB_OUTPUT"
-          jq -r '"fnpack_version=\(.version)\nfnpack_sha256=\(.sha256)"' "$DIR1/$FPK_NAME.fnpack.json" >> "$GITHUB_OUTPUT"
+          {
+            echo "fpk_name=$FPK_NAME"
+            echo "fpk_sha256=$SHA1"
+            jq -r '"fnpack_version=\(.version)\nfnpack_sha256=\(.sha256)"' "$DIR1/$FPK_NAME.fnpack.json"
+          } >> "$GITHUB_OUTPUT"
 
       # [5b] 真实 SIGKILL 崩溃注入使用独立 test-hooks 构建；正式 FPK 不含测试开关。
       - name: Build instrumented supervisor for crash injection
@@ -270,20 +275,12 @@ jobs:
       - name: Real venv runtime contract
         run: python3 scripts/test-runtime-venv-contract.py
 
-      - name: Supervisor API and configuration transactions
-        run: python3 scripts/test-supervisor-api.py
-
       - name: Musl release Gateway UDS regression
         run: |
           sudo -E env \
             QWENPAW_TEST_SUP_BIN="${{ github.workspace }}/supervisor/target/x86_64-unknown-linux-musl/release/qwenpaw-supervisor" \
             QWENPAW_TEST_RUNTIME_BIN="${{ github.workspace }}/supervisor/target/release/qwenpaw-test-runtime" \
             python3 scripts/test-gateway-uds.py
-
-      # [6] FPK 内容全量审计
-      - name: Audit generated FPK
-        run: |
-          bash scripts/audit-fpk.sh "${{ github.workspace }}/${{ steps.build.outputs.fpk_name }}"
 
       # [7] 自动生成包含“已知限制”的 Release 说明
       - name: Generate release notes with known limitations

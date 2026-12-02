@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { formatUptime, isStatusSnapshot } from "../src/statusStore.ts";
 import { createStatusPanel } from "../src/statusPanel.ts";
-import { createManagementState } from "../src/managementState.ts";
+import { authPresentation } from "../src/authPresentation.ts";
+import { computed } from "vue";
 
 test('uptime folds seconds at 24 hours and truncates to the last completed minute', () => {
   for (const [seconds, expected] of [[59, '59秒'], [60, '1分 0秒'], [3600, '01:00:00'],
@@ -45,10 +46,7 @@ test("resource metrics do not replace the process snapshot object", async () => 
   try {
     const panel = createStatusPanel({
       api: { status: async () => ({ ok: true, status: 200, data: snapshot }) },
-      state: createManagementState(),
-      versionPanel: { setCurrentRunningVersion() {} },
       errorMessage: String,
-      updateOverviewInstaller() {},
       visible: () => true,
     });
     await panel.refresh();
@@ -62,6 +60,109 @@ test("resource metrics do not replace the process snapshot object", async () => 
     globalThis.window = originalWindow;
     globalThis.document = originalDocument;
   }
+});
+
+function statusFixture(t, fetchStatus) {
+  const originalWindow = globalThis.window;
+  const originalDocument = globalThis.document;
+  const timers = new Set();
+  globalThis.window = {
+    setInterval(callback) { timers.add(callback); return callback; },
+    clearInterval(callback) { timers.delete(callback); },
+  };
+  globalThis.document = { hidden: false };
+  const effects = { requests: 0 };
+  const panel = createStatusPanel({
+    api: { status: () => { effects.requests++; return fetchStatus(); } },
+    errorMessage: String,
+    visible: () => true,
+  });
+  t.after(() => {
+    panel.destroy();
+    globalThis.window = originalWindow;
+    globalThis.document = originalDocument;
+  });
+  return { panel, timers, effects };
+}
+
+test("HTTP status never infers authentication from a missing authStatus", async t => {
+  let data = { ...snapshot };
+  const { panel } = statusFixture(t, async () => ({ ok: true, status: 200, data }));
+  for (const authStatus of ["protected", "disabled", "uninitialized", "unknown"]) {
+    data = { ...snapshot, authStatus };
+    await panel.refresh();
+    assert.equal(panel.view.auth.label, authPresentation(authStatus).label);
+  }
+  for (const authStatus of ["initial", "unexpected"]) {
+    data = { ...snapshot, authStatus };
+    await panel.refresh();
+    assert.equal(panel.view.auth.label, authPresentation("unknown").label);
+  }
+  for (const authEnabled of [undefined, false, true]) {
+    data = { ...snapshot, authEnabled };
+    delete data.authStatus;
+    await panel.refresh();
+    assert.equal(panel.view.auth.label, authPresentation("unknown").label, `authEnabled=${authEnabled} is not an auth status`);
+  }
+});
+
+for (const outcome of ["success", "failure"]) {
+  test(`destroyed status panel ignores late ${outcome} and cannot restart its timer`, async t => {
+    let resolve, reject;
+    const held = new Promise((yes, no) => { resolve = yes; reject = no; });
+    const { panel, timers, effects } = statusFixture(t, () => held);
+    t.mock.method(console, "error", () => {});
+    const pending = panel.refresh();
+    panel.destroy();
+    if (outcome === "success") resolve({ ok: true, status: 200, data: snapshot });
+    else reject(new Error("late network failure"));
+    await pending;
+    assert.equal(panel.view.data, null);
+    assert.equal(panel.view.reachable, null);
+    assert.equal(panel.view.backupAvailable, false);
+    assert.equal(timers.size, 0);
+    assert.deepEqual(effects, { requests: 1 });
+    await panel.refresh();
+    await panel.consumeSnapshot(JSON.stringify(snapshot));
+    await panel.recoverEvents();
+    panel.viewChanged();
+    assert.equal(panel.view.data, null);
+    assert.equal(timers.size, 0);
+    assert.deepEqual(effects, { requests: 1 });
+  });
+}
+
+test("service consumers derive installation and backup availability across snapshot transitions", async t => {
+  let data = { ...snapshot };
+  const { panel } = statusFixture(t, async () => {
+    if (!data) throw new Error("offline");
+    return { ok: true, status: 200, data };
+  });
+  t.mock.method(console, "error", () => {});
+  const available = computed(() => [panel.view.needsInstaller, panel.view.backupAvailable]);
+  assert.deepEqual(available.value, [false, false]);
+  await panel.refresh();
+  assert.deepEqual(available.value, [false, true]);
+  assert.equal(panel.view.servicePort, "18088");
+  data = { ...snapshot, install: { running: false, recovery_required: true, recovery_error: "blocked" } };
+  await panel.refresh();
+  assert.deepEqual(available.value, [false, false]);
+  data = { ...snapshot, installed: false, running: false, install: { running: false } };
+  await panel.refresh();
+  assert.deepEqual(available.value, [true, false]);
+  assert.equal(panel.view.versionValue, "");
+  data = { ...data, install: { running: true } };
+  await panel.refresh();
+  assert.deepEqual(available.value, [false, false]);
+  data = null;
+  await panel.refresh();
+  assert.deepEqual(available.value, [false, false]);
+  assert.equal(panel.view.auth.label, authPresentation("offline").label);
+  data = { ...snapshot, version: "2.3.0.post1", port: 18089 };
+  await panel.refresh();
+  assert.deepEqual(available.value, [false, true]);
+  assert.equal(panel.view.versionValue, "2.3.0.post1");
+  assert.equal(panel.view.servicePort, "18089");
 });
 
 test("partial, failed, malformed and wrongly typed event data cannot become service state", () => {

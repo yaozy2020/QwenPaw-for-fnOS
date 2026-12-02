@@ -1,8 +1,6 @@
-use super::{
-    atomic_write_0600, io::relocate_console_script_shebangs, run_with_timeout, InstallState,
-};
-#[cfg(any(test, feature = "test-hooks"))]
-use std::sync::atomic::Ordering;
+#[cfg(test)]
+use super::run_with_timeout;
+use super::{atomic_write_0600, io::relocate_console_script_shebangs, InstallState};
 use std::{io::Write, path::Path};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -59,37 +57,7 @@ pub enum CrashPoint {
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
-static TEST_CRASH_POINT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-
-#[cfg(any(test, feature = "test-hooks"))]
-#[allow(dead_code)]
-pub fn set_test_crash_point(cp: Option<CrashPoint>) {
-    let val = match cp {
-        None => 0,
-        Some(CrashPoint::AfterPrepare) => 1,
-        Some(CrashPoint::AfterActiveRenamedToBackup) => 2,
-        Some(CrashPoint::AfterStagedActivated) => 3,
-        Some(CrashPoint::AfterHealthChecked) => 4,
-        Some(CrashPoint::AfterPinWritten) => 5,
-        Some(CrashPoint::AfterCommit) => 6,
-        Some(CrashPoint::AfterSpawnBeforeCommit) => 7,
-    };
-    TEST_CRASH_POINT.store(val, Ordering::SeqCst);
-}
-
-#[cfg(any(test, feature = "test-hooks"))]
 pub(super) fn check_crash_point(point: CrashPoint) {
-    let current_test = TEST_CRASH_POINT.load(Ordering::SeqCst);
-    let matches_test = match point {
-        CrashPoint::AfterPrepare => current_test == 1,
-        CrashPoint::AfterActiveRenamedToBackup => current_test == 2,
-        CrashPoint::AfterStagedActivated => current_test == 3,
-        CrashPoint::AfterHealthChecked => current_test == 4,
-        CrashPoint::AfterPinWritten => current_test == 5,
-        CrashPoint::AfterCommit => current_test == 6,
-        CrashPoint::AfterSpawnBeforeCommit => current_test == 7,
-    };
-
     let env_name = match point {
         CrashPoint::AfterPrepare => "after_prepare",
         CrashPoint::AfterActiveRenamedToBackup => "after_rename_backup",
@@ -110,7 +78,7 @@ pub(super) fn check_crash_point(point: CrashPoint) {
             .map(|v| v.eq_ignore_ascii_case(env_name))
             .unwrap_or(false);
 
-    if matches_test || matches_env {
+    if matches_env {
         #[cfg(unix)]
         unsafe {
             libc::kill(libc::getpid(), libc::SIGKILL);
@@ -226,18 +194,7 @@ pub struct VenvTransaction {
 }
 
 impl VenvTransaction {
-    #[allow(dead_code)]
-    pub fn prepare(
-        active: &Path,
-        seq: u64,
-        target_version: &str,
-        pin_path: &Path,
-    ) -> std::io::Result<Self> {
-        let python = std::env::var("QWENPAW_PYTHON_BIN")
-            .unwrap_or_else(|_| "/var/apps/python312/target/bin/python3".into());
-        Self::prepare_with_python(active, seq, target_version, pin_path, Path::new(&python))
-    }
-
+    #[cfg(test)]
     pub fn prepare_with_python(
         active: &Path,
         seq: u64,

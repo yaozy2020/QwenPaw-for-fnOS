@@ -41,7 +41,7 @@
 - 安装编排和持久化环境事务位于 `supervisor/src/install/`。安装使用独立 staging/rollback venv；引导阶段通过当前下载源安装 `pip>=26.2.2` 与 `uv`，满足 QwenPaw 插件依赖安装器的安全下限，再用 `uv` 安装内核。健康检查、版本校验及提交决定遵循事务状态；未提交失败先停止新实例、恢复环境与 pin，再恢复旧服务。恢复不完整时保留证据并阻断写操作。
 - `supervisor/src/runtime.rs` 的 `RuntimeAdapter` 通过固定 argv 调用受管 Python/venv、pip、QwenPaw CLI，以及限定的 metadata/import 探针和 init。管理策略、JSON 业务、联网版本解析不由 Python 实现；QwenPaw 自身的 Python/Node 依赖仍是受管运行时要求。
 - `VenvTransaction::activate` 在激活暂存环境前，由 `supervisor/src/install/io.rs` 的 `relocate_console_script_shebangs` 将匹配的 console-script shebang 调整为活动 venv 路径。`scripts/test-runtime-venv-contract.py` 提供真实 venv 的 `sys.prefix`、import、shebang/执行及后续 pip 契约检查入口。
-- `supervisor/src/version_index.rs` 使用 Rust HTTP 与 HTML 解析实现 Simple Index 版本查询；TLS、网络可用性与 fnOS 实际镜像访问仍须按相应测试/平台环境验证。
+- `supervisor/src/version_index.rs` 使用 Rust HTTP 与 HTML 解析实现 Simple Index 版本查询；管理 API 按当前排序规则只返回最近 10 个版本，被截掉的旧适配版本不作为可选推荐返回。TLS、网络可用性与 fnOS 实际镜像访问仍须按相应测试/平台环境验证。
 - `cmd/lib.sh` 与 `cmd/supervisor_ctl.sh` 已删除；`cmd/main` 和平台回调为固定 Rust 子命令的薄转发入口。
 
 ## Web 客户端及任务协议
@@ -59,6 +59,11 @@
 - 日志后端 `/logs` 与 `/kernel/install-log` 共用 Rust 尾读器：以请求开始取得的文件长度为上界，从末尾按 8 KiB 分块回读，足够所需行数即停止，最多读取 256 KiB；仅为最终返回行执行 UTF-8 安全截断（2000 字节上限，超长附省略号）。窗口首个残行丢弃、CRLF、无末尾换行和非法 UTF-8 替换语义保持不变；读取中新增内容留待下次刷新，文件缩短导致读取失败时仍按原有约定返回空列表。默认/上限仍分别为运行日志 80/2000 行、安装日志 40/500 行，安装任务身份和鉴权规则不变。
 - 管理 SSE 的 `snapshot` 首帧来自当前状态；后续将尚未消费的状态变更通知合并后再读取完整快照，不回放中间状态。首帧开始前先订阅，生成快照期间收到的新通知仍可触发下一帧。`/status`、`watch=logs` 和 `watch=metrics` 的格式及使用方式不变。指标订阅共享同一份每秒采样；没有指标订阅时不做周期采样，新连接不回放上次采样。指标仍按 PID 和启动时刻关联到当前进程。
 - 合法 `seq + instance` 任务身份存入 `sessionStorage`。页面重建及 `pageshow` 恢复原任务的轮询，不重复 POST 创建任务；存储不可用时安全降级。不得在无法确认任务时猜测成功或重复提交。
+- 安装确认、请求与进度展示共用确认时的目标版本和动作；后续切换版本或取消另一确认框不改变已有任务的名称，语言切换仍实时生效。任务中心可见性直接由任务模块已建立的身份归属派生，不维护额外按钮状态；重建页面仍只恢复 `seq + instance`，显示通用任务名称。
+- 安装进度控制器独占任务观察和日志数据，不依赖弹窗或终端元素是否挂载；`InstallDialog.vue` 负责滚动、焦点、对话框与页面样式清理。转圈、结果图标和操作按钮由单一展示状态派生，连接中断或观察超时不等于安装失败；已核验的任务终态独立保留。查看运行任务的异步响应与轮询共用任务代次校验，较早请求的成功或失败不得覆盖新任务、产生过时提示或重新打开已销毁的面板。
+- 管理台的服务快照由 `statusPanel.ts` 独占写入，端口、鉴权展示和运行版本通过只读视图供其他模块消费，备份可用性与首次安装入口从该快照派生。`settingsPanel.ts` 独占配置读取和操作状态，不与状态面板共写全局对象；`versionPanel.ts` 从服务视图读取当前版本，不保存同步副本，仍保留版本列表动作所对应的版本用于判定时效。`serviceActions.ts` 统一启停、重启和卸载的确认、进行中状态与操作后刷新，确认后重新检查连接和恢复状态；请求及状态刷新期间阻止重复或交叉提交。`main.ts` 按依赖顺序装配模块，并观察首次安装条件触发延迟加载，状态模块不反向调用版本面板或页面入口。
+- 管理台鉴权展示只消费明确的 `authStatus`，字段缺失时显示未知，不从缺省的 `authEnabled` 推断为公开访问。状态和日志面板销毁后使在途读取失效，不再写入视图或重建定时器。日志只维护一个已加载窗口；清空、切页和销毁通过同一请求序号淘汰旧响应，清空须收到 HTTP 成功且 `success:true` 才清除画面并提示成功。
+- 管理 API 与目录授权请求共用 `fetchJson`，超时覆盖响应头等待和 JSON 读取，畸形或非 JSON 响应不转换为空数据。目录绑定和解绑须先读取有效列表，路径或标签异常时停止写回；只提交规范化路径及可选标签。权限复查须有明确的成功标记与布尔访问结果。授权窗口关闭检查等待正在进行的结果查询，避免丢弃一次性交接结果；导航失败进入统一监听器、定时器与窗口清理。嵌入授权只使用 Vue 遮罩，独立浏览器使用弹窗。
 - 语言只在首次初始化时默认中文，不覆盖已有英文。
 
 ## 1.4.1 与 DSH 的功能对照
@@ -68,7 +73,7 @@
 | 管理任务 | QwenPaw 入口与差异 |
 |---|---|
 | 查看状态、资源占用、启停、重启与进入 Web | 概览；桌面经同源网关开新标签，飞牛 App 内打开可返回的全屏视图。没有插件或厂商账号入口。 |
-| 查询版本、换源、安装与查看进度 | 概览 → 部署版本。若下载源列出本包带有适配补丁的版本，默认选中该版本；保留手动检查和后台任务重新附加；源失败显示旧列表但禁止安装。安装结束重新读取状态，已切换内核版本时不再采用旧列表针对上一个版本给出的「升级／重装」判断。从 1.4.2 起首页始终显示单一带标签的版本选择框；按最早制品发布时间倒序（无日期放末尾，同日时刻相同或无日期按 PEP 440 降序），升级/降级不看列表位置。多版本共存和后台自动查源明确不做；下载取消未移植。 |
+| 查询版本、换源、安装与查看进度 | 概览 → 部署版本。若下载源列出本包带有适配补丁的版本，默认选中该版本；保留手动检查和后台任务重新附加；源失败显示旧列表但禁止安装。安装结束重新读取状态，已切换内核版本时不再采用旧列表针对上一个版本给出的「升级／重装」判断。从 1.4.2 起首页始终显示单一带标签的版本选择框；按最早制品发布时间倒序（无日期放末尾，同日时刻相同或无日期按 PEP 440 降序），只返回最近 10 个版本，升级/降级不看列表位置。多版本共存和后台自动查源明确不做；下载取消未移植。 |
 | 本机端口与外部反代 | 配置；保留本机原生服务与飞牛网关的边界，独立反代只使用原生账号。浏览器进入 Web 首页而内核未就绪时，返回带「重新检查」的轻量 503 页面；不仿造内核启动阶段，也不在停机时反复轮询。API 不返回这个 HTML。 |
 | 工作目录与备份 | 授权与备份；查看、绑定、重授权、解绑，按宿主能力打开目录。日常备份使用 QwenPaw 自身界面；面板安装请求可选 `backup:true` 在已停机的安装 worker 中先创建并验证私有 `preinstall-data.tar`，不新增下载端点、不自动回写用户数据。「授权与备份」始终可查看离线恢复步骤。 |
 | 日志 | 日志分区查看、追尾、导出与确认清空；同一受限 SSE 仅给主动订阅的页面发送文件变化通知，日志文本仍由原来的有界尾读接口提供。后台和非日志分区不订阅，15 秒轮询兜底。 |
@@ -88,6 +93,6 @@
 
 - 管理/平台：`python3 scripts/test-platform-callbacks.py`、`python3 scripts/test-management-boundary.py`、`python3 scripts/test-supervisor-api.py`、`bash scripts/test-lifecycle.sh`、`bash scripts/test-config-callback.sh`、`bash scripts/test-venv-recovery.sh`、`python3 scripts/test-runtime-venv-contract.py`。
 - 前端：`npm test --prefix web`、`npm run typecheck --prefix web`、`npm run test:e2e --prefix web`、`npm run test:e2e:gateway --prefix web`、`npm run test:e2e:gateway:webkit --prefix web`。
-- 门禁：`STRICT_CI=1 bash scripts/lint.sh`、`bash scripts/preflight.sh`、`python3 scripts/gen-audit.py --check`。
+- 静态门禁：`STRICT_CI=1 bash scripts/lint.sh`、`bash scripts/preflight.sh`、`python3 scripts/gen-audit.py --check`。`lint.sh` 只执行 Shell 语法、shellcheck 和管理层边界检查；前端测试与构建由 web 作业独立执行。`STRICT_CI=1 bash scripts/test-lifecycle.sh` 与 `bash scripts/test-config-callback.sh` 在 runtime 作业复用已构建的 release 二进制，均为候选包的必过项。Release 中同一 Supervisor API 回归只执行一次，FPK 内容审计在每次 `build.sh` 内执行，不重复审计未变化的文件；双构建一致性、musl Gateway 与资产回读仍保留。
 
 `test-supervisor-api.py` 使用普通 release supervisor；`test-venv-recovery.sh` 使用独立 `test-hooks` release。两者都应先按脚本要求构建并隔离数据目录。CGI 专属测试入口已删除。运行本文件列出的命令不意味着已完成 fnOS 真机、手机 App 或生产发布验收。

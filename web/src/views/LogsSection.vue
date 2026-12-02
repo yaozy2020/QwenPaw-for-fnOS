@@ -73,7 +73,7 @@ const emptyText = computed(() => {
           <label class="check-label log-follow-control">
             <input type="checkbox" id="autoScrollCheck" v-model="view.autoScroll" @change="panel.logs.setAutoScroll(view.autoScroll)"> {{ t('logs.autoScroll') }}
           </label>
-          <button type="button" class="btn-outline btn-sm" id="exportLogsBtn" :disabled="view.exportBusy || (filtering && !visibleLines.length)" :aria-busy="view.exportBusy || undefined" @click="panel.exportLogs(filtering ? visibleLines : undefined)">{{ filtering ? t('logs.exportFiltered') : t('logs.export') }}</button>
+          <button type="button" class="btn-outline btn-sm" id="exportLogsBtn" :disabled="view.exportBusy || (filtering && !visibleLines.length)" :aria-busy="view.exportBusy || undefined" @click="panel.logs.exportLogs(filtering ? visibleLines : undefined)">{{ filtering ? t('logs.exportFiltered') : t('logs.export') }}</button>
         </div>
       </div>
     </div>
@@ -91,8 +91,8 @@ const emptyText = computed(() => {
           <label v-else class="check-label">
             <input type="checkbox" id="autoRefreshCheck" v-model="view.autoRefresh" @change="panel.toggleAutoRefresh(view.autoRefresh)"> {{ t('logs.autoRefresh') }}
           </label>
-          <button type="button" class="btn-outline btn-sm" id="copyLogsBtn" :disabled="!visibleLines.length" @click="panel.copyLogs(visibleLines)">{{ t('logs.copyFiltered') }}</button>
-          <button type="button" class="btn-outline btn-sm" id="clearLogsBtn" @click="panel.clearTerminalLogs()">{{ t('logs.clearLogs') }}</button>
+          <button type="button" class="btn-outline btn-sm" id="copyLogsBtn" :disabled="!visibleLines.length" @click="panel.logs.copyLogs(visibleLines)">{{ t('logs.copyFiltered') }}</button>
+          <button type="button" class="btn-outline btn-sm" id="clearLogsBtn" @click="panel.logs.clear()">{{ t('logs.clearLogs') }}</button>
         </div>
         <search class="log-filter-bar" :aria-label="t('logs.filterAria')">
           <div class="log-level-group" role="group" :aria-label="t('logs.levelAria')">

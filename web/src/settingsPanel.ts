@@ -1,7 +1,7 @@
 import type { ApiClient } from "./api";
 import { operationSucceeded } from "./apiResult";
-import { computed, reactive } from "vue";
-import type { ManagementState } from "./managementState";
+import { computed, reactive, shallowReadonly } from "vue";
+import type { StatusView } from "./statusPanel";
 import type { ShowModal } from "./modal";
 import { t, type MessageKey } from "./i18n";
 
@@ -20,21 +20,25 @@ function canonicalMirror(value: string): string {
 }
 
 interface SettingsPanelOptions {
-  state: ManagementState;
+  service: Pick<StatusView, "reachable" | "servicePort">;
   api: Pick<ApiClient,
     "changePort" | "webProxyPort" | "changeWebProxyPort" | "migrateEntry" | "resetAuth" | "getMirror" | "setMirror">;
   showModal: ShowModal;
   showToast(message: string): void;
   errorMessage(error: unknown): string;
-  supervisorReachable(): boolean | null;
   fetchStatus(): void;
   fetchLogs(): void;
   fetchVersionList(sourceChanged?: boolean): Promise<boolean>;
 }
 
 export function createSettingsPanel({
-  api, state, showModal, showToast, errorMessage, supervisorReachable, fetchStatus, fetchLogs, fetchVersionList,
+  api, service, showModal, showToast, errorMessage, fetchStatus, fetchLogs, fetchVersionList,
 }: SettingsPanelOptions) {
+  const state = reactive({
+    proxyPort: null as number | null, proxyPublic: null as boolean | null, proxyDraft: false,
+    entryLogin: null as boolean | null,
+    pending: false, saving: false,
+  });
   let webProxyReadSeq = 0;
   let statusRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   const mirror = reactive({ value: '', ready: false, open: false, saving: false });
@@ -54,12 +58,12 @@ export function createSettingsPanel({
   }
 
   async function changeServicePort(): Promise<void> {
-    if (supervisorReachable() !== true) {
+    if (service.reachable !== true) {
       showToast(t("settings.portNotSyncedToast"));
       fetchStatus();
       return;
     }
-    const currentPort = state.servicePort;
+    const currentPort = service.servicePort;
     const raw = await showModal({
       title: t("settings.changePortTitle"),
       message: t("settings.changePortMsg"),
@@ -85,7 +89,7 @@ export function createSettingsPanel({
       type: "warn",
       confirmText: t("settings.changePortConfirm"),
     });
-    if (!ok || supervisorReachable() !== true) return;
+    if (!ok || service.reachable !== true) return;
     state.saving = true;
     try {
       showToast(t("settings.savingPort", { port: newPort }));
@@ -273,6 +277,7 @@ export function createSettingsPanel({
   }
 
   return {
+    state: shallowReadonly(state),
     changeServicePort: () => runAction(changeServicePort),
     fetchWebProxyPort: () => state.saving ? Promise.resolve() : fetchWebProxyPort(),
     changeWebProxyPort: () => runAction(changeWebProxyPort),
@@ -291,3 +296,5 @@ export function createSettingsPanel({
     },
   };
 }
+
+export type SettingsState = ReturnType<typeof createSettingsPanel>["state"];

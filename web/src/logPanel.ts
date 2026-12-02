@@ -1,7 +1,7 @@
 import { nextTick, shallowReactive } from "vue";
-import { createPollingLifecycle } from "./pollingLifecycle";
+import { createPollingLifecycle } from "./pollingLifecycle.ts";
 import type { ApiClient, LogEntry } from "./api";
-import { t } from "./i18n";
+import { t } from "./i18n.ts";
 
 const LOG_PAGE_SIZE = 100;
 const LOG_WINDOW_MAX = 2000;
@@ -28,10 +28,6 @@ interface LogPanelOptions {
 function logKey(entry: LogLineInput): string {
   const value = logEntryValue(entry);
   return typeof value === "string" ? `s:${value}` : `o:${JSON.stringify(value)}`;
-}
-
-function sameLogEntry(left: LogLineInput, right: LogLineInput): boolean {
-  return left === right || logKey(left) === logKey(right);
 }
 
 // KMP O(n) 最长后缀-前缀重叠匹配，避免满窗口轮换时 O(n^2) 切片与序列化
@@ -90,11 +86,9 @@ export function matchesLogFilter(entry: LogLineInput, level: LogLevelFilter, que
 }
 
 export function createLogPanel({ api, showToast, confirm, errorMessage, visible }: LogPanelOptions) {
-  let logLines: SequencedLogEntry[] = [];
-  let renderedLines: SequencedLogEntry[] | null = null;
   let nextLogSeq = 0;
-  let logClearGeneration = 0;
   let liveLogFetchSeq = 0;
+  let destroyed = false;
   let followLatest = true;
   let disconnectDom: (() => void) | null = null;
   const view = shallowReactive({
@@ -110,68 +104,66 @@ export function createLogPanel({ api, showToast, confirm, errorMessage, visible 
 
   let inLogs: boolean | undefined;
 
-  function render(): void {
+  function render(lines: SequencedLogEntry[]): void {
+    // mergeLogWindow preserves the array when the visible window is unchanged.
+    if (view.lines === lines) return;
     const terminal = document.getElementById("logTerminal");
-    if (!terminal) return;
-    if (renderedLines === logLines || renderedLines && renderedLines.length === logLines.length
-      && renderedLines.every((entry, index) => sameLogEntry(entry, logLines[index]))) return;
-    followLatest = terminal.scrollHeight - terminal.clientHeight - terminal.scrollTop <= 24;
-    const shouldScroll = followLatest;
-    view.lines = logLines;
-    renderedLines = logLines;
-    if (view.autoScroll && shouldScroll) void nextTick(() => { if (followLatest) terminal.scrollTop = terminal.scrollHeight; });
+    if (terminal) followLatest = terminal.scrollHeight - terminal.clientHeight - terminal.scrollTop <= 24;
+    view.lines = lines;
+    if (terminal && view.autoScroll && followLatest) void nextTick(() => {
+      if (!destroyed && followLatest) terminal.scrollTop = terminal.scrollHeight;
+    });
   }
 
   async function refresh(manualFallback = false): Promise<void> {
-    const canRead = () => !document.hidden && (visible() || manualFallback);
+    const canRead = () => !destroyed && !document.hidden && (visible() || manualFallback);
     if (!canRead()) return;
-    const generation = logClearGeneration;
     const mySeq = ++liveLogFetchSeq;
-    const requestedTail = logLines.length ? LOG_PAGE_SIZE : LOG_WINDOW_MAX;
+    const requestedTail = view.lines.length ? LOG_PAGE_SIZE : LOG_WINDOW_MAX;
     try {
       const result = await api.logs(requestedTail);
-      if (!canRead() || generation !== logClearGeneration || mySeq !== liveLogFetchSeq) return;
+      if (!canRead() || mySeq !== liveLogFetchSeq) return;
       const data = result.data;
       if (result.ok && data.success && Array.isArray(data.logs)) {
-        let merged = mergeLogWindow(logLines, data.logs, nextLogSeq);
+        let merged = mergeLogWindow(view.lines, data.logs, nextLogSeq);
         if (requestedTail === LOG_PAGE_SIZE && data.logs.length === LOG_PAGE_SIZE && merged.matched === 0) {
           const complete = await api.logs(LOG_WINDOW_MAX);
-          if (!canRead() || generation !== logClearGeneration || mySeq !== liveLogFetchSeq) return;
+          if (!canRead() || mySeq !== liveLogFetchSeq) return;
           if (!complete.ok || !complete.data.success || !Array.isArray(complete.data.logs)) {
             view.hasError = true;
             return;
           }
-          merged = mergeLogWindow(logLines, complete.data.logs, nextLogSeq);
+          merged = mergeLogWindow(view.lines, complete.data.logs, nextLogSeq);
         }
         view.hasError = false;
-        logLines = merged.lines;
         nextLogSeq = merged.nextSeq;
-        render();
+        render(merged.lines);
       } else view.hasError = true;
-    } catch (error) {
-      if (mySeq === liveLogFetchSeq && generation === logClearGeneration && canRead()) view.hasError = true;
+    } catch {
+      if (mySeq === liveLogFetchSeq && canRead()) view.hasError = true;
     }
   }
 
   async function clear(): Promise<void> {
+    if (destroyed) return;
     const ok = await confirm({
       title: t("logs.clearTitle"),
       message: t("logs.clearMsg"),
       type: "danger",
       confirmText: t("logs.clearConfirm"),
     });
-    if (!ok) return;
+    if (!ok || destroyed) return;
     try {
       const result = await api.clearLogs();
-      if (!result.ok || result.data.success === false) throw new Error(result.data.message || t("logs.clearFailedStatus", { status: result.status }));
-      ++logClearGeneration;
+      if (destroyed) return;
+      if (!result.ok || result.data.success !== true) throw new Error(result.data.message || t("logs.clearFailedStatus", { status: result.status }));
       ++liveLogFetchSeq;
-      logLines = [];
+      view.hasError = false;
       followLatest = true;
-      render();
+      render([]);
       showToast(t("logs.clearedToast"));
     } catch (error) {
-      showToast(t("logs.clearFailed", { error: errorMessage(error) }));
+      if (!destroyed) showToast(t("logs.clearFailed", { error: errorMessage(error) }));
     }
   }
 
@@ -214,7 +206,12 @@ export function createLogPanel({ api, showToast, confirm, errorMessage, visible 
 
   const polling = createPollingLifecycle({ refresh, intervalMs: LOG_REFRESH_MS });
 
+  function watching(): boolean {
+    return !destroyed && view.autoRefresh && visible() && !document.hidden;
+  }
+
   function viewChanged(): void {
+    if (destroyed) return;
     const next = visible();
     if (next === inLogs) return;
     inLogs = next;
@@ -272,6 +269,7 @@ export function createLogPanel({ api, showToast, confirm, errorMessage, visible 
   }
 
   function connect(): void {
+    if (destroyed) return;
     disconnectDom?.();
     const terminal = document.getElementById("logTerminal");
     const onScroll = () => {
@@ -294,12 +292,13 @@ export function createLogPanel({ api, showToast, confirm, errorMessage, visible 
     };
   }
   return {
-    view, connect, refresh,
-    watching: () => view.autoRefresh && visible() && !document.hidden,
-    notifyChange: () => { if (view.autoRefresh && visible() && !document.hidden) void polling.refresh(); },
+    view, connect, refresh, watching,
+    notifyChange: () => { if (watching()) void polling.refresh(); },
     viewChanged,
     clear,
     destroy: () => {
+      destroyed = true;
+      ++liveLogFetchSeq;
       disconnectDom?.();
       disconnectDom = null;
       polling.destroy();

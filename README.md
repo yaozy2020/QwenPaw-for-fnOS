@@ -30,7 +30,7 @@
 1. 从 [Releases](https://github.com/yaozy2020/QwenPaw-for-fnOS/releases) 下载 `.fpk` 安装包。
 2. 在飞牛应用中心选择「手动安装」并上传文件；手机端上传受限时，可先将 `.fpk` 放入 NAS 目录，再选择「从 NAS 添加」。
 3. 按安装向导设置下载源、服务端口与日志级别。
-4. 安装完成后打开「QwenPaw 控制台」，在 **概览 → 部署版本** 中点击「检查更新」获取版本列表：
+4. 安装完成后打开「QwenPaw 控制台」，在 **概览 → 部署版本** 中点击「检查更新」获取最近 10 个版本：
    - 若下载源包含本包携带适配补丁的内核版本，控制台会标记「随包适配补丁」并预选（该标记仅表示补丁匹配，不代表官方认证或稳定性保证）。
    - 也可手动选择其他版本；未携带适配补丁的版本在确认安装前会提示飞牛桌面 Web 入口可能受影响。
    - 点击安装并等待下载依赖、安装内核与启动检查完成，之后即可点击「进入 Web 对话」。
@@ -134,7 +134,7 @@
 
 ## 开发与验证
 
-在 GitHub 的 **Actions → CI** 中可以分别查看仓库检查、前端、Chromium Gateway、Rust 和运行时回归的结果。五项全部通过后，`candidate` 才构建并审计未签名 FPK。需要在 fnOS 上验收该提交时，可从该次运行的 **Artifacts** 下载 `qwenpaw-candidate-<提交 SHA>`，其中包含 FPK、SHA-256 校验文件和 fnpack 工具记录，保留 14 天。
+在 GitHub 的 **Actions → CI** 中可以分别查看仓库检查、前端、Chromium Gateway、Rust 和运行时回归的结果。静态 lint 归入仓库检查；前端测试只运行一次，独立检查前端构建，生命周期和配置回归在运行时作业复用同一组 release 二进制。同一 PR 或分支的新运行取消过时的 CI，Release 仍按标签排队。五项全部通过后，`candidate` 才构建并审计未签名 FPK。需要在 fnOS 上验收该提交时，可从该次运行的 **Artifacts** 下载 `qwenpaw-candidate-<提交 SHA>`，其中包含 FPK、SHA-256 校验文件和 fnpack 工具记录，保留 14 天。
 
 生产管理核心使用 Rust（`supervisor/`），控制台前端使用 Vue 3 + TypeScript（`web/src/`，Vite 构建时预编译为静态单页），fnOS `cmd/*` 仅作生命周期薄入口转发；QwenPaw 本体不在本仓库内。
 
@@ -149,11 +149,21 @@ npm run build --prefix web
 cargo test --locked --manifest-path supervisor/Cargo.toml
 cargo clippy --locked --manifest-path supervisor/Cargo.toml --all-targets -- -D warnings
 
-# 一致性与综合门禁
+# 一致性与静态检查
 python3 scripts/sync-version.py --check
 python3 scripts/gen-audit.py --check
 bash scripts/preflight.sh
 STRICT_CI=1 bash scripts/lint.sh
+
+# 运行时回归（需隔离环境及 release 二进制）
+cargo build --locked --release --manifest-path supervisor/Cargo.toml
+STRICT_CI=1 bash scripts/test-lifecycle.sh
+bash scripts/test-config-callback.sh
+python3 scripts/test-platform-callbacks.py
+python3 scripts/test-runtime-venv-contract.py
+python3 scripts/test-supervisor-api.py
+
+# 构建与审计 FPK
 bash build.sh
 ```
 

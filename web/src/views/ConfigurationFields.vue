@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, useTemplateRef } from 'vue';
 import ResetPasswordDialog from './ResetPasswordDialog.vue';
-import type { ManagementState } from '../managementState';
+import type { SettingsState } from '../settingsPanel';
+import type { StatusView } from '../statusPanel';
 import { localeMode, setLocaleMode, t, type LocaleMode, type MessageKey } from '../i18n';
 import { setThemeMode, setUiStyle, themeMode, uiStyle, type ThemeMode, type UiStyle } from '../theme';
 
@@ -22,7 +23,7 @@ const uiStyleOptions: readonly { value: UiStyle; labelKey: MessageKey }[] = [
   { value: 'miuix', labelKey: 'config.uiStyleMiuix' },
 ];
 
-const props = defineProps<{ state: ManagementState }>();
+const props = defineProps<{ state: SettingsState; service: Pick<StatusView, 'servicePort' | 'reachable' | 'auth'> }>();
 const emit = defineEmits<{ servicePort: []; proxyPort: []; scope: [value: boolean]; reset: [password: string]; migrate: [] }>();
 const proxyKnown = computed(() => props.state.proxyPort !== null && props.state.proxyPublic !== null);
 const recovery = useTemplateRef<InstanceType<typeof ResetPasswordDialog>>('recovery');
@@ -55,8 +56,8 @@ function changeScope(event: Event) {
     <div class="info-row">
       <span class="info-label">{{ t('config.servicePort') }}</span>
       <div class="row-inline">
-        <span id="valPort" class="info-val">{{ state.servicePort }}</span>
-        <button id="btnChangeServicePort" type="button" class="btn-outline btn-xs" :disabled="!state.serviceReachable || state.saving" :aria-disabled="state.pending || !state.serviceReachable" :title="state.serviceReachable ? '' : t('config.portNotSyncedTitle')" @click="emit('servicePort')">{{ t('config.changePort') }}</button>
+        <span id="valPort" class="info-val">{{ service.servicePort }}</span>
+        <button id="btnChangeServicePort" type="button" class="btn-outline btn-xs" :disabled="!service.reachable || state.saving" :aria-disabled="state.pending || !service.reachable" :title="service.reachable ? '' : t('config.portNotSyncedTitle')" @click="emit('servicePort')">{{ t('config.changePort') }}</button>
       </div>
     </div>
     <div class="info-row">
@@ -79,13 +80,13 @@ function changeScope(event: Event) {
     <div class="section-label">{{ t('config.authSection') }}</div>
     <div class="info-row">
       <span class="info-label">{{ t('config.webLoginAuth') }}</span>
-      <span id="valAuthStatus" class="info-val is-muted" :style="{ color: `var(--${state.auth.tone})` }">{{ state.auth.label }}</span>
+      <span id="valAuthStatus" class="info-val is-muted" :style="{ color: `var(--${service.auth.tone})` }">{{ service.auth.label }}</span>
     </div>
     <div class="info-row">
       <span class="info-label">{{ t('config.adminIdentity') }}</span>
-      <span id="valAdminStatus" class="info-val is-muted" :style="{ color: `var(--${state.auth.tone})` }">{{ state.auth.admin }}</span>
+      <span id="valAdminStatus" class="info-val is-muted" :style="{ color: `var(--${service.auth.tone})` }">{{ service.auth.admin }}</span>
     </div>
-    <p id="valAuthDesc" class="card-note">{{ state.auth.description }}</p>
+    <p id="valAuthDesc" class="card-note">{{ service.auth.description }}</p>
     <template v-if="state.entryLogin === true">
       <div class="info-row" id="entryLoginState">
         <span class="info-label">{{ t('config.desktopEntry') }}</span>

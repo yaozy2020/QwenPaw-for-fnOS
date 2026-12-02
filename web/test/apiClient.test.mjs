@@ -4,7 +4,7 @@ import {
   ApiClientError,
   createApiClient,
   deriveApiBase,
-  fetchWithTimeout,
+  fetchJson,
   readCsrfToken,
 } from "../src/api.ts";
 
@@ -34,9 +34,9 @@ test("readCsrfToken rejects duplicated CSRF cookie names", () => {
   assert.equal(readCsrfToken("qwenpaw_csrf=first; qwenpaw_csrf=second"), "");
 });
 
-test("fetchWithTimeout aborts a stalled request", async () => {
+test("fetchJson aborts a stalled request", async () => {
   let signal;
-  const pending = fetchWithTimeout("/app/qwenpaw/api/authorized-dirs/check", { method: "POST" }, 15, async (_url, init) => {
+  const pending = fetchJson("/app/qwenpaw/api/authorized-dirs/check", { method: "POST" }, 15, async (_url, init) => {
     signal = init.signal;
     return new Promise(() => {});
   });

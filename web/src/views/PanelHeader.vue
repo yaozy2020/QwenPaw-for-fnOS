@@ -44,7 +44,7 @@ const badge = computed(() => !status.data ? ['warning', t('header.badge.checking
         </svg>
         <span class="btn-label">{{ t('header.about') }}</span>
       </button>
-      <button type="button" id="taskCenterButton" @click="panel.showTaskDetails()" class="btn btn-secondary" :hidden="!panel.progress.view.owned" :data-short-label="t('header.taskCenterShort')" :aria-label="t('header.taskCenterAria')" aria-haspopup="dialog" aria-controls="upgradeModal" :aria-expanded="panel.progress.view.open">{{ t('header.taskCenter') }}</button>
+      <button type="button" id="taskCenterButton" @click="panel.progress.showTaskDetails()" class="btn btn-secondary" :hidden="!panel.progress.view.owned" :data-short-label="t('header.taskCenterShort')" :aria-label="t('header.taskCenterAria')" aria-haspopup="dialog" aria-controls="upgradeModal" :aria-expanded="panel.progress.view.open">{{ t('header.taskCenter') }}</button>
       <a id="btnWebConsole" class="btn btn-primary" data-web-console @click="panel.openConsole" :href="entry[0]" :aria-label="entry[1]">
         <span id="webConsoleText">{{ entry[1] }}</span>
         <span id="webConsoleMobileText" aria-hidden="true">{{ entry[2] }}</span>

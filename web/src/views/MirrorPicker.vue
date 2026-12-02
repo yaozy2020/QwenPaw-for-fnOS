@@ -25,7 +25,7 @@ async function focusOption(index?: number) {
 }
 function openWithKeyboard() {
   if (mirror.saving) return;
-  if (!mirror.open) panel.toggleMirrorDropdown();
+  if (!mirror.open) panel.settings.toggleMirrorDropdown();
   void focusOption();
 }
 function close(restore = false) {
@@ -64,7 +64,7 @@ watch(() => mirror.saving || panel.navigation.hides('overview'), hidden => { if 
   <div class="field-row">
     <span class="field-label" id="mirrorFieldLabel">{{ t('mirror.label') }}</span>
     <div class="field-control" ref="root" @focusout="onFocusOut" @keydown.esc.stop.prevent="close(true)">
-      <button ref="trigger" type="button" class="select-btn" id="mirrorToggleBtn" aria-labelledby="mirrorFieldLabel mirrorLabel" :aria-expanded="mirror.open" :disabled="mirror.saving" aria-controls="mirrorDropdown" @click="panel.toggleMirrorDropdown()" @keydown.down.prevent="openWithKeyboard" @keydown.up.prevent="openWithKeyboard">
+      <button ref="trigger" type="button" class="select-btn" id="mirrorToggleBtn" aria-labelledby="mirrorFieldLabel mirrorLabel" :aria-expanded="mirror.open" :disabled="mirror.saving" aria-controls="mirrorDropdown" @click="panel.settings.toggleMirrorDropdown()" @keydown.down.prevent="openWithKeyboard" @keydown.up.prevent="openWithKeyboard">
         <span id="mirrorLabel">{{ mirror.ready ? panel.settings.mirrors.find(m => m.value === mirror.value)?.label || mirror.value : t('mirror.view') }}</span>
         <span class="caret" aria-hidden="true">▾</span>
       </button>

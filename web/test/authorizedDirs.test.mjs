@@ -1,7 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { buildAuthorizationUrl, parseAuthCallback, mergeProjectDirs, removeProjectDir, bindAuthorizedDirectory, unlinkAuthorizedDirectory, readAuthorizationResult, authorizeDirectory } from "../src/authorizedDirs.ts";
+import { buildAuthorizationUrl, parseAuthCallback, mergeProjectDirs, removeProjectDir, bindAuthorizedDirectory, unlinkAuthorizedDirectory, loadProjectDirs, checkDirectory, readAuthorizationResult, authorizeDirectory } from "../src/authorizedDirs.ts";
+
+function jsonBody(body, init = {}) {
+  return new Response(body, { ...init, headers: { "content-type": "application/json", ...init.headers } });
+}
 
 test("package declares the fnOS file authorization scopes used by the picker", async () => {
   const resource = JSON.parse(await readFile(new URL("../../config/resource", import.meta.url), "utf8"));
@@ -62,7 +66,7 @@ test("removing the last project directory uses the upstream DELETE route", async
   const calls = [];
   globalThis.fetch = async (input, init = {}) => {
     calls.push({ url: String(input), method: init.method || "GET" });
-    return new Response(JSON.stringify({ project_dirs: [{ path: "/vol1/work" }] }), { status: 200 });
+    return jsonBody(JSON.stringify({ project_dirs: [{ path: "/vol1/work" }] }), { status: 200 });
   };
   try {
     await unlinkAuthorizedDirectory("/vol1/work");
@@ -76,9 +80,9 @@ test("structured upstream errors remain readable", async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (_input, init = {}) => {
     if ((init.method || "GET") === "GET") {
-      return new Response(JSON.stringify({ project_dirs: [{ path: "/vol1/work" }] }), { status: 200 });
+      return jsonBody(JSON.stringify({ project_dirs: [{ path: "/vol1/work" }] }), { status: 200 });
     }
-    return new Response(JSON.stringify({ detail: [{ msg: "empty list is not allowed" }] }), { status: 422 });
+    return jsonBody(JSON.stringify({ detail: [{ msg: "empty list is not allowed" }] }), { status: 422 });
   };
   try {
     await assert.rejects(unlinkAuthorizedDirectory("/vol1/work"), error => {
@@ -108,7 +112,7 @@ test("pathless reauthorization callback renders success and closes automatically
     setTimeout(callback, milliseconds) { this.timers.push({ callback, milliseconds }); },
   };
   window.parent = window;
-  globalThis.fetch = async () => new Response("{}", { status: 200 });
+  globalThis.fetch = async () => jsonBody("{}", { status: 200 });
   new Function("window", "document", "location", source)(
     window,
     { getElementById: id => elements[id], cookie: "" },
@@ -141,7 +145,7 @@ test("callback returns to the console when the WebView blocks window.close", asy
   const requests = [];
   globalThis.fetch = async (url, init) => {
     requests.push({ url, init });
-    return new Response("{}", { status: 200 });
+    return jsonBody("{}", { status: 200 });
   };
   new Function("window", "document", "location", source)(
     window,
@@ -162,7 +166,7 @@ test("authorization result polling reads the same-origin hand-off", async () => 
   const urls = [];
   globalThis.fetch = async url => {
     urls.push(String(url));
-    return new Response(JSON.stringify({ ok: true, state: "abc", search: "?status=success&state=abc" }), { status: 200 });
+    return jsonBody(JSON.stringify({ ok: true, state: "abc", search: "?status=success&state=abc" }), { status: 200 });
   };
   try {
     assert.equal(await readAuthorizationResult("abc"), "?status=success&state=abc");
@@ -181,10 +185,10 @@ test("binding uses upstream validation without a separate permission gate", asyn
     const method = init.method || "GET";
     calls.push({ url, method, body: init.body });
     if (url === "/app/qwenpaw/web/api/workspace/project-directory/dirs" && method === "GET") {
-      return new Response(JSON.stringify({ project_dirs: [] }), { status: 200 });
+      return jsonBody(JSON.stringify({ project_dirs: [] }), { status: 200 });
     }
     if (url === "/app/qwenpaw/web/api/workspace/project-directory/dirs" && method === "PUT") {
-      return new Response(JSON.stringify({ project_dirs: [{ path: "/vol1/work" }] }), { status: 200 });
+      return jsonBody(JSON.stringify({ project_dirs: [{ path: "/vol1/work" }] }), { status: 200 });
     }
     throw new Error(`unexpected request: ${method} ${url}`);
   };
@@ -206,7 +210,7 @@ test("binding strips read-only metadata returned by the upstream GET", async () 
   let savedBody = "";
   globalThis.fetch = async (_input, init = {}) => {
     if ((init.method || "GET") === "GET") {
-      return new Response(JSON.stringify({ project_dirs: [{
+      return jsonBody(JSON.stringify({ project_dirs: [{
         path: "/vol1/existing",
         label: "已有目录",
         exists: true,
@@ -215,7 +219,7 @@ test("binding strips read-only metadata returned by the upstream GET", async () 
       }] }), { status: 200 });
     }
     savedBody = String(init.body || "");
-    return new Response(JSON.stringify({ project_dirs: [] }), { status: 200 });
+    return jsonBody(JSON.stringify({ project_dirs: [] }), { status: 200 });
   };
   try {
     await bindAuthorizedDirectory("/vol2/new");
@@ -247,7 +251,7 @@ test("embedded callback does not reload the console before directory binding fin
     timers: [],
     setTimeout(callback, milliseconds) { this.timers.push({ callback, milliseconds }); },
   };
-  globalThis.fetch = async () => new Response("{}", { status: 200 });
+  globalThis.fetch = async () => jsonBody("{}", { status: 200 });
   new Function("window", "document", "location", source)(
     window,
     { getElementById: id => elements[id], cookie: "" },
@@ -290,9 +294,9 @@ test("authorization accepts a structured result when the host omits the raw quer
     calls.push({ url: String(url), method, body: init.body });
     if (String(url).includes("/workspace/project-directory/dirs")) {
       const entries = method === "PUT" ? [{ path: "/vol1/work", label: "" }] : [];
-      return new Response(JSON.stringify({ project_dirs: entries }), { status: 200 });
+      return jsonBody(JSON.stringify({ project_dirs: entries }), { status: 200 });
     }
-    return new Response("{}", { status: 404 });
+    return jsonBody("{}", { status: 404 });
   };
   try {
     const pending = authorizeDirectory();
@@ -402,7 +406,7 @@ test("callback reports result publication failure and stays open", async () => {
     );
     for (const timer of window.timers) timer.callback();
     assert.equal(window.closed, false, 'keep the page open while publication is pending');
-    finish(new Response('{}', { status: 503 }));
+    finish(jsonBody('{}', { status: 503 }));
     await Promise.resolve();
     await Promise.resolve();
     assert.match(elements.title.textContent, /回传失败/);
@@ -433,7 +437,7 @@ test("embedded callback close asks the parent to cancel the matching authorizati
     setTimeout() {},
     parent: { postMessage(message, origin) { messages.push({ message, origin }); } },
   };
-  globalThis.fetch = async () => new Response("{}", { status: 503 });
+  globalThis.fetch = async () => jsonBody("{}", { status: 503 });
   try {
     new Function("window", "document", "location", source)(
       window,
@@ -480,7 +484,7 @@ test("callback uses host-first CSRF parsing and rejects duplicate cookie names",
     let csrf;
     globalThis.fetch = async (_url, init) => {
       csrf = init.headers["X-CSRF-Token"];
-      return new Response("{}", { status: 200 });
+      return jsonBody("{}", { status: 200 });
     };
     try {
       new Function("window", "document", "location", source)(win, {
@@ -533,7 +537,7 @@ test("callback renders English copy and tracks system theme changes dynamically"
     },
     getElementById: id => elements[id],
   };
-  globalThis.fetch = async () => new Response("{}", { status: 200 });
+  globalThis.fetch = async () => jsonBody("{}", { status: 200 });
   try {
     new Function("window", "document", "location", source)(win, doc, win.location);
     assert.equal(doc.documentElement.lang, "en");
@@ -552,4 +556,112 @@ test("callback renders English copy and tracks system theme changes dynamically"
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+for (const [description, body] of [
+  ["truncated JSON", '{"project_dirs":'],
+  ["missing list", '{}'],
+  ["null list", '{"project_dirs":null}'],
+  ["object instead of list", '{"project_dirs":{}}'],
+  ["null response", 'null'],
+  ["invalid entry among valid directories", '{"project_dirs":[{"path":"/vol1/existing"},null]}'],
+  ["invalid label", '{"project_dirs":[{"path":"/vol1/existing","label":true}]}'],
+]) {
+  for (const [operation, change] of [["bind", bindAuthorizedDirectory], ["unlink", unlinkAuthorizedDirectory]]) {
+    test(`${operation} refuses to write after reading ${description}`, async t => {
+      const calls = [];
+      t.mock.method(globalThis, "fetch", async (_input, init = {}) => {
+        calls.push(init.method ?? "GET");
+        return jsonBody(body, { status: 200, headers: { "content-type": "application/json" } });
+      });
+      await assert.rejects(change("/vol1/work"));
+      assert.deepEqual(calls, ["GET"], "an unreadable list cannot become a replacement PUT or DELETE");
+    });
+  }
+}
+
+test("authorization directory reads time out while the JSON body is stalled", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let signal, outcome = "pending";
+  t.mock.method(globalThis, "fetch", async (_input, init) => {
+    signal = init.signal;
+    return { ok: true, status: 200, headers: new Headers({ "content-type": "application/json" }), json: () => new Promise(() => {}) };
+  });
+  void loadProjectDirs().then(() => { outcome = "resolved"; }, error => { outcome = error.message; });
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(10000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(outcome, /timed out after 10000ms/);
+  assert.equal(signal.aborted, true);
+});
+
+test("closing the authorization window awaits a result read already in flight", async t => {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  const oldWindow = globalThis.window, oldDocument = globalThis.document, oldStorage = globalThis.localStorage;
+  const events = new EventTarget();
+  let state = "", resolveRead, outcome = "pending";
+  const popup = {
+    closed: false,
+    location: { replace(url) { state = new URL(url).searchParams.get("state"); } },
+    close() { this.closed = true; },
+  };
+  Object.assign(events, { parent: events, location: { origin: "https://nas.example" }, open: () => popup, setInterval, setTimeout });
+  globalThis.window = events;
+  globalThis.document = new EventTarget();
+  globalThis.document.hidden = false;
+  globalThis.localStorage = { getItem() { return null; }, removeItem() {} };
+  t.mock.method(globalThis, "fetch", () => new Promise(resolve => { resolveRead = resolve; }));
+  t.after(() => {
+    t.mock.timers.tick(5 * 60 * 1000);
+    globalThis.window = oldWindow;
+    globalThis.document = oldDocument;
+    globalThis.localStorage = oldStorage;
+  });
+  const pending = authorizeDirectory().then(result => { outcome = "accepted"; return result; }, error => { outcome = error.message; });
+  popup.closed = true;
+  t.mock.timers.tick(500);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(outcome, "pending", "closing must join the existing read rather than treating it as an empty result");
+  resolveRead(Response.json({ ok: true, search: `?status=success&method=pickUserFile&state=${state}&path=%5B%22%2Fvol1%2Fwork%22%5D` }));
+  const result = await pending;
+  assert.equal(outcome, "accepted");
+  assert.deepEqual(result.paths, ["/vol1/work"]);
+});
+
+test("directory health requires explicit acknowledgement and boolean access results", async t => {
+  const health = { success: true, path: "/vol1/work", readable: true, writable: false };
+  let data = health;
+  t.mock.method(globalThis, "fetch", async () => Response.json(data));
+  assert.deepEqual(await checkDirectory(health.path), health);
+  for (const patch of [{ success: "true" }, { success: undefined }, { readable: "false" }, { writable: undefined }, { path: undefined }]) {
+    data = { ...health, ...patch };
+    await assert.rejects(checkDirectory(health.path));
+  }
+  data = null;
+  await assert.rejects(checkDirectory(health.path));
+});
+
+test("failed authorization navigation closes the surface and stops result polling", async t => {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  const oldWindow = globalThis.window, oldDocument = globalThis.document, oldStorage = globalThis.localStorage;
+  const events = new EventTarget();
+  Object.assign(events, { location: { origin: "https://nas.example" }, setInterval, setTimeout });
+  globalThis.window = events;
+  globalThis.document = new EventTarget();
+  globalThis.document.hidden = false;
+  globalThis.localStorage = { getItem() { return null; }, removeItem() {} };
+  let requests = 0;
+  t.mock.method(globalThis, "fetch", async () => { requests++; return Response.json({}, { status: 404 }); });
+  t.after(() => {
+    t.mock.timers.tick(5 * 60 * 1000);
+    globalThis.window = oldWindow;
+    globalThis.document = oldDocument;
+    globalThis.localStorage = oldStorage;
+  });
+  const surface = { closed: false, close() { this.closed = true; }, navigate() { throw new Error("navigation blocked"); } };
+  await assert.rejects(authorizeDirectory("", surface), /navigation blocked/);
+  assert.equal(surface.closed, true);
+  t.mock.timers.tick(1800);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests, 0);
 });
