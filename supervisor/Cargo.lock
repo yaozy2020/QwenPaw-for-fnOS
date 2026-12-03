@@ -933,7 +933,6 @@ name = "qwenpaw-supervisor"
 version = "1.6.0-rc.1"
 dependencies = [
  "axum",
- "flate2",
  "http-body-util",
  "hyper",
  "hyper-util",

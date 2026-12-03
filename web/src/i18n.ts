@@ -112,10 +112,6 @@ export function setLocaleMode(mode: LocaleMode, persist = true): Locale {
   return resolved;
 }
 
-export function setLocale(locale: Locale, persist = true): void {
-  setLocaleMode(locale, persist);
-}
-
 export function toggleLocale(): Locale {
   const next: Locale = currentLocale.value === "zh-CN" ? "en" : "zh-CN";
   return setLocaleMode(next, true);

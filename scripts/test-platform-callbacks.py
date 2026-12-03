@@ -12,7 +12,6 @@ import socket
 import stat
 import subprocess
 import tempfile
-import threading
 import time
 import urllib.request
 

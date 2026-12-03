@@ -132,10 +132,6 @@ export function syncThemeFromSystem(isDark: boolean): Theme {
   return currentTheme.value;
 }
 
-export function syncDocumentUiStyle(style: UiStyle = uiStyle.value): void {
-  syncDocumentTheme(currentTheme.value, themeMode.value, style);
-}
-
 export function setUiStyle(style: UiStyle, persist = true): UiStyle {
   const normalized = parseUiStyle(style);
   uiStyle.value = normalized;
