@@ -1,6 +1,6 @@
 use std::{fs, io, path::Path};
 
-use crate::{install::atomic_write_0600, install::validate_mirror};
+use crate::{install::atomic_write_0600, install::validate_secure_mirror};
 
 #[derive(Debug)]
 pub enum MirrorError {
@@ -24,7 +24,7 @@ pub fn read(var_dir: &str) -> io::Result<String> {
 }
 
 pub fn write(var_dir: &str, value: &str) -> Result<(), MirrorError> {
-    validate_mirror(value).map_err(MirrorError::Invalid)?;
+    validate_secure_mirror(value).map_err(MirrorError::Invalid)?;
     let path = Path::new(var_dir).join("pip-mirror");
     let path = path.to_string_lossy();
     atomic_write_0600(&path, &format!("{value}\n")).map_err(MirrorError::Io)
@@ -76,6 +76,20 @@ mod tests {
             before_modified,
             after.modified().unwrap_or(SystemTime::UNIX_EPOCH)
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cleartext_http_update_is_rejected_without_replacing_the_saved_mirror() {
+        let root = std::env::temp_dir().join(format!("qwenpaw-mirror-http-{}", std::process::id()));
+        let var = root.join("var");
+        fs::create_dir_all(&var).unwrap();
+        let path = var.join("pip-mirror");
+        let original = b"https://existing.example/simple\n";
+        fs::write(&path, original).unwrap();
+
+        assert!(write(var.to_str().unwrap(), "http://mirror.example/simple").is_err());
+        assert_eq!(fs::read(&path).unwrap(), original);
         fs::remove_dir_all(root).unwrap();
     }
 

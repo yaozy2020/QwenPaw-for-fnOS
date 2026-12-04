@@ -28,11 +28,16 @@ const LOG_TOTAL_CAP: u64 = 1024 * 1024;
 const NO_OUTPUT_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
-fn pip_trusted_host(mirror: &str) -> Option<&str> {
-    mirror
-        .strip_prefix("http://")
-        .and_then(|remainder| remainder.split('/').next())
-        .filter(|authority| !authority.is_empty())
+fn uv_install_args(channel: &InstallChannel, requirements: Option<&Path>) -> Vec<String> {
+    let mut args = uv_args(channel);
+    if let Some(path) = requirements {
+        args.extend([
+            "--require-hashes".into(),
+            "--requirement".into(),
+            path.to_string_lossy().into_owned(),
+        ]);
+    }
+    args
 }
 
 fn installer_cache_dir(path: &Path, uid: libc::uid_t) -> io::Result<PathBuf> {
@@ -171,8 +176,16 @@ impl InstallState {
             pip_log,
             InstallerTool::PipBootstrap,
             false,
-        )?;
+        )
+        .map_err(|error| {
+            eprintln!("[Installer] bootstrap failed: {error}");
+            error
+        })?;
         self.run_installer(python, channel, mirror, pip_log, InstallerTool::Uv, true)
+            .map_err(|error| {
+                eprintln!("[Installer] uv install failed: {error}");
+                error
+            })
     }
 
     fn run_installer(
@@ -204,17 +217,15 @@ impl InstallState {
                 if !mirror.is_empty() {
                     cmd.env("PIP_INDEX_URL", mirror);
                 }
-                if let Some(host) = pip_trusted_host(mirror) {
-                    cmd.env("PIP_TRUSTED_HOST", host);
-                }
             }
             InstallerTool::Uv => {
                 let uv = python
                     .parent()
                     .ok_or_else(|| "venv Python 路径缺少 bin 目录".to_string())?
                     .join("uv");
+                let requirements = super::base_path_patch::requirements_lock(channel)?;
                 cmd = Command::new(uv);
-                cmd.args(uv_args(channel))
+                cmd.args(uv_install_args(channel, requirements.as_deref()))
                     .arg("--python")
                     .arg(python)
                     .env("UV_DEFAULT_INDEX", mirror);
@@ -232,10 +243,13 @@ impl InstallState {
             .process_group(0);
         let log = std::fs::OpenOptions::new()
             .create(true)
+            .write(true)
             .append(append_log)
             .truncate(!append_log)
             .open(pip_log)
-            .ok();
+            .map_err(|error| {
+                format!("无法创建安装日志 {}: {error}", Path::new(pip_log).display())
+            })?;
         let total = Arc::new(Mutex::new(0u64));
         let pid_file = install_pid_file(Path::new(pip_log)).map_err(|error| error.to_string())?;
         self.check_cancelled()?;
@@ -278,7 +292,7 @@ impl InstallState {
         let mut readers = Vec::new();
         if let Some(err) = child.stderr.take() {
             let stop = Arc::clone(&reader_stop);
-            let mut log = log.as_ref().and_then(|f| f.try_clone().ok());
+            let mut log = log.try_clone().ok();
             let total = Arc::clone(&total);
             let activity = Arc::clone(&last_activity);
             let start = Arc::clone(&started);
@@ -296,7 +310,7 @@ impl InstallState {
         if let Some(out) = child.stdout.take() {
             let stop = Arc::clone(&reader_stop);
             let this = self.clone();
-            let mut log = log.as_ref().and_then(|f| f.try_clone().ok());
+            let mut log = log.try_clone().ok();
             let total = Arc::clone(&total);
             let activity = Arc::clone(&last_activity);
             let start = Arc::clone(&started);
@@ -383,11 +397,7 @@ impl InstallState {
         if !exit_ok {
             let mut reason = "pip 安装失败,详见日志".to_string();
             if let Ok(content) = std::fs::read_to_string(pip_log) {
-                if let Some(line) = content.lines().rev().find(|line| {
-                    line.contains("ERROR:")
-                        || line.contains("403 Forbidden")
-                        || line.contains("from versions: none")
-                }) {
+                if let Some(line) = content.lines().rev().find(|line| !line.trim().is_empty()) {
                     reason = format!("pip 安装失败: {}", line.trim());
                 }
             }
@@ -470,5 +480,31 @@ mod reader_tests {
             dir.join(format!("linked-cache-uid-{uid}"))
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+
+    #[test]
+    fn hash_locked_uv_install_pins_the_channel_and_requirements_file() {
+        let lock = Path::new("/app/patches/requirements.lock");
+        assert_eq!(
+            uv_install_args(&InstallChannel::Exact("2.3.0.post1".into()), Some(lock)),
+            vec![
+                "pip",
+                "install",
+                "--upgrade",
+                "qwenpaw==2.3.0.post1",
+                "--require-hashes",
+                "--requirement",
+                "/app/patches/requirements.lock",
+            ]
+        );
+        assert_eq!(
+            uv_install_args(&InstallChannel::Latest, None),
+            vec!["pip", "install", "--upgrade", "qwenpaw"]
+        );
     }
 }

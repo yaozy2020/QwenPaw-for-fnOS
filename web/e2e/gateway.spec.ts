@@ -635,8 +635,8 @@ test("real Gateway Chromium flow persists, restores accepted install progress, h
   const pageErrors: string[] = [];
   let reloadPageErrors: string[] | null = null;
   const consoleErrors: Array<{ text: string; url: string }> = [];
-  const failedRequests: Array<{ method: string; url: string; errorText: string }> = [];
-  const establishedEventStreams = new Set<string>();
+  const failedRequests: Array<{ request: object; method: string; url: string; errorText: string }> = [];
+  const establishedEventStreams = new WeakSet<object>();
   const browserRequests: string[] = [];
   const installStatusRequests: number[] = [];
   const installLogUrls: string[] = [];
@@ -652,7 +652,7 @@ test("real Gateway Chromium flow persists, restores accepted install progress, h
   page.on("requestfailed", request => {
     const attempt = installAttemptResults.get(request);
     if (attempt) attempt.failed = true;
-    failedRequests.push({ method: request.method(), url: request.url(), errorText: request.failure()?.errorText || "unknown" });
+    failedRequests.push({ request, method: request.method(), url: request.url(), errorText: request.failure()?.errorText || "unknown" });
   });
   page.on("response", response => {
     const attempt = installAttemptResults.get(response.request());
@@ -661,7 +661,7 @@ test("real Gateway Chromium flow persists, restores accepted install progress, h
     if (response.request().method() === "GET" && response.status() === 200
       && url.pathname === `${api}events`
       && response.headers()["content-type"]?.startsWith("text/event-stream")) {
-      establishedEventStreams.add(response.url());
+      establishedEventStreams.add(response.request());
     }
   });
   page.on("request", request => {
@@ -961,13 +961,13 @@ test("real Gateway Chromium flow persists, restores accepted install progress, h
   expect(consoleErrors).toEqual([{ text: expectedConsoleText, url: `${origin}${api}kernel/install` }]);
   expect([...installAttemptResults.values()].map(attempt => attempt.responseStatus)).toEqual([200, 200, undefined]);
   expect([...installAttemptResults.values()].map(attempt => attempt.failed)).toEqual([false, false, true]);
-  const unexpectedFailedRequests = failedRequests.filter(({ method, url, errorText }) => {
+  const unexpectedFailedRequests = failedRequests.filter(({ request, method, url, errorText }) => {
     const parsed = new URL(url);
     const closedEventStream = method === "GET" && parsed.origin === origin
-      && parsed.pathname === `${api}events` && establishedEventStreams.has(url)
+      && parsed.pathname === `${api}events` && establishedEventStreams.has(request)
       && /abort|cancel|terminated unexpectedly/i.test(errorText);
     return !closedEventStream;
-  });
+  }).map(({ request: _request, ...failure }) => failure);
   expect(unexpectedFailedRequests).toEqual([{ method: "POST", url: `${origin}${api}kernel/install`, errorText: expect.stringMatching(/\S/) }]);
 });
 

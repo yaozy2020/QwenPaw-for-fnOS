@@ -62,32 +62,45 @@ fn auth_status(state: &AppState, running: bool, port: u16) -> String {
             return cache.status.clone();
         }
     }
-    let mut status = "unknown";
-    if running && port > 0 {
-        use std::io::{Read, Write};
-        if let Ok(mut stream) = std::net::TcpStream::connect_timeout(
-            &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
-            std::time::Duration::from_millis(300),
-        ) {
-            let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(300)));
-            let req = format!(
-                "GET {} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n",
-                auth_probe_path(state)
-            );
-            if stream.write_all(req.as_bytes()).is_ok() {
-                let mut buf = Vec::new();
-                if stream.read_to_end(&mut buf).is_ok() {
-                    if let Some(probed) = parse_auth_response(&buf) {
-                        status = probed;
-                    }
-                }
-            }
-        }
-    }
+    let status = if running {
+        probe_auth_status(state, port)
+    } else {
+        "unknown"
+    };
     let mut cache = state.auth_cache.lock().unwrap_or_else(|e| e.into_inner());
     cache.at = Some(std::time::Instant::now());
     cache.status = status.into();
     cache.status.clone()
+}
+
+fn probe_auth_status(state: &AppState, port: u16) -> &'static str {
+    use std::io::{Read, Write};
+    if port == 0 {
+        return "unknown";
+    }
+    let Ok(mut stream) = std::net::TcpStream::connect_timeout(
+        &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+        std::time::Duration::from_millis(300),
+    ) else {
+        return "unknown";
+    };
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(300)));
+    let req = format!(
+        "GET {} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n",
+        auth_probe_path(state)
+    );
+    if stream.write_all(req.as_bytes()).is_err() {
+        return "unknown";
+    }
+    let mut buf = Vec::new();
+    if stream.read_to_end(&mut buf).is_err() {
+        return "unknown";
+    }
+    parse_auth_response(&buf).unwrap_or("unknown")
+}
+
+pub(crate) fn current_auth_status(state: &AppState) -> &'static str {
+    probe_auth_status(state, state.kernel.port())
 }
 
 /// 全量快照由 HTTP 处理器放入 spawn_blocking;/proc 和探测不占用 Tokio 工作线程。

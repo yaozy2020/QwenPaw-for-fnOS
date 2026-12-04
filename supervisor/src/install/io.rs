@@ -246,6 +246,7 @@ pub(crate) fn atomic_write_0600(path: &str, content: &str) -> std::io::Result<()
 fn managed_tmp_name(name: &str) -> bool {
     const BASES: &[&str] = &[
         "entry-login-default.v1",
+        "fnos-init-token",
         "install.pid",
         "kernel-uninstall.json",
         "kernel.pid",

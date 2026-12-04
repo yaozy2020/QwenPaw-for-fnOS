@@ -100,8 +100,8 @@ impl ManagementCore {
                 "版本号非法:仅接受 latest、beta 或合法的精确版本号".into(),
             )
         })?;
-        let mirror =
-            crate::install::resolve_mirror(mirror).map_err(ManagementError::InvalidSettings)?;
+        let mirror = crate::install::resolve_secure_mirror(mirror)
+            .map_err(ManagementError::InvalidSettings)?;
         Ok((channel, mirror))
     }
 
@@ -300,6 +300,15 @@ mod tests {
             operations: Arc::new(tokio::sync::Mutex::new(())),
             supervisor_port: crate::api::test_support::free_port_other_than(port),
         }
+    }
+
+    #[test]
+    fn cleartext_http_mirror_is_rejected_before_install() {
+        assert!(ManagementCore::resolve_install_request(
+            "2.3.0.post1",
+            "http://mirror.example/simple"
+        )
+        .is_err());
     }
 
     #[test]

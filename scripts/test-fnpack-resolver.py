@@ -28,17 +28,31 @@ class FnpackTests(unittest.TestCase):
         html = "".join(f'<a href="{link}">Download</a>' for link in links)
         self.assertEqual(fnpack.latest_release(html), ("1.10.0", linux_url("1.10.0")))
 
-    def test_new_release_records_observed_identity(self):
+    def test_unknown_release_is_rejected_before_write_or_execute(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(fnpack, "build_opener") as opener:
+            directory = Path(tmp)
+            url = linux_url("1.4.0")
+            opener.return_value.open.side_effect = [io.BytesIO(f'<a href="{url}"></a>'.encode()), io.BytesIO(b"fixture")]
+            with patch.object(fnpack.subprocess, "check_output") as execute:
+                with self.assertRaisesRegex(ValueError, "未记录"):
+                    fnpack.resolve(directory)
+            execute.assert_not_called()
+            self.assertFalse((directory / "fnpack").exists())
+            self.assertFalse((directory / "fnpack.json").exists())
+
+    def test_known_release_records_verified_identity(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(fnpack, "build_opener") as opener:
             directory = Path(tmp)
             url = linux_url("1.4.0")
             binary = b"fixture"
+            digest = hashlib.sha256(binary).hexdigest()
             opener.return_value.open.side_effect = [io.BytesIO(f'<a href="{url}"></a>'.encode()), io.BytesIO(binary)]
-            with redirect_stdout(io.StringIO()), patch.object(fnpack.subprocess, "check_output", return_value="Version 1.4.0\n"):
-                fnpack.resolve(directory)
+            with patch.dict(fnpack.KNOWN_DIGESTS, {"1.4.0": digest}, clear=True):
+                with redirect_stdout(io.StringIO()), patch.object(fnpack.subprocess, "check_output", return_value="Version 1.4.0\n"):
+                    fnpack.resolve(directory)
             self.assertEqual((directory / "fnpack").read_bytes(), binary)
             self.assertEqual(json.loads((directory / "fnpack.json").read_text()), {
-                "version": "1.4.0", "url": url, "sha256": hashlib.sha256(binary).hexdigest(),
+                "version": "1.4.0", "url": url, "sha256": digest,
             })
 
     def test_missing_link(self):
@@ -56,17 +70,22 @@ class FnpackTests(unittest.TestCase):
                         io.BytesIO(f'<a href="{linux_url("1.4.0")}"></a>'.encode()),
                         io.BytesIO(b"different bytes"),
                     ]
-                    with self.assertRaisesRegex(ValueError, "重新构建"):
-                        fnpack.resolve(directory, expected)
+                    with patch.dict(fnpack.KNOWN_DIGESTS, {"1.4.0": hashlib.sha256(b"different bytes").hexdigest()}, clear=True):
+                        with self.assertRaisesRegex(ValueError, "重新构建"):
+                            fnpack.resolve(directory, expected)
                     self.assertFalse((directory / "fnpack").exists())
 
     def test_known_version_digest(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(fnpack, "build_opener") as opener:
-            opener.return_value.open.side_effect = [
-                io.BytesIO(f'<a href="{linux_url("1.3.3")}"></a>'.encode()), io.BytesIO(b"changed")]
-            with self.assertRaisesRegex(ValueError, "SHA256"):
-                fnpack.resolve(Path(tmp))
-            self.assertFalse((Path(tmp) / "fnpack").exists())
+        for version in ("1.3.3", "1.3.4"):
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as tmp:
+                with patch.object(fnpack, "build_opener") as opener, patch.object(fnpack.subprocess, "check_output") as execute:
+                    opener.return_value.open.side_effect = [
+                        io.BytesIO(f'<a href="{linux_url(version)}"></a>'.encode()), io.BytesIO(b"changed")]
+                    with self.assertRaisesRegex(ValueError, "与该版本已记录的 SHA256 不一致"):
+                        fnpack.resolve(Path(tmp))
+                    execute.assert_not_called()
+                self.assertFalse((Path(tmp) / "fnpack").exists())
+                self.assertFalse((Path(tmp) / "fnpack.json").exists())
 
 
 if __name__ == "__main__":

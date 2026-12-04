@@ -85,6 +85,14 @@ function statusFixture(t, fetchStatus) {
   return { panel, timers, effects };
 }
 
+test("HTTP status without a port does not display the default as a real value", async t => {
+  const data = { ...snapshot };
+  delete data.port;
+  const { panel } = statusFixture(t, async () => ({ ok: true, status: 200, data }));
+  await panel.refresh();
+  assert.equal(panel.view.servicePort, "—");
+});
+
 test("HTTP status never infers authentication from a missing authStatus", async t => {
   let data = { ...snapshot };
   const { panel } = statusFixture(t, async () => ({ ok: true, status: 200, data }));

@@ -149,11 +149,15 @@ fn persist_state(app: &AppState, port: u16, public: bool) -> io::Result<()> {
 
 fn spawn(app: AppState, listener: TcpListener, mut stopped: watch::Receiver<bool>, public: bool) {
     tokio::spawn(async move {
-        let result = axum::serve(listener, web_tcp_router_with_access(app, public))
-            .with_graceful_shutdown(async move {
-                let _ = stopped.changed().await;
-            })
-            .await;
+        let result = axum::serve(
+            listener,
+            web_tcp_router_with_access(app, public)
+                .into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move {
+            let _ = stopped.changed().await;
+        })
+        .await;
         if let Err(error) = result {
             eprintln!("web proxy listener stopped: {error}");
         }

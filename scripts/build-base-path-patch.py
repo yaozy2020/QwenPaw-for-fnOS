@@ -11,9 +11,12 @@ import zipfile
 BACKEND_FILES = (
     "app/_app.py",
     "app/auth.py",
+    "app/rate_limiter.py",
+    "app/requirements.lock",
     "app/base_path.py",
     "app/console_static.py",
     "app/channels/ingress.py",
+    "app/routers/auth.py",
     "app/routers/agent_scoped.py",
     "app/routers/providers.py",
     "app/routers/voice.py",

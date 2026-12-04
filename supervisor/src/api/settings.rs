@@ -250,6 +250,13 @@ pub(super) async fn web_proxy_port_set(
         Some(public) => public,
         None => manager.state().await.1,
     };
+    if public && !crate::gateway::public_access_auth_ready(&state).await {
+        return err_json_code(
+            StatusCode::CONFLICT,
+            "web_proxy_auth_required",
+            "开启公网访问前，请先在回环或飞牛入口启用 QwenPaw 鉴权并完成账号注册",
+        );
+    }
     match manager.reconfigure(request.port, public).await {
         Ok(port) => {
             state.events.invalidate();

@@ -112,6 +112,14 @@ pub fn validate_mirror(mirror: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub fn validate_secure_mirror(mirror: &str) -> Result<(), String> {
+    validate_mirror(mirror)?;
+    if mirror.starts_with("http://") {
+        return Err("新的下载源配置和安装请求仅支持 HTTPS".into());
+    }
+    Ok(())
+}
+
 pub fn resolve_mirror(mirror: &str) -> Result<String, String> {
     let resolved = match mirror {
         "tsinghua" => "https://pypi.tuna.tsinghua.edu.cn/simple",
@@ -122,6 +130,12 @@ pub fn resolve_mirror(mirror: &str) -> Result<String, String> {
     };
     validate_mirror(resolved)?;
     Ok(resolved.to_string())
+}
+
+pub fn resolve_secure_mirror(mirror: &str) -> Result<String, String> {
+    let resolved = resolve_mirror(mirror)?;
+    validate_secure_mirror(&resolved)?;
+    Ok(resolved)
 }
 
 /// Legacy install callers use an empty mirror to select the official index.
@@ -137,13 +151,24 @@ pub fn sanitize_mirror(mirror: &str) -> String {
 
 #[cfg(test)]
 mod mirror_validation_tests {
-    use super::{resolve_mirror, validate_mirror};
+    use super::{resolve_mirror, resolve_secure_mirror, validate_mirror, validate_secure_mirror};
 
     #[test]
     fn allows_explicit_official_and_strict_http_mirrors() {
         assert!(validate_mirror("").is_ok());
         assert!(validate_mirror("http://mirror.example/simple").is_ok());
         assert!(validate_mirror("https://mirror.example:8443/simple/").is_ok());
+    }
+
+    #[test]
+    fn secure_install_mirrors_reject_cleartext_http() {
+        assert!(validate_secure_mirror("http://mirror.example/simple").is_err());
+        assert!(resolve_secure_mirror("http://mirror.example/simple").is_err());
+        assert!(validate_secure_mirror("https://mirror.example/simple").is_ok());
+        assert_eq!(
+            resolve_secure_mirror("aliyun").unwrap(),
+            "https://mirrors.aliyun.com/pypi/simple/"
+        );
     }
 
     #[test]

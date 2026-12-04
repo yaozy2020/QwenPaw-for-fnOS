@@ -491,6 +491,11 @@ impl KernelManager {
         }
         cmd.env("QWENPAW_FNOS_ENTRY_RECORD", self.entry_record());
         cmd.env("QWENPAW_FNOS_ENTRY_PARENT", std::process::id().to_string());
+        let var_dir = Path::new(&self.cfg.pid_file)
+            .parent()
+            .ok_or_else(|| "kernel PID path has no var directory".to_string())?;
+        let init_token = crate::entry_login::ensure_init_token(var_dir)?;
+        cmd.env("QWENPAW_FNOS_INIT_TOKEN", init_token);
         let compatible = crate::entry_login::compatible(Path::new(&self.cfg.venv_dir));
         if crate::entry_login::selected(&self.entry_record())
             .map_err(|error| format!("无法确认入口登录记录: {error}"))?
@@ -1364,7 +1369,7 @@ mod lifecycle_tests {
             std::env::temp_dir().join(format!("qwenpaw-runtime-loglevel-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("bin")).unwrap();
         let python = dir.join("bin/python3");
-        std::fs::write(&python, "#!/bin/bash\nprintf '%s\\n' \"$@\" > argv\nprintf '%s' \"$QWENPAW_LOG_LEVEL\" > level\n").unwrap();
+        std::fs::write(&python, "#!/bin/bash\nprintf '%s\\n' \"$@\" > argv\nprintf '%s' \"$QWENPAW_LOG_LEVEL\" > level\nprintf '%s' \"$QWENPAW_FNOS_INIT_TOKEN\" > init-token\n").unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
         let kernel = KernelManager::new(
@@ -1390,6 +1395,18 @@ mod lifecycle_tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(std::fs::read_to_string(dir.join("level")).unwrap(), "debug");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("init-token")).unwrap(),
+            std::fs::read_to_string(dir.join("fnos-init-token")).unwrap()
+        );
+        assert_eq!(
+            std::fs::metadata(dir.join("fnos-init-token"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
         let argv = std::fs::read_to_string(dir.join("argv")).unwrap();
         assert!(argv.contains("--host\n127.0.0.1\n"));
         assert!(argv.ends_with("--log-level\ndebug\n"));

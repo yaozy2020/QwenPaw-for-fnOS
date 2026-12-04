@@ -79,6 +79,35 @@ pub(crate) fn for_channel(channel: &InstallChannel) -> Result<Option<BasePathPat
     BasePathPatch::from_root(&root, channel)
 }
 
+pub(crate) fn requirements_lock(channel: &InstallChannel) -> Result<Option<PathBuf>, String> {
+    let Some(patch) = for_channel(channel)? else {
+        return Ok(None);
+    };
+    requirements_lock_at(&patch.root).map(Some)
+}
+
+pub(crate) fn verify_install_patch(channel: &InstallChannel) -> Result<(), String> {
+    if channel_base_version(channel) != Some(crate::version::verified_kernel_version()) {
+        return Ok(());
+    }
+    if for_channel(channel)?.is_none() {
+        return Err("已适配内核缺少补丁目录，拒绝未锁定安装".into());
+    }
+    requirements_lock(channel).map(|_| ())
+}
+
+fn requirements_lock_at(root: &Path) -> Result<PathBuf, String> {
+    let path = root.join("payload/app/requirements.lock");
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => Ok(path),
+        Ok(_) => Err("依赖锁不是普通文件".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err("已适配内核缺少依赖锁，拒绝未锁定安装".into())
+        }
+        Err(error) => Err(format!("无法核验依赖锁: {error}")),
+    }
+}
+
 pub(crate) fn active(venv: &Path) -> bool {
     fs::symlink_metadata(venv.join(MARKER_FILE))
         .map(|metadata| metadata.file_type().is_file())
@@ -576,6 +605,42 @@ mod tests {
         BasePathPatch::from_root(root, &InstallChannel::Exact("2.3.0".into()))
             .unwrap()
             .unwrap()
+    }
+
+    #[test]
+    fn adapted_patch_root_is_required_for_locked_install() {
+        let (root, _, _) = fixture("missing-patch-root");
+        std::fs::remove_dir_all(&root).unwrap();
+        let appdest = root.parent().unwrap().join("appdest");
+        unsafe { std::env::set_var("TRIM_APPDEST", &appdest) };
+        let channel = InstallChannel::Exact("2.3.0.post1".into());
+        assert_eq!(crate::version::verified_kernel_version(), "2.3.0.post1");
+        let error = verify_install_patch(&channel).unwrap_err();
+        assert!(error.contains("缺少补丁目录"), "{error}");
+        assert!(requirements_lock(&channel).unwrap().is_none());
+        let legacy = InstallChannel::Exact("2.3.0".into());
+        assert!(for_channel(&legacy).unwrap().is_none());
+        assert!(requirements_lock(&legacy).unwrap().is_none());
+        let _ = fs::remove_dir_all(root.parent().unwrap());
+    }
+
+    #[test]
+    fn adapted_patch_requires_a_regular_requirements_lock() {
+        let (root, _, _) = fixture("requirements-lock");
+        write_manifest(&root, b"official", b"patched");
+        let error = requirements_lock_at(&root).unwrap_err();
+        assert!(error.contains("缺少依赖锁"), "{error}");
+
+        let lock = root.join("payload/app/requirements.lock");
+        fs::write(&lock, b"qwenpaw==2.3.0\n").unwrap();
+        assert_eq!(requirements_lock_at(&root).unwrap(), lock);
+
+        fs::remove_file(&lock).unwrap();
+        let target = root.join("requirements.lock");
+        fs::write(&target, b"qwenpaw==2.3.0\n").unwrap();
+        std::os::unix::fs::symlink(&target, &lock).unwrap();
+        assert!(requirements_lock_at(&root).is_err());
+        let _ = fs::remove_dir_all(root.parent().unwrap());
     }
 
     fn staging_fixture(label: &str) -> (PathBuf, PathBuf, PathBuf) {

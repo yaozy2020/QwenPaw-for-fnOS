@@ -386,11 +386,15 @@ fn mirror_for_install(cfg: &Config) -> Result<String, String> {
     mirror_seed_if_needed(cfg, &raw_seed)?;
     let mirror = crate::mirror::read(&cfg.var_dir)
         .map_err(|error| format!("读取 pip-mirror 失败: {error}"))?;
-    if mirror.is_empty() {
-        Ok(String::new())
-    } else {
-        crate::install::resolve_mirror(&mirror)
+    let mirror = crate::install::resolve_mirror(&mirror)?;
+    if let Some(remainder) = mirror.strip_prefix("http://") {
+        let migrated = format!("https://{remainder}");
+        crate::mirror::write(&cfg.var_dir, &migrated)
+            .map_err(|error| format!("迁移历史 HTTP 下载源失败: {error:?}"))?;
+        log_message(cfg, "历史 HTTP 下载源已迁移为同地址 HTTPS", false);
+        return Ok(migrated);
     }
+    Ok(mirror)
 }
 
 fn prepare_var_directory(cfg: &Config) -> Result<(), String> {
@@ -568,6 +572,7 @@ fn secure_upgrade_permissions(
 ) -> io::Result<()> {
     validate_existing_var(var, owner)?;
     for name in [
+        "fnos-init-token",
         "supervisor-token",
         "qwenpaw-version",
         "supervisor.lock",
@@ -708,7 +713,8 @@ fn secure_tree_node_with_euid(
 }
 
 fn is_private_var_file(name: &str) -> bool {
-    name == "supervisor-token"
+    name == "fnos-init-token"
+        || name == "supervisor-token"
         || name == "qwenpaw-version"
         || name == "supervisor-control.sock"
         || name.ends_with(".lock")
@@ -743,7 +749,7 @@ fn mirror_set(value: Option<&str>, cfg: &Config) -> (i32, String) {
             .to_string(),
         );
     };
-    if let Err(message) = crate::install::validate_mirror(value) {
+    if let Err(message) = crate::install::validate_secure_mirror(value) {
         return (
             1,
             serde_json::json!({"success": false, "message": message}).to_string(),
@@ -1327,6 +1333,8 @@ mod tests {
         let invalid: serde_json::Value = serde_json::from_str(&invalid_json).unwrap();
         let (empty_status, empty_json) = mirror_set(Some(""), &cfg);
         let empty: serde_json::Value = serde_json::from_str(&empty_json).unwrap();
+        let (http_status, http_json) = mirror_set(Some("http://mirror.example/simple"), &cfg);
+        let http: serde_json::Value = serde_json::from_str(&http_json).unwrap();
 
         assert_eq!(missing_status, 1);
         assert_eq!(missing["message"], "下载源参数缺失");
@@ -1341,6 +1349,9 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("private control socket"));
+        assert_eq!(http_status, 1);
+        assert_eq!(http["message"], "新的下载源配置和安装请求仅支持 HTTPS");
+        assert!(http.get("error").is_none());
         assert!(!var.join("pip-mirror").exists());
         fs::remove_dir_all(var).unwrap();
     }
@@ -1681,6 +1692,15 @@ mod tests {
         assert_eq!(
             mirror_for_install(&cfg).unwrap(),
             "https://custom.example/simple"
+        );
+        fs::write(&path, "http://legacy.example/simple\n").unwrap();
+        assert_eq!(
+            mirror_for_install(&cfg).unwrap(),
+            "https://legacy.example/simple"
+        );
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "https://legacy.example/simple\n"
         );
         fs::remove_file(path).unwrap();
         let target = var.join("mirror-target");

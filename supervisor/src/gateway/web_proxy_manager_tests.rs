@@ -264,6 +264,29 @@ async fn response_json(response: axum::response::Response) -> Value {
     serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap()
 }
 
+async fn start_auth_status_upstream(
+    state: &AppState,
+    enabled: bool,
+    has_users: bool,
+) -> tokio::task::JoinHandle<()> {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    state
+        .core
+        .kernel
+        .set_port(listener.local_addr().unwrap().port());
+    let app = Router::new().route(
+        "/api/auth/status",
+        axum::routing::get(move || async move {
+            axum::Json(json!({"enabled": enabled, "has_users": has_users}))
+        }),
+    );
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    })
+}
+
 #[tokio::test]
 async fn web_proxy_port_api_requires_token_and_reports_the_active_port() {
     let dir = TestDir::new("web-proxy-api-auth");
@@ -327,6 +350,7 @@ async fn web_proxy_port_api_rejects_invalid_and_conflicting_ports() {
     let previous_config = persisted_port(&state);
     let mut router_state = state.clone();
     router_state.web_proxy = Some(Arc::new(manager.clone()));
+    let upstream = start_auth_status_upstream(&router_state, true, true).await;
     let router = api::build_router(router_state);
 
     for value in [
@@ -382,6 +406,53 @@ async fn web_proxy_port_api_rejects_invalid_and_conflicting_ports() {
     assert_eq!(persisted_public(&state), "0\n");
     assert!(accepts_connections(previous_port).await);
     drop(occupied);
+    upstream.abort();
+}
+
+#[tokio::test]
+async fn web_proxy_port_api_rejects_uninitialized_or_disabled_auth_without_changes() {
+    for (enabled, has_users) in [(true, false), (false, true), (false, false)] {
+        let dir = TestDir::new("web-proxy-api-auth-required");
+        let mut state = dir.state(free_port());
+        let manager = WebProxyManager::start(state.clone(), 0, false)
+            .await
+            .unwrap();
+        let (previous_port, _) = manager.state().await;
+        state.web_proxy = Some(Arc::new(manager.clone()));
+        let upstream = start_auth_status_upstream(&state, enabled, has_users).await;
+        let router = api::build_router(state.clone());
+
+        let response = call_api(
+            router.clone(),
+            api_request(
+                Method::POST,
+                Some("test-token"),
+                Some(json!({"port": 0, "public": true})),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            response_json(response).await["code"],
+            "web_proxy_auth_required"
+        );
+        assert_eq!(manager.state().await, (previous_port, false));
+        assert_eq!(persisted_public(&state), "0\n");
+        assert!(accepts_connections(previous_port).await);
+        upstream.abort();
+        let unknown = call_api(
+            router,
+            api_request(
+                Method::POST,
+                Some("test-token"),
+                Some(json!({"port": 0, "public": true})),
+            ),
+        )
+        .await;
+        assert_eq!(unknown.status(), StatusCode::CONFLICT);
+        assert_eq!(manager.state().await, (previous_port, false));
+        assert_eq!(persisted_public(&state), "0\n");
+    }
 }
 
 #[tokio::test]
@@ -394,6 +465,7 @@ async fn web_proxy_port_api_changes_access_and_preserves_it_when_omitted() {
     let (mut previous_port, _) = manager.state().await;
     state.web_proxy = Some(Arc::new(manager.clone()));
     let events = state.events.subscribe();
+    let upstream = start_auth_status_upstream(&state, true, true).await;
     let router = api::build_router(state.clone());
 
     for (body, expected_public) in [
@@ -437,4 +509,5 @@ async fn web_proxy_port_api_changes_access_and_preserves_it_when_omitted() {
         assert!(wait_until_bindable(previous_port).await);
         previous_port = new_port;
     }
+    upstream.abort();
 }

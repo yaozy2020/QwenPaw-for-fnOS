@@ -54,7 +54,7 @@ class ConsoleStaticRunnerTests(unittest.TestCase):
         self.assertEqual(versions["fastapi"], "0.163.1")
         self.assertEqual(versions["starlette"], "1.10.0")
         self.assertEqual(versions["httpx"], "0.28.1")
-        self.assertEqual(versions["anyio"], "4.12.1")
+        self.assertEqual(versions["anyio"], "4.14.2")
         self.assertNotIn("qwenpaw", versions)
         self.assertNotIn("pytest", versions)
 

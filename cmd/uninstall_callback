@@ -1,5 +1,5 @@
 #!/bin/sh
-if [ -x "${0%/*}/qwenpaw-supervisor" ]; then
+if [ -x "${0%/*}/qwenpaw-supervisor" ] && [ -O "${0%/*}/qwenpaw-supervisor" ]; then
     exec "${0%/*}/qwenpaw-supervisor" platform uninstall
 fi
 exit 127

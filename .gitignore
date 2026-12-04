@@ -29,6 +29,9 @@ var/
 .vscode/
 .idea/
 
+# 上游 PR 适配与重建材料
+.pr8719-adaptation-work/
+
 # 其他构建与测试缓存
 dist/
 build/output/

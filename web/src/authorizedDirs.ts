@@ -307,7 +307,12 @@ export function clearStoredAuthorizationResult(): void {
 
 export async function readAuthorizationResult(state: string): Promise<string> {
   const { ok, data } = await fetchJson<{ ok?: boolean; search?: string } | null>(
-    `/app/qwenpaw/api/authorized-dirs/result?state=${encodeURIComponent(state)}`, { cache: "no-store" },
+    "/app/qwenpaw/api/authorized-dirs/result/consume", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": managementToken() },
+      body: JSON.stringify({ state }),
+      cache: "no-store",
+    },
   );
   return ok && data?.ok === true && typeof data.search === "string" ? data.search : "";
 }

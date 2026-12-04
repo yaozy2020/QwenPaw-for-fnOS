@@ -87,8 +87,8 @@ else
 fi
 echo
 
-# [5/7] 桌面统一网关入口与固定 Socket 环境
-echo "[5/7] 桌面网关入口与固定 Socket ..."
+# [5/7] 应用标识与桌面统一网关入口
+echo "[5/7] 应用标识与桌面网关入口 ..."
 if python3 - "$PROJ_DIR" <<'PY'
 import json
 import re
@@ -97,6 +97,13 @@ from pathlib import Path
 
 root = Path(sys.argv[1])
 failures = []
+manifest = {}
+for line in (root / "manifest").read_text(encoding="utf-8").splitlines():
+    key, separator, value = line.partition("=")
+    if separator:
+        manifest[key.strip()] = value.strip()
+if manifest.get("appname") != "qwenpaw" or manifest.get("display_name") != "QwenPaw":
+    failures.append("manifest 必须使用 appname=qwenpaw 和 display_name=QwenPaw")
 try:
     config = json.loads((root / "app/ui/config").read_text(encoding="utf-8"))
 except (OSError, json.JSONDecodeError) as error:
@@ -145,7 +152,7 @@ if failures:
     for failure in failures:
         print(f"preflight: FAIL: {failure}", file=sys.stderr)
     raise SystemExit(1)
-print("preflight: 桌面网关入口、qwenpaw.main 保持项与固定 Socket 环境通过")
+print("preflight: qwenpaw 应用标识、桌面网关入口与固定 Socket 环境通过")
 PY
 then
   echo -e "${GREEN}  -> 通过${NC}"
@@ -202,7 +209,7 @@ def expected_install():
 
 def expected_upgrade_init():
     return [
-        'if [ -x "${0%/*}/qwenpaw-supervisor" ]; then',
+        'if [ -x "${0%/*}/qwenpaw-supervisor" ] && [ -O "${0%/*}/qwenpaw-supervisor" ]; then',
         'exec "${0%/*}/qwenpaw-supervisor" platform upgrade-init',
         "fi",
         'APPDEST="${TRIM_APPDEST:-/var/apps/qwenpaw/target}"',
@@ -212,12 +219,12 @@ def expected_upgrade_init():
         '"/var/apps/qwenpaw/target/bin/qwenpaw-supervisor" \\',
         '"/var/apps/qwenpaw/app/bin/qwenpaw-supervisor"',
         "do",
-        'if [ -x "$candidate" ]; then',
+        'if [ -x "$candidate" ] && [ -O "$candidate" ]; then',
         'exec "$candidate" platform upgrade-init',
         "fi",
         "done",
         'printf \'%s\\n\' "supervisor binary not found" >&2',
-        "exit 1",
+        "exit 127",
     ]
 
 
@@ -235,7 +242,7 @@ for name, action in (
         failures.append(f"cmd/{name} missing")
         continue
     expected = expected_install() if action == "install" else [
-        'if [ -x "${0%/*}/qwenpaw-supervisor" ]; then',
+        'if [ -x "${0%/*}/qwenpaw-supervisor" ] && [ -O "${0%/*}/qwenpaw-supervisor" ]; then',
         f'exec "${{0%/*}}/qwenpaw-supervisor" platform {action}',
         "fi",
         "exit 127",
@@ -246,6 +253,8 @@ for name, action in (
         failures.append(f"cmd/{name} must not contain a persistent helper fallback")
 
 build_script = (root / "build.sh").read_text(encoding="utf-8")
+if 'FPK_NAME="qwenpaw-${VERSION}-x86.fpk"' not in build_script:
+    failures.append("build.sh must use the qwenpaw FPK basename")
 for marker in (
     'cp "$SUP_BIN_SRC" "$STAGE/cmd/qwenpaw-supervisor"',
     'chmod 0755 "$STAGE/cmd/qwenpaw-supervisor"',

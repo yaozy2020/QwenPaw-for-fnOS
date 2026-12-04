@@ -124,6 +124,10 @@ async fn forward_impl(
         Ok(host) => host,
         Err(status) => return status.into_response(),
     };
+    let client_ip = request
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|address| address.ip().to_string());
     let mut headers = match request_headers(
         request.headers(),
         secure,
@@ -133,6 +137,7 @@ async fn forward_impl(
         } else {
             "/"
         },
+        client_ip.as_deref(),
     ) {
         Ok(headers) => headers,
         Err(status) => return status.into_response(),
@@ -158,6 +163,15 @@ async fn forward_impl(
         Err(_) => return unavailable(html_entry),
     };
     let guest = request.extensions().get::<NativeVisitor>().is_some();
+    let managed_client_ip = state
+        .app
+        .kernel
+        .supports_native_proxy()
+        .then(|| client_ip.as_deref().and_then(normalize_client_ip))
+        .flatten();
+    if let Some(value) = managed_client_ip {
+        headers.insert("x-fnos-managed-client-ip", value);
+    }
     let native_transport = guest && state.app.kernel.supports_native_proxy();
     if guest && migrated && !native_transport {
         return unavailable(html_entry);
@@ -172,6 +186,18 @@ async fn forward_impl(
         .strip_prefix(WEB_PREFIX)
         .filter(|p| p.starts_with('/'))
         .unwrap_or(path);
+    if !guest && !migrated && method == Method::POST && relative == "/api/auth/register" {
+        let token =
+            match crate::entry_login::existing_init_token(std::path::Path::new(&state.app.var_dir))
+            {
+                Ok(token) => token,
+                Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            };
+        let Ok(token) = HeaderValue::from_str(&token) else {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        headers.insert("x-fnos-entry-init-token", token);
+    }
     if !native_transport
         && !owner_transport
         && !rewrite_paths
@@ -354,9 +380,6 @@ fn requires_upstream_auth(path: &str, method: &Method) -> bool {
         .into_iter()
         .map(|path| path.strip_prefix(WEB_PREFIX).unwrap_or(path))
         .any(|path| {
-            if !path.starts_with("/api/") {
-                return false;
-            }
             if matches!(
                 path,
                 "/api/auth/login" | "/api/auth/status" | "/api/auth/register" | "/api/version"
@@ -365,7 +388,11 @@ fn requires_upstream_auth(path: &str, method: &Method) -> bool {
             }
             let read_only = method == Method::GET || method == Method::HEAD;
             !(read_only
-                && (path == "/api/config/theme"
+                && (matches!(
+                    path,
+                    "" | "/" | "/login" | "/online.svg" | "/qwenpaw.png" | "/logo-dark.svg" | "/logo-light.svg"
+                ) || path.starts_with("/assets/")
+                    || path == "/api/config/theme"
                     || path == "/api/settings/language"
                     || path == "/api/settings/upload-limit"
                     || path == "/api/frontend_plugin"
@@ -896,11 +923,17 @@ fn forwarded_host(headers: &HeaderMap, secure: bool) -> Result<String, StatusCod
     Ok(host.to_owned())
 }
 
+fn normalize_client_ip(value: &str) -> Option<HeaderValue> {
+    let ip: std::net::IpAddr = value.parse().ok()?;
+    HeaderValue::from_str(&ip.to_string()).ok()
+}
+
 fn request_headers(
     source: &HeaderMap,
     secure: bool,
     forwarded_host: &str,
     forwarded_prefix: &str,
+    client_ip: Option<&str>,
 ) -> Result<HeaderMap, StatusCode> {
     let mut headers = source.clone();
     let connection_headers = connection_headers(&headers);
@@ -915,6 +948,7 @@ fn request_headers(
                 || name.as_str() == "x-csrf-token"
                 || name.as_str() == "x-supervisor-token"
                 || name.as_str().starts_with("x-fnos-entry-")
+                || name.as_str() == "x-fnos-managed-client-ip"
                 || name.as_str().starts_with("x-trim-")
                 || name.as_str().starts_with("x-forwarded-")
         })
@@ -929,6 +963,10 @@ fn request_headers(
         "x-forwarded-host",
         HeaderValue::from_str(forwarded_host).map_err(|_| StatusCode::BAD_REQUEST)?,
     );
+    if let Some(client_ip) = client_ip {
+        let value = normalize_client_ip(client_ip).ok_or(StatusCode::BAD_REQUEST)?;
+        headers.insert("x-forwarded-for", value);
+    }
     headers.insert(
         "x-forwarded-proto",
         HeaderValue::from_static(if secure { "https" } else { "http" }),
@@ -1124,6 +1162,61 @@ pub(super) fn validate_path(path: &str) -> Result<(), StatusCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn managed_client_ip_is_replaced_not_forwarded_from_the_browser() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-fnos-managed-client-ip", HeaderValue::from_static("192.0.2.1"));
+        headers.insert("x-forwarded-for", HeaderValue::from_static("192.0.2.1"));
+        let headers = request_headers(
+            &headers,
+            false,
+            "nas.example.test",
+            WEB_PREFIX,
+            Some("203.0.113.9"),
+        )
+        .unwrap();
+        assert_eq!(headers["x-forwarded-for"], "203.0.113.9");
+        assert!(!headers.contains_key("x-fnos-managed-client-ip"));
+        assert!(request_headers(&HeaderMap::new(), false, "nas.example.test", WEB_PREFIX, Some("invalid"))
+            .is_err());
+    }
+
+    #[test]
+    fn upstream_auth_is_fail_closed_outside_explicit_public_routes() {
+        for (method, path) in [
+            (Method::POST, "/crons/jobs"),
+            (Method::DELETE, "/crons/jobs/job-1"),
+            (Method::GET, "/crons/jobs"),
+            (Method::POST, "/app/qwenpaw/web/crons/jobs"),
+            (Method::POST, "/%63rons/jobs"),
+            (Method::GET, "/chat/session-1"),
+        ] {
+            assert!(
+                requires_upstream_auth(path, &method),
+                "must authenticate {method} {path}"
+            );
+        }
+        for (method, path) in [
+            (Method::OPTIONS, "/crons/jobs"),
+            (Method::GET, "/"),
+            (Method::GET, "/login"),
+            (Method::HEAD, "/assets/index.js"),
+            (Method::GET, "/online.svg"),
+            (Method::GET, "/qwenpaw.png"),
+            (Method::GET, "/logo-dark.svg"),
+            (Method::GET, "/logo-light.svg"),
+            (Method::POST, "/api/auth/login"),
+            (Method::GET, "/api/auth/status"),
+            (Method::GET, "/api/config/theme"),
+            (Method::GET, "/api/frontend_plugin/plugin-1"),
+        ] {
+            assert!(
+                !requires_upstream_auth(path, &method),
+                "must keep {method} {path} public"
+            );
+        }
+    }
 
     #[test]
     fn javascript_rewrites_root_assets_for_all_quote_forms_without_touching_other_paths() {

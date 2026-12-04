@@ -1455,6 +1455,12 @@ async fn capture_web_upstream(
 
     if matches!(
         uri.as_str(),
+        "/api/auth/status" | "/app/qwenpaw/web/api/auth/status"
+    ) {
+        return Json(json!({"enabled": true, "has_users": true})).into_response();
+    }
+    if matches!(
+        uri.as_str(),
         "/api/auth/verify" | "/app/qwenpaw/web/api/auth/verify"
     ) {
         return if authenticated {
@@ -1719,7 +1725,12 @@ async fn start_tcp_web_proxy(
         .unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
-        axum::serve(listener, web_tcp_router(state)).await.unwrap();
+        axum::serve(
+            listener,
+            web_tcp_router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap();
     });
     (addr, server)
 }
@@ -1797,6 +1808,9 @@ async fn start_config_auth_upstream(
     let auth_disabled = Path::new(&state.var_dir)
         .join("fixture-auth-disabled")
         .exists();
+    let auth_uninitialized = Path::new(&state.var_dir)
+        .join("fixture-auth-uninitialized")
+        .exists();
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
     let app = Router::new().fallback(move |request: Request<Body>| {
         let sender = sender.clone();
@@ -1820,6 +1834,13 @@ async fn start_config_auth_upstream(
                     body: body.to_vec(),
                 })
                 .unwrap();
+            if uri == "/api/auth/status" {
+                return Json(json!({
+                    "enabled": !auth_disabled,
+                    "has_users": !auth_uninitialized,
+                }))
+                .into_response();
+            }
             if uri != "/api/auth/verify" {
                 return (StatusCode::OK, r#"{"channels":"private configuration"}"#).into_response();
             }
@@ -2106,11 +2127,31 @@ async fn public_tcp_proxy_requires_upstream_auth_for_protected_apis() {
     )
     .await;
     assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(captured.recv().await.unwrap().uri, "/api/auth/status");
     assert_eq!(captured.recv().await.unwrap().uri, "/api/auth/verify");
     assert!(
         captured.try_recv().is_err(),
         "unauthenticated preview reached upstream content"
     );
+
+    for (method, path) in [
+        (Method::POST, "/crons/jobs"),
+        (Method::DELETE, "/crons/jobs/job-1"),
+    ] {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        let denied = tcp_web_request(addr, method, path, headers, Body::from("{}")).await;
+        assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(captured.recv().await.unwrap().uri, "/api/auth/status");
+        assert_eq!(captured.recv().await.unwrap().uri, "/api/auth/verify");
+        assert!(
+            captured.try_recv().is_err(),
+            "unauthenticated cron mutation reached upstream"
+        );
+    }
 
     let mut browser_login = HeaderMap::new();
     browser_login.insert(
@@ -2146,6 +2187,7 @@ async fn public_tcp_proxy_requires_upstream_auth_for_protected_apis() {
     )
     .await;
     assert_eq!(login.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(captured.recv().await.unwrap().uri, "/api/auth/status");
     assert_eq!(captured.recv().await.unwrap().uri, "/api/auth/login");
 
     let accepted = tcp_web_request(
@@ -2157,6 +2199,7 @@ async fn public_tcp_proxy_requires_upstream_auth_for_protected_apis() {
     )
     .await;
     assert_eq!(accepted.status(), StatusCode::ACCEPTED);
+    assert_eq!(captured.recv().await.unwrap().uri, "/api/auth/status");
     let verify = captured.recv().await.unwrap();
     assert_eq!(verify.uri, "/api/auth/verify");
     assert_eq!(
@@ -2179,7 +2222,7 @@ async fn same_port_public_switch_survives_an_idle_sse_connection() {
         addr,
         Method::GET,
         "/sse-hold",
-        HeaderMap::new(),
+        root_auth_headers(),
         Body::empty(),
     )
     .await;
@@ -2380,7 +2423,7 @@ async fn tcp_config_bearer_session_is_verified_without_requiring_a_cookie() {
 }
 
 #[tokio::test]
-async fn tcp_auth_disabled_allows_config_without_a_session() {
+async fn tcp_auth_disabled_blocks_public_config_before_forwarding() {
     let (_dir, state, _) = fixture("tcp-config-auth-disabled");
     fs::write(
         Path::new(&state.var_dir).join("fixture-auth-disabled"),
@@ -2401,12 +2444,41 @@ async fn tcp_auth_disabled_allows_config_without_a_session() {
         Body::empty(),
     )
     .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let verify = captured.recv().await.unwrap();
-    assert_eq!(verify.uri, "/api/auth/verify");
-    assert!(!verify.headers.contains_key(header::COOKIE));
-    assert!(!verify.headers.contains_key(header::AUTHORIZATION));
-    assert_eq!(captured.recv().await.unwrap().uri, "/api/config/channels");
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(captured.recv().await.unwrap().uri, "/api/auth/status");
+    assert!(captured.try_recv().is_err());
+    drop(manager);
+    upstream.abort();
+}
+
+#[tokio::test]
+async fn tcp_uninitialized_auth_blocks_public_registration_before_forwarding() {
+    let (_dir, state, _) = fixture("tcp-public-auth-uninitialized");
+    fs::write(
+        Path::new(&state.var_dir).join("fixture-auth-uninitialized"),
+        "uninitialized",
+    )
+    .unwrap();
+    let (mut captured, upstream) = start_config_auth_upstream(&state).await;
+    let manager = WebProxyManager::start(state, 0, true).await.unwrap();
+    let (port, _) = manager.state().await;
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+
+    let response = tcp_web_request(
+        ([127, 0, 0, 1], port).into(),
+        Method::POST,
+        "/api/auth/register",
+        headers,
+        Body::from(r#"{"username":"attacker","password":"attacker-secret"}"#),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(captured.recv().await.unwrap().uri, "/api/auth/status");
+    assert!(captured.try_recv().is_err());
     drop(manager);
     upstream.abort();
 }
@@ -2819,7 +2891,14 @@ async fn tcp_sse_with_gzip_accepted_stays_uncompressed_and_streaming() {
     let (addr, server) = start_tcp_web_proxy(state).await;
     let mut headers = HeaderMap::new();
     headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
-    let mut response = tcp_web_request(addr, Method::GET, "/sse", headers, Body::empty()).await;
+    let mut response = tcp_web_request(
+        addr,
+        Method::GET,
+        "/api/frontend_plugin/sse",
+        headers,
+        Body::empty(),
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
         response.headers()[header::CONTENT_TYPE],
@@ -2857,7 +2936,7 @@ async fn tcp_sse_with_gzip_accepted_stays_uncompressed_and_streaming() {
     .unwrap();
     assert_eq!(&rest[..], b"data: second\n\n");
     let (path, upstream_headers) = captured.recv().await.unwrap();
-    assert_eq!(path, "/sse");
+    assert_eq!(path, "/api/frontend_plugin/sse");
     assert_eq!(upstream_headers[header::ACCEPT_ENCODING], "gzip");
     server.abort();
     upstream.abort();
@@ -2894,6 +2973,7 @@ async fn tcp_root_forwards_upstream_auth_and_scrubs_gateway_credentials() {
         "Bearer upstream-token"
     );
     assert_eq!(received.headers[header::COOKIE], "qwenpaw_session=retained");
+    assert_eq!(received.headers["x-forwarded-for"], "127.0.0.1");
     assert!(!received
         .headers
         .keys()
@@ -2953,6 +3033,7 @@ async fn tcp_prefixed_management_path_is_proxied_instead_of_mounted() {
             .unwrap()[..],
         b"upstream"
     );
+    assert_eq!(captured.recv().await.unwrap().uri, "/api/auth/verify");
     let received = captured.recv().await.unwrap();
     assert_eq!(received.uri, "/app/qwenpaw/api/status");
     assert_eq!(received.headers[header::ACCEPT_ENCODING], "gzip");
@@ -3089,7 +3170,7 @@ async fn mounted_javascript_rewrites_concatenated_api_prefix_and_routes_auth_sta
         ))
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(captured.recv().await.unwrap().uri, "/api/auth/status");
     upstream.abort();
 }
@@ -3628,6 +3709,8 @@ async fn gateway_proxy_port_api_requires_admin_and_csrf_and_switches_the_listene
     )
     .await;
     assert_eq!(response.status(), StatusCode::ACCEPTED);
+    assert_eq!(captured.recv().await.unwrap().uri, "/api/auth/status");
+    assert_eq!(captured.recv().await.unwrap().uri, "/api/auth/status");
     assert_eq!(captured.recv().await.unwrap().uri, "/api/auth/verify");
     assert_eq!(captured.recv().await.unwrap().uri, "/api/status");
     upstream.abort();
@@ -4145,6 +4228,71 @@ async fn forward_root_keeps_html_and_assets_at_root_and_guards_language_setting(
         include_bytes!("testdata/qwenpaw-2.2.2.post1-entry.js")
     );
     assert_eq!(captured.recv().await.unwrap().uri, path);
+    upstream.abort();
+}
+
+#[tokio::test]
+async fn registration_init_token_is_injected_only_for_the_fnos_admin_gateway() {
+    let (_dir, state, router) = fixture("gateway-registration-init-token");
+    let token = "a".repeat(64);
+    let token_path = Path::new(&state.var_dir).join("fnos-init-token");
+    fs::write(&token_path, &token).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&token_path, fs::Permissions::from_mode(0o600)).unwrap();
+    let (mut captured, upstream) = start_web_upstream(&state).await;
+    let mut headers = admin_headers();
+    headers.insert(
+        header::ORIGIN,
+        HeaderValue::from_static("http://nas.example.test"),
+    );
+    headers.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+    headers.insert(
+        "x-forwarded-host",
+        HeaderValue::from_static("nas.example.test"),
+    );
+    headers.insert("x-forwarded-proto", HeaderValue::from_static("http"));
+    headers.insert(
+        "x-fnos-entry-init-token",
+        HeaderValue::from_static("forged"),
+    );
+
+    let response = router
+        .oneshot(request(
+            "POST",
+            "/app/qwenpaw/web/api/auth/register",
+            headers,
+            r#"{"username":"owner","password":"secret"}"#,
+            Some(peer()),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let received = captured.recv().await.unwrap();
+    assert_eq!(received.uri, "/api/auth/register");
+    assert_eq!(received.headers["x-fnos-entry-init-token"], token);
+
+    let manager = WebProxyManager::start(state, 0, false).await.unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    let response = tcp_web_request(
+        ([127, 0, 0, 1], manager.state().await.0).into(),
+        Method::POST,
+        "/api/auth/register",
+        headers,
+        Body::from(r#"{"username":"guest","password":"secret"}"#),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    assert!(!captured
+        .recv()
+        .await
+        .unwrap()
+        .headers
+        .contains_key("x-fnos-entry-init-token"));
+    drop(manager);
     upstream.abort();
 }
 
@@ -5338,6 +5486,9 @@ async fn unconfigured_proxy_serves_native_entry_in_both_bind_modes() {
                 "{path}: {}",
                 response.status()
             );
+            if public {
+                assert_eq!(captured.try_recv().unwrap().uri, "/api/auth/status");
+            }
             assert_eq!(captured.try_recv().unwrap().uri, path);
         }
         upstream.abort();

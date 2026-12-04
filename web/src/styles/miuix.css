@@ -4,6 +4,11 @@ html[data-ui-style="miuix"] {
   --r-sm: 14px;
   --r-md: 22px;
   --r-lg: 26px;
+  --miuix-card-radius: var(--r-md);
+  --miuix-card-padding-block: 20px;
+  --miuix-card-padding-inline: 22px;
+  --miuix-nav-radius: var(--r-md);
+  --miuix-nav-inset: 10px;
   --bg-glow: none;
   --card-highlight: none;
 }
@@ -117,7 +122,7 @@ html[data-ui-style="miuix"] .header-actions > a {
 }
 html[data-ui-style="miuix"] .section-nav {
   border-color: transparent;
-  border-radius: var(--r-md);
+  border-radius: var(--miuix-nav-radius);
   padding: 12px;
   gap: 4px;
   backdrop-filter: blur(25px) saturate(160%);
@@ -144,8 +149,8 @@ html[data-ui-style="miuix"] .section-nav a[aria-current="page"] {
 }
 html[data-ui-style="miuix"] .card {
   border-color: transparent;
-  border-radius: var(--r-md);
-  padding: 20px 22px;
+  border-radius: var(--miuix-card-radius);
+  padding: var(--miuix-card-padding-block) var(--miuix-card-padding-inline);
   gap: 16px;
 }
 html[data-ui-style="miuix"] .card-title {
@@ -325,6 +330,12 @@ html[data-ui-style="miuix"] #toast {
   border-color: transparent;
 }
 @media (max-width: 768px) {
+  html[data-ui-style="miuix"] {
+    --miuix-card-radius: 20px;
+    --miuix-card-padding-block: 16px;
+    --miuix-card-padding-inline: 16px;
+    --miuix-nav-radius: var(--r-full);
+  }
   html[data-ui-style="miuix"] body {
     padding-bottom: calc(86px + env(safe-area-inset-bottom, 0px));
   }
@@ -344,10 +355,6 @@ html[data-ui-style="miuix"] #toast {
     border-color: transparent;
     box-shadow: var(--card-shadow);
   }
-  html[data-ui-style="miuix"] .card {
-    padding: 16px 16px;
-    border-radius: 20px;
-  }
   html[data-ui-style="miuix"] .terminal-card {
     padding: 10px 10px;
     gap: 6px;
@@ -355,24 +362,22 @@ html[data-ui-style="miuix"] #toast {
   }
   /* Miuix 标志性悬浮胶囊底栏 (FloatingNavigationBar) */
   html[data-ui-style="miuix"] .section-nav {
-    left: max(10px, env(safe-area-inset-left, 0px));
-    right: max(10px, env(safe-area-inset-right, 0px));
-    bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+    left: max(var(--miuix-nav-inset), env(safe-area-inset-left, 0px));
+    right: max(var(--miuix-nav-inset), env(safe-area-inset-right, 0px));
+    bottom: calc(var(--miuix-nav-inset) + env(safe-area-inset-bottom, 0px));
     padding: 4px 4px;
     border: 1px solid var(--hairline);
-    border-radius: 999px;
     box-shadow: var(--shadow-pop);
   }
   html[data-ui-style="miuix"] .section-nav a {
     min-height: 46px;
     padding: 2px 2px;
-    border-radius: 999px;
+    border-radius: var(--miuix-nav-radius);
     font-size: 11px;
-    white-space: nowrap;
   }
-  html[data-ui-style="miuix"] .section-nav a[aria-current="page"] {
-    background: var(--primary-soft);
-    color: var(--primary-text);
+  html[data-ui-style="miuix"] .section-nav a > span {
+    max-width: 100%;
+    overflow-wrap: break-word;
   }
   html[data-ui-style="miuix"] .modal-overlay {
     align-items: flex-end;

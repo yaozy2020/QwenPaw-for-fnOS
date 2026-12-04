@@ -76,11 +76,25 @@ struct DirectoryHealth {
     writable: bool,
 }
 
-fn directory_health(path: &Path) -> Result<DirectoryHealth, String> {
+fn directory_health(path: &Path, roots: &[PathBuf]) -> Result<DirectoryHealth, String> {
     use std::os::unix::ffi::OsStrExt;
 
+    if !path.is_absolute()
+        || roots.is_empty()
+        || !roots
+            .iter()
+            .any(|root| root.is_absolute() && path.starts_with(root))
+    {
+        return Err("目录不在允许的数据共享范围".into());
+    }
     let path =
         std::fs::canonicalize(path).map_err(|error| format!("目录不存在或无法解析: {error}"))?;
+    let allowed = roots.iter().any(|root| {
+        std::fs::canonicalize(root).is_ok_and(|root| path == root || path.starts_with(root))
+    });
+    if !allowed {
+        return Err("目录不在允许的数据共享范围".into());
+    }
     let metadata =
         std::fs::metadata(&path).map_err(|error| format!("无法读取目录状态: {error}"))?;
     if !metadata.is_dir() {
@@ -120,8 +134,21 @@ pub(super) async fn check(
     if request.path.is_empty() || request.path.len() > 4096 {
         return err_json(StatusCode::BAD_REQUEST, "目录路径为空或过长");
     }
+    let mut roots = std::env::var_os("TRIM_DATA_SHARE_PATHS")
+        .map(|paths| {
+            std::env::split_paths(&paths)
+                .filter(|path| path.is_absolute())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if roots.is_empty() {
+        if let Some(root) = Path::new(&state.share_dir).parent() {
+            roots.push(root.to_path_buf());
+        }
+    }
     let result =
-        tokio::task::spawn_blocking(move || directory_health(Path::new(&request.path))).await;
+        tokio::task::spawn_blocking(move || directory_health(Path::new(&request.path), &roots))
+            .await;
     match result {
         Ok(Ok(health)) => Json(json!({
             "success": true,
@@ -162,6 +189,11 @@ pub(super) async fn publish_result_http(
     }
 }
 
+#[derive(Deserialize)]
+struct ConsumeResultRequest {
+    state: String,
+}
+
 pub(super) async fn take_result_http(
     State(state): State<AppState>,
     req: Request<axum::body::Body>,
@@ -169,13 +201,21 @@ pub(super) async fn take_result_http(
     if !check_token(&state.token, &req) {
         return err_json(StatusCode::UNAUTHORIZED, "invalid token");
     }
-    let query = match axum::extract::Query::<HashMap<String, String>>::try_from_uri(req.uri()) {
-        Ok(query) => query,
+    let body = match axum::body::to_bytes(req.into_body(), 8 * 1024).await {
+        Ok(body) => body,
         Err(error) => return err_json(StatusCode::BAD_REQUEST, &error.to_string()),
     };
-    let state = query.get("state").map(String::as_str).unwrap_or("");
-    match take_result(state) {
-        Some(search) => Json(json!({"ok": true, "state": state, "search": search})).into_response(),
+    let request: ConsumeResultRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(error) => return err_json(StatusCode::BAD_REQUEST, &error.to_string()),
+    };
+    match take_result(&request.state) {
+        Some(search) => Json(json!({
+            "ok": true,
+            "state": request.state,
+            "search": search,
+        }))
+        .into_response(),
         None => err_json(StatusCode::NOT_FOUND, "not found"),
     }
 }
@@ -189,7 +229,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("qwenpaw-dir-health-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir(&dir).unwrap();
-        let health = directory_health(&dir).unwrap();
+        let health = directory_health(&dir, std::slice::from_ref(&dir)).unwrap();
         assert_eq!(health.path, dir);
         assert!(health.readable);
         assert!(health.writable);
@@ -210,10 +250,14 @@ mod tests {
             std::env::temp_dir().join(format!("qwenpaw-dir-health-file-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir(&dir).unwrap();
-        assert!(directory_health(&dir.join("missing")).is_err());
+        assert!(directory_health(&dir.join("missing"), std::slice::from_ref(&dir)).is_err());
         let file = dir.join("file");
         std::fs::write(&file, b"not a directory").unwrap();
-        assert!(directory_health(&file).is_err());
+        assert!(directory_health(&file, std::slice::from_ref(&dir)).is_err());
+        let outside = dir.join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        assert!(directory_health(&outside, &[dir.join("file")]).is_err());
+        assert!(directory_health(&dir, &[]).is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -120,6 +120,7 @@ jobs:
 
       # [3] 文件权限检查
       - name: Verify git exec bits
+        if: ${{ !cancelled() }}
         run: |
           for f in cmd/main build.sh; do
             mode=$(git ls-files -s "$f" | awk '{print $1}')
@@ -134,21 +135,30 @@ jobs:
           python-version: "3.12"
 
       - name: Static lint (Shell and management boundary)
+        if: ${{ !cancelled() }}
         run: STRICT_CI=1 bash scripts/lint.sh
 
       - name: Console payload checker regressions
+        if: ${{ !cancelled() }}
         run: node --test scripts/check-console-payload.test.mjs
 
+      - name: Payload rate limiter regressions
+        if: ${{ !cancelled() }}
+        run: python3 -B scripts/test-rate-limiter.py
+
       - name: Console payload integrity (hashes, compression and resource references)
+        if: ${{ !cancelled() }}
         run: node scripts/check-console-payload.mjs
 
       - name: Console static behavior (31 cases, isolated pinned Python dependencies)
+        if: ${{ !cancelled() }}
         run: |
           python3 -B scripts/test-console-static-runner.py
           python3 scripts/run-console-static-tests.py
 
       # [4] 静态检查与门禁
       - name: Preflight + AUDIT + Unit Tests + strict Clippy
+        if: ${{ !cancelled() }}
         env:
           RELEASE_TAG: ${{ steps.tag.outputs.tag }}
         run: |
@@ -163,6 +173,7 @@ jobs:
           npm ci --prefix web --registry="${NPM_REGISTRY:-https://registry.npmmirror.com}" --no-audit --no-fund
 
       - name: Frontend dependency audit
+        if: ${{ !cancelled() }}
         run: npm audit --prefix web --registry=https://registry.npmjs.org
 
       - name: Install Chromium and system dependencies
@@ -170,9 +181,11 @@ jobs:
         run: npx playwright install --with-deps chromium
 
       - name: Frontend Node and browser behavior tests
+        if: ${{ !cancelled() }}
         run: STRICT_CI=1 npm test --prefix web
 
       - name: Frontend strict typecheck
+        if: ${{ !cancelled() }}
         run: npm run typecheck --prefix web
 
       - name: Chromium Gateway UDS E2E delivery gate
@@ -181,19 +194,28 @@ jobs:
           sudo chown -R "$(id -u):$(id -g)" supervisor/target
 
       - name: Build release binaries for runtime regressions
+        id: release-binaries
         run: (cd supervisor && cargo build --locked --release)
 
       # [4c] 复用 release 二进制执行运行时回归，与 ci.yml 同口径
       - name: Lifecycle identity and concurrency regression
+        if: ${{ !cancelled() && steps.release-binaries.outcome == 'success' }}
         run: STRICT_CI=1 bash scripts/test-lifecycle.sh
 
       - name: Configuration callback regression
+        if: ${{ !cancelled() && steps.release-binaries.outcome == 'success' }}
         run: bash scripts/test-config-callback.sh
 
+      - name: Hash-locked install and payload application regression
+        if: ${{ !cancelled() && steps.release-binaries.outcome == 'success' }}
+        run: python3 scripts/test-locked-install.py
+
       - name: Supervisor API and recovery transactions
+        if: ${{ !cancelled() && steps.release-binaries.outcome == 'success' }}
         run: python3 scripts/test-supervisor-api.py
 
       - name: Gateway disconnected mutation recovery
+        if: ${{ !cancelled() && steps.release-binaries.outcome == 'success' }}
         run: sudo -E env "PATH=$PATH" python3 scripts/test-gateway-uds.py GatewayUDSTests.test_disconnected_configuration_retains_gate_until_rollback
 
       - name: Install pinned musl build toolchain
@@ -204,6 +226,7 @@ jobs:
           sudo apt-get install -y musl-tools
 
       - name: FPK audit self-test
+        if: ${{ !cancelled() }}
         run: bash scripts/audit-fpk.sh --self-test
 
       # [5] 双构建 SHA256 对比。
@@ -262,20 +285,26 @@ jobs:
 
       # [5b] 真实 SIGKILL 崩溃注入使用独立 test-hooks 构建；正式 FPK 不含测试开关。
       - name: Build instrumented supervisor for crash injection
+        id: hooks
+        if: ${{ !cancelled() && steps.release-binaries.outcome == 'success' }}
         run: CARGO_TARGET_DIR="$PWD/supervisor/target/test-hooks" cargo build --locked --release --features test-hooks --bin qwenpaw-supervisor --manifest-path supervisor/Cargo.toml
 
       - name: Crash injection (7 real SIGKILL points)
+        if: ${{ !cancelled() && steps.hooks.outcome == 'success' }}
         run: bash scripts/test-venv-recovery.sh
 
       # 依赖已构建的 release supervisor/test-runtime 与真实 venv，
       # 因此在 lint 之外、二进制就绪后作为发布阻塞门禁执行，不静默 skip。
       - name: Platform callback regression
+        if: ${{ !cancelled() && steps.release-binaries.outcome == 'success' }}
         run: python3 scripts/test-platform-callbacks.py
 
       - name: Real venv runtime contract
+        if: ${{ !cancelled() && steps.release-binaries.outcome == 'success' }}
         run: python3 scripts/test-runtime-venv-contract.py
 
       - name: Musl release Gateway UDS regression
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           sudo -E env \
             QWENPAW_TEST_SUP_BIN="${{ github.workspace }}/supervisor/target/x86_64-unknown-linux-musl/release/qwenpaw-supervisor" \

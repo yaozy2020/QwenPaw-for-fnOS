@@ -518,6 +518,7 @@ impl InstallState {
                     )
                     .map_err(|e| format!("无法准备独立安装环境: {e}"))?;
                     pending_transaction = Some(transaction);
+                    base_path_patch::verify_install_patch(&channel)?;
                     let transaction = pending_transaction.as_mut().unwrap();
                     let python = transaction.python();
                     this.run_uv(&python, &channel, &mirror, &pip_log)?;

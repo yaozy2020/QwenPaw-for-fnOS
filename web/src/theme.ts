@@ -86,7 +86,7 @@ export function themeColorFor(theme: Theme, style: UiStyle = "default"): string 
 export const themeMode = ref<ThemeMode>(
   typeof window === "undefined" ? "system" : readThemeMode(safeThemeStorage()),
 );
-export const systemDark = ref<boolean>(detectSystemDark());
+const systemDark = ref<boolean>(detectSystemDark());
 export const currentTheme = computed<Theme>(() => resolveTheme(themeMode.value, systemDark.value));
 
 export const uiStyle = ref<UiStyle>(

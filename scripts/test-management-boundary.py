@@ -202,7 +202,7 @@ def inspect_platform_entry(repo_root, entry, subcommand):
             )
     elif entry == "upgrade_init":
         expected = [
-            'if [ -x "${0%/*}/qwenpaw-supervisor" ]; then',
+            'if [ -x "${0%/*}/qwenpaw-supervisor" ] && [ -O "${0%/*}/qwenpaw-supervisor" ]; then',
             'exec "${0%/*}/qwenpaw-supervisor" platform upgrade-init',
             "fi",
             'APPDEST="${TRIM_APPDEST:-/var/apps/qwenpaw/target}"',
@@ -212,12 +212,12 @@ def inspect_platform_entry(repo_root, entry, subcommand):
             '"/var/apps/qwenpaw/target/bin/qwenpaw-supervisor" ' + chr(92),
             '"/var/apps/qwenpaw/app/bin/qwenpaw-supervisor"',
             "do",
-            'if [ -x "$candidate" ]; then',
+            'if [ -x "$candidate" ] && [ -O "$candidate" ]; then',
             'exec "$candidate" platform upgrade-init',
             "fi",
             "done",
             'printf \'%s\\n\' "supervisor binary not found" >&2',
-            "exit 1",
+            "exit 127",
         ]
         if len(execs) != 2 or active != expected:
             offset = execs[0].start() if execs else 0
@@ -362,7 +362,7 @@ def valid_platform_entry(subcommand):
     if subcommand in {"upgrade", "uninstall"}:
         return (
             "#!/bin/sh\n"
-            'if [ -x "${0%/*}/qwenpaw-supervisor" ]; then\n'
+            'if [ -x "${0%/*}/qwenpaw-supervisor" ] && [ -O "${0%/*}/qwenpaw-supervisor" ]; then\n'
             f'    exec "${{0%/*}}/qwenpaw-supervisor" platform {subcommand}\n'
             "fi\n"
             "exit 127\n"
@@ -370,7 +370,7 @@ def valid_platform_entry(subcommand):
     if subcommand == "upgrade-init":
         return (
             "#!/bin/bash\n"
-            'if [ -x "${0%/*}/qwenpaw-supervisor" ]; then\n'
+            'if [ -x "${0%/*}/qwenpaw-supervisor" ] && [ -O "${0%/*}/qwenpaw-supervisor" ]; then\n'
             '    exec "${0%/*}/qwenpaw-supervisor" platform upgrade-init\n'
             "fi\n"
             'APPDEST="${TRIM_APPDEST:-/var/apps/qwenpaw/target}"\n'
@@ -380,12 +380,12 @@ def valid_platform_entry(subcommand):
             '    "/var/apps/qwenpaw/target/bin/qwenpaw-supervisor" \\\n'
             '    "/var/apps/qwenpaw/app/bin/qwenpaw-supervisor"\n'
             "do\n"
-            '    if [ -x "$candidate" ]; then\n'
+            '    if [ -x "$candidate" ] && [ -O "$candidate" ]; then\n'
             '        exec "$candidate" platform upgrade-init\n'
             "    fi\n"
             "done\n"
             'printf \'%s\\n\' "supervisor binary not found" >&2\n'
-            "exit 1\n"
+            "exit 127\n"
         )
     source = (
         "#!/bin/bash\n"
@@ -442,7 +442,7 @@ def valid_management_main():
         "for candidate in \\\n"
         + path_lines
         + "\ndo\n"
-        '    if [ -x "$candidate" ]; then\n'
+        '    if [ -x "$candidate" ] && [ -O "$candidate" ]; then\n'
         '        exec "$candidate" service "$@"\n'
         "    fi\n"
         "done\n"

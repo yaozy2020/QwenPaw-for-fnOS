@@ -421,6 +421,13 @@ pub fn web_tcp_router(app: AppState) -> Router {
     web_tcp_router_with_access(app, false)
 }
 
+pub(crate) async fn public_access_auth_ready(app: &AppState) -> bool {
+    let app = app.clone();
+    tokio::task::spawn_blocking(move || api::current_auth_status(&app) == "protected")
+        .await
+        .unwrap_or(false)
+}
+
 pub fn web_tcp_router_with_access(app: AppState, public: bool) -> Router {
     let mut web_connector = hyper_util::client::legacy::connect::HttpConnector::new();
     web_connector.set_connect_timeout(Some(Duration::from_secs(3)));
@@ -460,6 +467,17 @@ async fn web_tcp_dispatch(
     ) && !tcp_policy::same_origin_write(request.headers(), state.public_access)
     {
         return StatusCode::FORBIDDEN.into_response();
+    }
+    if state.public_access && !public_access_auth_ready(&state.app).await {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "success": false,
+                "code": "web_proxy_auth_required",
+                "message": "公网访问要求 QwenPaw 已启用鉴权并完成账号注册"
+            })),
+        )
+            .into_response();
     }
     let path = request.uri().path().to_owned();
     if let Err(status) = web_proxy::validate_path(&path) {

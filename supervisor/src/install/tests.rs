@@ -1334,11 +1334,7 @@ if module == 'pip':
             };
             assert_eq!(call["index"], expected_mirror);
             if *module == "pip" {
-                if index == 4 {
-                    assert_eq!(call["trusted_host"], "mirror.example:8080");
-                } else {
-                    assert!(call["trusted_host"].is_null());
-                }
+                assert!(call["trusted_host"].is_null());
             }
             let cache = if *module == "pip" {
                 "pip-cache"
@@ -2703,16 +2699,18 @@ if module == 'pip':
         std::fs::write(dir.join("service_port.tmp"), "x").unwrap();
         std::fs::write(dir.join("service_port.tmp.4242"), "x").unwrap();
         std::fs::write(dir.join("service_port.tmp.4242.9"), "x").unwrap();
+        std::fs::write(dir.join("fnos-init-token.tmp.4242.9"), "x").unwrap();
         std::fs::write(dir.join("notes.tmp.backup"), "keep").unwrap();
         std::fs::write(dir.join("unrelated.tmp"), "keep").unwrap();
         std::fs::create_dir_all(dir.join("venv.tmpdir")).unwrap();
 
         let removed = sweep_stale_tmp_files(&root);
-        assert_eq!(removed, 3, "只清理受管文件的新旧临时命名");
+        assert_eq!(removed, 4, "只清理受管文件的新旧临时命名");
         assert!(keep.exists(), "正式文件不得被清理");
         assert!(!dir.join("service_port.tmp").exists());
         assert!(!dir.join("service_port.tmp.4242").exists());
         assert!(!dir.join("service_port.tmp.4242.9").exists());
+        assert!(!dir.join("fnos-init-token.tmp.4242.9").exists());
         assert!(dir.join("notes.tmp.backup").exists());
         assert!(dir.join("unrelated.tmp").exists());
         assert!(

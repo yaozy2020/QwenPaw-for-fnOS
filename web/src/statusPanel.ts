@@ -26,7 +26,7 @@ export function createStatusPanel({ api, errorMessage, visible }: StatusPanelOpt
     versionValue: "",
     checkedAt: null as Date | null,
     uptime: "",
-    port: "18088",
+    port: "—",
     auth: authPresentation(null),
     get servicePort(): string {
       return this.reachable === false ? t("status.unavailable") : this.port;
@@ -105,7 +105,7 @@ export function createStatusPanel({ api, errorMessage, visible }: StatusPanelOpt
       view.memKB = typeof data.memKB === "number" ? data.memKB : null;
       view.checkedAt = new Date();
       view.auth = authPresentation(data.installed ? data.authStatus || "unknown" : "unknown");
-      view.port = String(data.port || 18088);
+      view.port = String(data.port ?? "—");
     } catch (error) {
       if (mySeq !== statusReqSeq || document.hidden) return;
       console.error("fetchStatus err:", error);

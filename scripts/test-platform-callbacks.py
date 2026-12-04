@@ -610,7 +610,7 @@ def validate_shell_contracts():
         if line.strip() and not line.lstrip().startswith("#")
     ]
     require(upgrade_init_active[:3] == [
-        'if [ -x "${0%/*}/qwenpaw-supervisor" ]; then',
+        'if [ -x "${0%/*}/qwenpaw-supervisor" ] && [ -O "${0%/*}/qwenpaw-supervisor" ]; then',
         'exec "${0%/*}/qwenpaw-supervisor" platform upgrade-init',
         "fi",
     ], "cmd/upgrade_init must prefer the staged sibling supervisor")
@@ -622,7 +622,7 @@ def validate_shell_contracts():
         active = [line.strip() for line in executable.splitlines() if line.strip()]
         if action in {"upgrade", "uninstall"}:
             expected = [
-                'if [ -x "${0%/*}/qwenpaw-supervisor" ]; then',
+                'if [ -x "${0%/*}/qwenpaw-supervisor" ] && [ -O "${0%/*}/qwenpaw-supervisor" ]; then',
                 f'exec "${{0%/*}}/qwenpaw-supervisor" platform {action}',
                 "fi",
                 "exit 127",
@@ -1348,6 +1348,8 @@ UPGRADE_VAR_RUNTIME = frozenset({
     "supervisor-control.sock", "supervisor.pid", "supervisor.pid.starttime", "kernel.pid",
     "install.pid", "shutdown-generation.json", "qwenpaw-config.log", "supervisor.log",
     "qwenpaw.log", "qwenpaw-upgrade.log", "qwenpaw-upgrade.log.pip", "pip-cache", "uv-cache",
+    "fnos-init-token", "pip-mirror", "settings-transaction.json", "web-proxy-transaction.json",
+    "auth-reset.json", "kernel-uninstall.json",
 })
 
 
@@ -1465,12 +1467,24 @@ def stage_upgrade_patch(fixture, *, corrupt=False, version="2.3.0"):
     payload.parent.mkdir(parents=True, exist_ok=True)
     contents = b"<!doctype html><title>isolated 1.3 payload</title>\n"
     payload.write_bytes(contents + (b"corrupted" if corrupt else b""))
+    stage_upgrade_lock(fixture, version=version)
+    files = [{"path": "console/index.html", "original_sha256": None,
+              "sha256": hashlib.sha256(contents).hexdigest()}]
+    lock = root / "payload/app/requirements.lock"
+    if lock.exists():
+        files.append({"path": "app/requirements.lock", "original_sha256": None,
+                      "sha256": hashlib.sha256(lock.read_bytes()).hexdigest()})
     manifest = {"schema_version": 1, "base_version": version, "console_complete": True,
-                "files": [{"path": "console/index.html", "original_sha256": None,
-                           "sha256": hashlib.sha256(contents).hexdigest()}]}
+                "files": files}
     raw = (json.dumps(manifest, sort_keys=True) + "\n").encode()
     (root / "manifest.json").write_bytes(raw)
     return hashlib.sha256(raw).hexdigest(), contents
+
+
+def stage_upgrade_lock(fixture, *, version):
+    root = fixture.app / f"www/patches/qwenpaw-{version}-base-path/payload/app"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "requirements.lock").write_text(f"qwenpaw=={version}\n")
 
 
 def stage_upgrade_python(fixture, *, fail_bootstrap=False):

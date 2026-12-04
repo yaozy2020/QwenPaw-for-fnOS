@@ -342,6 +342,11 @@ pub fn serve(
         ));
         headers.push(("Pragma".into(), "no-cache".into()));
         headers.push(("Expires".into(), "0".into()));
+        headers.push((
+            "Content-Security-Policy".into(),
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'".into(),
+        ));
+        headers.push(("Referrer-Policy".into(), "same-origin".into()));
     }
 
     StaticResponse::new(200, headers, body, head)
@@ -424,6 +429,9 @@ mod tests {
             );
             assert_eq!(header(&response, "Pragma"), Some("no-cache"));
             assert_eq!(header(&response, "Expires"), Some("0"));
+            assert!(header(&response, "Content-Security-Policy")
+                .is_some_and(|value| value.contains("object-src 'none'")));
+            assert_eq!(header(&response, "Referrer-Policy"), Some("same-origin"));
             assert_eq!(header(&response, "Set-Cookie"), None);
         }
     }
@@ -447,7 +455,13 @@ mod tests {
             assert_eq!(header(&response, "Content-Type"), Some(mime));
             assert_eq!(header(&response, "Vary"), Some("Accept-Encoding"));
             assert_eq!(header(&response, "Content-Length"), Some("4"));
-            for name in ["Cache-Control", "Pragma", "Expires", "Set-Cookie"] {
+            for name in [
+                "Cache-Control",
+                "Pragma",
+                "Expires",
+                "Set-Cookie",
+                "Content-Security-Policy",
+            ] {
                 assert_eq!(header(&response, name), None);
             }
         }

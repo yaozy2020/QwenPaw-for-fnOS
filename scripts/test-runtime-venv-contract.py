@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -60,6 +61,10 @@ def test_environment(root):
             "no_proxy": "*",
         }
     )
+    ca_bundle = root / "tls-ca-bundle.pem"
+    if ca_bundle.is_file():
+        env["SSL_CERT_FILE"] = str(ca_bundle)
+        env["PIP_CERT"] = str(ca_bundle)
     for name in ("HOME", "TMPDIR", "XDG_CACHE_HOME"):
         Path(env[name]).mkdir(parents=True, exist_ok=True)
     return env
@@ -172,7 +177,7 @@ def make_qwenpaw_wheels(wheel_dir):
                 "\n"
                 "class Handler(BaseHTTPRequestHandler):\n"
                 "    def do_GET(self):\n"
-                "        if self.path != '/api/version':\n"
+                "        if self.path not in ('/api/version', '/app/qwenpaw/web/api/version'):\n"
                 "            self.send_error(404)\n"
                 "            return\n"
                 "        payload = json.dumps({'version': qwenpaw.__version__, 'prefix': sys.prefix, 'module': qwenpaw.__file__}).encode()\n"
@@ -187,6 +192,8 @@ def make_qwenpaw_wheels(wheel_dir):
                 "ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()\n"
             ).encode(),
         }
+        if version == "2.3.0.post1":
+            package["qwenpaw/console/index.html"] = b"official-console\n"
         wheel = create_wheel(
             wheel_dir,
             "qwenpaw",
@@ -221,21 +228,25 @@ def create_uv_test_adapter_wheel(wheel_dir):
         "\n"
         "def main():\n"
         "    args = sys.argv[1:]\n"
-        "    if len(args) != 6 or args[:3] != ['pip', 'install', '--upgrade'] or args[4] != '--python':\n"
+        "    locked = len(args) == 9 and args[4:7] == ['--require-hashes', '--requirement', args[6]] and args[7] == '--python'\n"
+        "    unlocked = len(args) == 6 and args[4] == '--python'\n"
+        "    if args[:3] != ['pip', 'install', '--upgrade'] or not (locked or unlocked):\n"
         "        return reject(f'unexpected argv {args!r}')\n"
+        "    if locked and not Path(args[6]).is_file():\n"
+        "        return reject('requirements lock is not a readable file')\n"
         "    requirement = args[3]\n"
         "    prefix = 'qwenpaw=='\n"
         f"    if not requirement.startswith(prefix) or requirement[len(prefix):] not in {VERSIONS!r}:\n"
         "        return reject(f'unexpected requirement {requirement!r}')\n"
         "    python = str(Path(sys.prefix) / 'bin' / 'python3')\n"
-        "    if args[5] != python or not Path(python).is_file():\n"
+        "    if args[8 if locked else 5] != python or not Path(python).is_file():\n"
         "        return reject(f'--python must target this venv: {python!r}')\n"
         "    if str(Path(sys.argv[0]).absolute()) != str(Path(sys.prefix) / 'bin' / 'uv'):\n"
         "        return reject('uv executable is not installed in this venv')\n"
         "    index = os.environ.get('UV_DEFAULT_INDEX', '')\n"
         "    try:\n"
         "        parsed = urlsplit(index)\n"
-        "        local_index = (parsed.scheme == 'http' and parsed.hostname == '127.0.0.1'\n"
+        "        local_index = (parsed.scheme == 'https' and parsed.hostname == 'localhost'\n"
         "                       and parsed.port is not None and parsed.path == '/simple'\n"
         "                       and not parsed.username and not parsed.password\n"
         "                       and not parsed.query and not parsed.fragment)\n"
@@ -244,11 +255,19 @@ def create_uv_test_adapter_wheel(wheel_dir):
         "    if not local_index or index != os.environ.get('QWENPAW_CONTRACT_INDEX'):\n"
         "        return reject(f'UV_DEFAULT_INDEX must be the localhost test index, got {index!r}')\n"
         "    print('local uv test adapter: installing via venv pip and localhost index', flush=True)\n"
-        "    return subprocess.run([\n"
+        "    command = [\n"
         "        python, '-m', 'pip', 'install', '--upgrade',\n"
         "        '--disable-pip-version-check', '--no-cache-dir', '--no-input',\n"
-        "        '--no-deps', '--only-binary=:all:', '--index-url', index, requirement,\n"
-        "    ], check=False).returncode\n"
+        "        '--no-deps', '--only-binary=:all:', '--index-url', index,\n"
+        "    ]\n"
+        "    if locked:\n"
+        "        lock_text = Path(args[6]).read_text()\n"
+        "        if not lock_text.startswith(requirement + ' '):\n"
+        "            return reject('requirements lock does not match the exact channel')\n"
+        "        command.extend(['--require-hashes', '--requirement', args[6]])\n"
+        "    else:\n"
+        "        command.append(requirement)\n"
+        "    return subprocess.run(command, check=False).returncode\n"
     )
     return create_wheel(
         wheel_dir,
@@ -324,7 +343,7 @@ class SimpleIndexHandler(BaseHTTPRequestHandler):
         if path.startswith("/simple/"):
             port = self.server.server_address[1]
             links = "".join(
-                f'<a href="http://127.0.0.1:{port}/packages/{quote(filename)}">'
+                f'<a href="https://localhost:{port}/packages/{quote(filename)}">'
                 f"{filename}</a><br>\n"
                 for filename in filenames
             )
@@ -352,7 +371,30 @@ class SimpleIndexHandler(BaseHTTPRequestHandler):
         pass
 
 
-def start_simple_index(wheel_dir, versions, uv_wheel, pip_wheel):
+def prepare_tls_material(root):
+    certificate = root / "tls-cert.pem"
+    private_key = root / "tls-key.pem"
+    result = subprocess.run(
+        [
+            "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+            "-days", "1", "-subj", "/CN=localhost",
+            "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1",
+            "-keyout", private_key, "-out", certificate,
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"cannot create local TLS fixture: {result.stderr}")
+    bundle = root / "tls-ca-bundle.pem"
+    bundle.write_bytes(Path("/etc/ssl/certs/ca-certificates.crt").read_bytes() + certificate.read_bytes())
+    return certificate, private_key, bundle
+
+
+def start_simple_index(wheel_dir, versions, uv_wheel, pip_wheel, certificate, private_key):
     handler = type(
         "LocalSimpleIndexHandler",
         (SimpleIndexHandler,),
@@ -366,10 +408,13 @@ def start_simple_index(wheel_dir, versions, uv_wheel, pip_wheel):
         },
     )
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(certificate, private_key)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
     server.daemon_threads = True
     thread = threading.Thread(target=server.serve_forever, name="local-simple-index", daemon=True)
     thread.start()
-    return server, thread, f"http://127.0.0.1:{server.server_address[1]}/simple"
+    return server, thread, f"https://localhost:{server.server_address[1]}/simple"
 
 
 def free_port(excluded=()):
@@ -523,8 +568,8 @@ def create_trim_fixture(root, system_python, index_url, supervisor_port, kernel_
             "http_proxy": proxy_url,
             "HTTPS_PROXY": proxy_url,
             "https_proxy": proxy_url,
-            "NO_PROXY": "127.0.0.1",
-            "no_proxy": "127.0.0.1",
+            "NO_PROXY": "localhost,127.0.0.1",
+            "no_proxy": "localhost,127.0.0.1",
             "TRIM_PKGHOME": str(paths["home"]),
             "TRIM_PKGVAR": str(paths["var"]),
             "TRIM_PKGETC": str(paths["etc"]),
@@ -974,6 +1019,7 @@ def run_contract(root):
         flush=True,
     )
 
+    certificate, private_key, ca_bundle = prepare_tls_material(root)
     env = test_environment(root)
     system_python = Path(sys.executable).resolve()
     preflight_venv = root / "venv-preflight"
@@ -1018,7 +1064,7 @@ def run_contract(root):
     kernel_port = None
     try:
         index_server, index_thread, index_url = start_simple_index(
-            wheel_dir, VERSIONS, uv_wheel, pip_wheel
+            wheel_dir, VERSIONS, uv_wheel, pip_wheel, certificate, private_key
         )
         sup_port = free_port()
         kernel_port = free_port((sup_port,))
@@ -1093,7 +1139,7 @@ def run_contract(root):
 
         with index_server.RequestHandlerClass.requests_lock:
             requests = tuple(index_server.RequestHandlerClass.requests)
-        index_host = f"127.0.0.1:{index_server.server_address[1]}"
+        index_host = f"localhost:{index_server.server_address[1]}"
         allowed_wheels = {wheel.name for wheel in qwenpaw_wheels.values()} | {
             uv_wheel.name,
             pip_wheel.name,
@@ -1189,7 +1235,20 @@ def main():
             message = f"runtime venv contract test could not complete: {type(error).__name__}: {error}"
             print(f"[FAIL] {message}", flush=True)
             FAILURES.append(message)
+            for log_path in root.rglob("*.log*"):
+                print(f"--- {log_path} ---", flush=True)
+                try:
+                    print(log_path.read_text(errors="replace")[-32768:], flush=True)
+                except OSError as log_error:
+                    print(f"unable to read fixture log: {log_error}", flush=True)
     finally:
+        if FAILURES:
+            for log_path in root.rglob("*.log*"):
+                print(f"--- {log_path} ---", flush=True)
+                try:
+                    print(log_path.read_text(errors="replace")[-32768:], flush=True)
+                except OSError as log_error:
+                    print(f"unable to read fixture log: {log_error}", flush=True)
         try:
             shutil.rmtree(root)
             print(f"TEMP_ROOT_REMOVED={root}", flush=True)

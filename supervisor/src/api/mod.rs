@@ -26,6 +26,7 @@ mod settings;
 mod status;
 
 pub use crate::desktop::sync_main_entry;
+pub(crate) use status::current_auth_status;
 #[cfg(test)]
 pub use status::render_snapshot;
 pub use status::AuthCache;
@@ -113,7 +114,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/authorized-dirs/check", post(authorized_dirs_check))
         .route(
             "/authorized-dirs/result",
-            get(authorized_dirs_result).post(authorized_dirs_result_publish),
+            post(authorized_dirs_result_publish),
+        )
+        .route(
+            "/authorized-dirs/result/consume",
+            post(authorized_dirs_result),
         )
         .route(
             "/mirror",

@@ -1407,7 +1407,7 @@ browserTest("running overview provides direct console access and hides installat
   const { page } = await fixture(t, { status: {
     success: true, installed: true, running: true, pid: 421,
     startAt: Math.floor(Date.now() / 1000) - 3600, cpu: 1.5, memKB: 102400,
-    version: "2.0.0", authStatus: "protected", install: { running: false },
+    version: "2.0.0", port: 18088, authStatus: "protected", install: { running: false },
   } });
   await page.goto(origin + prefix);
   await expect(page.locator("#statusCardMount .status-description")).toContainText("内核进程正在运行");
@@ -2575,7 +2575,8 @@ browserTest("settings actions: reauthorization locks row actions and checks once
     data: {state, result: {state, status: "success", method: "authorizeUserFile"}}})), query.get("state"));
   await expect(reauth).toBeEnabled();
   await expect(page.locator("#toast")).toContainText("目录已重新授权，可读写");
-  assert.deepEqual(state.posts, [{ path: "authorized-dirs/check", body: {path}, csrf: "test-token" }]);
+  assert.deepEqual(state.posts.filter(post => post.path === "authorized-dirs/check"),
+    [{ path: "authorized-dirs/check", body: {path}, csrf: "test-token" }]);
   assert.deepEqual(state.projectWrites ?? [], []);
 });
 

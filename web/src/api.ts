@@ -1,4 +1,4 @@
-export interface ApiMessageResponse {
+interface ApiMessageResponse {
   success?: boolean;
   code?: string;
   message?: string;
@@ -25,18 +25,18 @@ export interface StatusResponse extends ApiMessageResponse {
   port?: number | string;
 }
 
-export interface VersionListResponse extends ApiMessageResponse {
+interface VersionListResponse extends ApiMessageResponse {
   versions?: VersionItem[];
   latest_stable?: string;
   recommended_version?: string | null;
   latest_beta?: string;
 }
 
-export interface MirrorResponse extends ApiMessageResponse {
+interface MirrorResponse extends ApiMessageResponse {
   mirror?: string;
 }
 
-export interface InstallStatusResponse extends ApiMessageResponse {
+interface InstallStatusResponse extends ApiMessageResponse {
   upgrading?: boolean;
   running?: boolean;
   seq?: number;
@@ -49,17 +49,17 @@ export interface InstallStatusResponse extends ApiMessageResponse {
 
 export type LogEntry = string | { message?: string };
 
-export interface LogsResponse extends ApiMessageResponse {
+interface LogsResponse extends ApiMessageResponse {
   logs?: LogEntry[];
 }
 
-export interface ApiResult<T> {
+interface ApiResult<T> {
   status: number;
   ok: boolean;
   data: T;
 }
 
-export type ApiClientErrorKind = "network" | "non-json" | "json";
+type ApiClientErrorKind = "network" | "non-json" | "json";
 
 export class ApiClientError extends Error {
   readonly kind: ApiClientErrorKind;
@@ -73,7 +73,7 @@ export class ApiClientError extends Error {
   }
 }
 
-export type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
 async function withTimeout<T>(
   operation: (signal: AbortSignal | undefined) => Promise<T>,
@@ -125,7 +125,7 @@ export function fetchJson<T = unknown>(
   }, timeoutMs);
 }
 
-export interface ApiClientOptions {
+interface ApiClientOptions {
   pathname: string;
   cookie?: () => string;
   fetch?: FetchLike;
@@ -231,7 +231,7 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
     upgrade,
     upgradeLogs: (seq, instance) => get<LogsResponse>(
       "kernel/install-log",
-      `tail=40&seq=${seq}&instance=${encodeURIComponent(instance)}`,
+      `tail=40&seq=${encodeURIComponent(String(seq))}&instance=${encodeURIComponent(instance)}`,
     ),
     logs: (lines) => get<LogsResponse>("logs", `tail=${lines}`),
     clearLogs: () => post<ApiMessageResponse>("logs/clear"),

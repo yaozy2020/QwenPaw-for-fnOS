@@ -56,6 +56,10 @@ jobs:
       - name: Upstream monitor regressions
         run: python3 -B scripts/test-check-upstream.py
 
+      - name: Payload rate limiter regressions
+        if: ${{ !cancelled() }}
+        run: python3 -B scripts/test-rate-limiter.py
+
       - name: FPK audit self-test
         run: bash scripts/audit-fpk.sh --self-test
 
@@ -195,6 +199,10 @@ jobs:
       - name: Real venv runtime contract
         if: ${{ !cancelled() && steps.binaries.outcome == 'success' }}
         run: python3 scripts/test-runtime-venv-contract.py
+
+      - name: Hash-locked install and payload application regression
+        if: ${{ !cancelled() && steps.binaries.outcome == 'success' }}
+        run: python3 scripts/test-locked-install.py
 
       - name: Supervisor API and configuration transactions
         if: ${{ !cancelled() && steps.binaries.outcome == 'success' }}

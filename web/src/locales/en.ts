@@ -500,6 +500,7 @@ export const en: Record<MessageKey, string> = {
   "backend.mirror_saved": "Download source saved",
   "backend.port_in_use": "Port is already used by the kernel or supervisor",
   "backend.web_proxy_disabled": "Web proxy is not enabled",
+  "backend.web_proxy_auth_required": "Before enabling public access, enable QwenPaw authentication and complete account registration through the loopback or fnOS entry",
   "backend.web_proxy_port_changed": "Web proxy port updated",
   "backend.csrf_refreshed": "Security credential refreshed. Please retry the action.",
   "backend.native_auth_adopted_restart_required": "The kernel was adopted after a supervisor restart. Restart QwenPaw from Overview before resetting the password.",

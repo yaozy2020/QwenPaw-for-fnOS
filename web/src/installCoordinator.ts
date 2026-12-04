@@ -1,9 +1,9 @@
-import { ApiClientError, type ApiClient } from "./api";
-import type { createInstallProgressPanel } from "./installProgressPanel";
-import type { ModalOptionsWithoutInput } from "./modal";
-import type { createVersionPanel } from "./versionPanel";
-import type { StatusView } from "./statusPanel";
-import { localizeBackendMessage, t } from "./i18n";
+import { ApiClientError, type ApiClient } from "./api.ts";
+import type { createInstallProgressPanel } from "./installProgressPanel.ts";
+import type { ModalOptionsWithoutInput } from "./modal.ts";
+import type { createVersionPanel } from "./versionPanel.ts";
+import type { StatusView } from "./statusPanel.ts";
+import { localizeBackendMessage, t } from "./i18n.ts";
 
 interface InstallCoordinatorOptions {
   api: Pick<ApiClient, "upgradeStatus" | "upgrade">;
@@ -103,7 +103,7 @@ export function createInstallCoordinator({
       progress.accept(data.seq, data.instance);
     } catch (error) {
       if (!progress.isCurrent(requestRunId)) return;
-      if (!(error instanceof ApiClientError) || error.kind !== "network") {
+      if (!(error instanceof ApiClientError)) {
         showToast(t("install.requestFailed", { error: errorMessage(error) }));
         progress.close();
         return;

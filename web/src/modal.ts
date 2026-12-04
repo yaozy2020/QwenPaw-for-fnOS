@@ -1,6 +1,6 @@
 import { shallowReactive } from "vue";
 
-export type ModalInput = {
+type ModalInput = {
   label?: string;
   value?: string;
   type?: string;
@@ -11,7 +11,7 @@ export type ModalInput = {
   validate?: (value: string) => boolean;
 };
 
-export type ModalOptions = {
+type ModalOptions = {
   title?: string;
   message?: string;
   type?: "primary" | "warn" | "danger";

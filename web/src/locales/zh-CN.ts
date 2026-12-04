@@ -498,6 +498,7 @@ export const zhCN = {
   "backend.mirror_saved": "下载源已保存",
   "backend.port_in_use": "端口已被内核或管理器使用",
   "backend.web_proxy_disabled": "Web 反代未启用",
+  "backend.web_proxy_auth_required": "开启公网访问前，请先在回环或飞牛入口启用 QwenPaw 鉴权并完成账号注册",
   "backend.web_proxy_port_changed": "Web 反代端口已切换",
   "backend.csrf_refreshed": "页面安全凭证已刷新，请重新执行操作",
   "backend.native_auth_adopted_restart_required": "当前内核由管理服务重启后接管，请先在概览重启 QwenPaw 服务，再重置密码",

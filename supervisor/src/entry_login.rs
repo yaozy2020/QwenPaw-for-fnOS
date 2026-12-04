@@ -12,6 +12,50 @@ use std::{
 };
 
 pub const RECORD: &str = "entry-login-default.v1";
+const INIT_TOKEN_FILE: &str = "fnos-init-token";
+
+fn read_init_token(var_dir: &Path) -> std::io::Result<String> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let path = var_dir.join(INIT_TOKEN_FILE);
+    let contents = std::fs::read_to_string(&path)?;
+    let metadata = std::fs::symlink_metadata(&path)?;
+    let token = contents.trim();
+    if metadata.is_file()
+        && !metadata.file_type().is_symlink()
+        && metadata.uid() == unsafe { libc::geteuid() }
+        && metadata.permissions().mode() & 0o777 == 0o600
+        && token.len() == 64
+        && token.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Ok(token.to_owned());
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        "初始化密钥文件无效",
+    ))
+}
+
+pub fn existing_init_token(var_dir: &Path) -> Result<String, String> {
+    read_init_token(var_dir).map_err(|error| error.to_string())
+}
+
+pub fn ensure_init_token(var_dir: &Path) -> Result<String, String> {
+    use ring::rand::SecureRandom;
+    match read_init_token(var_dir) {
+        Ok(token) => return Ok(token),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.to_string()),
+    }
+    let mut random = [0u8; 32];
+    ring::rand::SystemRandom::new()
+        .fill(&mut random)
+        .map_err(|_| "无法生成初始化密钥".to_string())?;
+    let token: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+    let path = var_dir.join(INIT_TOKEN_FILE);
+    crate::install::atomic_write_0600(&path.to_string_lossy(), &token)
+        .map_err(|error| error.to_string())?;
+    Ok(token)
+}
 
 pub fn path(pid_file: &Path) -> PathBuf {
     pid_file.with_file_name(RECORD)
@@ -192,6 +236,25 @@ async fn prove_owner(kernel: &KernelManager, token: String) -> Result<Record, Lo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registration_token_read_does_not_create_or_replace_files() {
+        let dir = crate::api::test_support::TestDir::new("entry-login-existing-token");
+        let path = dir.0.join(INIT_TOKEN_FILE);
+        assert!(existing_init_token(&dir.0).is_err());
+        assert!(!path.exists());
+
+        std::fs::write(&path, "invalid").unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(existing_init_token(&dir.0).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        use std::os::unix::fs::PermissionsExt;
+        let token = "ab".repeat(32);
+        std::fs::write(&path, &token).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(existing_init_token(&dir.0).unwrap(), token);
+    }
 
     #[test]
     fn selected_distinguishes_missing_present_and_io_errors() {

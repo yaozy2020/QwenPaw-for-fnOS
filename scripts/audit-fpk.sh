@@ -328,8 +328,9 @@ def active_lines(contents, label):
             if line.strip() and not line.lstrip().startswith("#")]
 
 
-def located_wrapper(action):
+def located_wrapper(action, require_owner=False):
     slash = chr(92)
+    owner_check = ' && [ -O "$candidate" ]' if require_owner else ""
     return [
         'APPDEST="${TRIM_APPDEST:-/var/apps/qwenpaw/target}"',
         "for candidate in " + slash,
@@ -338,28 +339,28 @@ def located_wrapper(action):
         '"/var/apps/qwenpaw/target/bin/qwenpaw-supervisor" ' + slash,
         '"/var/apps/qwenpaw/app/bin/qwenpaw-supervisor"',
         "do",
-        'if [ -x "$candidate" ]; then',
+        f'if [ -x "$candidate" ]{owner_check}; then',
         f'exec "$candidate" {action}',
         "fi",
         "done",
         'printf \'%s\\n\' "supervisor binary not found" >&2',
-        "exit 1",
+        "exit 127",
     ]
 
 
 def upgrade_init_wrapper():
     return [
-        'if [ -x "${0%/*}/qwenpaw-supervisor" ]; then',
+        'if [ -x "${0%/*}/qwenpaw-supervisor" ] && [ -O "${0%/*}/qwenpaw-supervisor" ]; then',
         'exec "${0%/*}/qwenpaw-supervisor" platform upgrade-init',
         "fi",
-        *located_wrapper("platform upgrade-init"),
+        *located_wrapper("platform upgrade-init", require_owner=True),
     ]
 
 
 def platform_callback(action):
     if action in {"upgrade", "uninstall"}:
         return [
-            'if [ -x "${0%/*}/qwenpaw-supervisor" ]; then',
+            'if [ -x "${0%/*}/qwenpaw-supervisor" ] && [ -O "${0%/*}/qwenpaw-supervisor" ]; then',
             f'exec "${{0%/*}}/qwenpaw-supervisor" platform {action}',
             "fi",
             "exit 127",
@@ -388,6 +389,35 @@ def platform_callback(action):
         'exec "$candidate" platform install',
     ]
     return lines
+
+
+def test_lifecycle_wrappers():
+    expected = {
+        "main": located_wrapper('service "$@"'),
+        "config_callback": located_wrapper("platform configure"),
+        "config_init": located_wrapper("platform config-init"),
+        "upgrade_init": upgrade_init_wrapper(),
+        **{f"{action}_callback": platform_callback(action)
+           for action in ("install", "upgrade", "uninstall")},
+        "install_init": ["exit 0"],
+        "uninstall_init": ["exit 0"],
+    }
+    expected["main"].insert(1, 'export QWENPAW_GATEWAY_SOCKET="${APPDEST}/app.sock"')
+    for name, lines in expected.items():
+        with open(os.path.join(root, "cmd", name), "rb") as source:
+            contents = source.read()
+        assert active_lines(contents, name) == lines, f"cmd/{name}: source must pass"
+        for changed in (
+            contents + b'\nprintf "unexpected operation"\n',
+            contents.replace(b"exit 127", b"exit 1"),
+            contents.replace(b' && [ -O "${0%/*}/qwenpaw-supervisor" ]', b""),
+            contents.replace(b' && [ -O "$candidate" ]', b""),
+            contents.replace(b"platform ", b"platform unexpected-"),
+            contents.replace(b'exec "$candidate"', b'exec "/tmp/qwenpaw-supervisor"'),
+        ):
+            if changed != contents:
+                assert active_lines(changed, name) != lines, f"cmd/{name}: drift must fail"
+        print(f"    [ OK ] lifecycle self-test: cmd/{name} accepted, unsafe drift rejected")
 
 
 def bounded_gzip_decompress(data, label):
@@ -512,6 +542,7 @@ if fpk_path == "--self-test":
             continue
         raise AssertionError("invalid patch counts must fail closed")
     print("    [ OK ] patch count self-test: independent limits and invalid counts")
+    test_lifecycle_wrappers()
     test_safe_members_modes()
     test_desktop_entries()
     test_static_elf_checks()

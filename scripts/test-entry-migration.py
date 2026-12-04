@@ -43,6 +43,8 @@ app.include_router(router,prefix='/api')
 async def version(): return {'version':'2.3.0.post1'}
 @app.get('/api/fixture')
 async def fixture(r:Request): return {'user':r.state.user}
+@app.post('/crons/jobs')
+async def create_cron_job(): return {'created':True}
 from pathlib import Path
 from starlette.staticfiles import StaticFiles
 from qwenpaw.app.base_path import ConsoleIndexResponse
@@ -131,7 +133,7 @@ def enter_native_web(kernel, proxy, password):
 
 
 def run(binary, wheel, panel):
-    assert os.geteuid() == 0 and os.readlink('/proc/self/ns/net') != 'net:[4026531840]'
+    assert os.readlink('/proc/self/ns/net') != 'net:[4026531840]'
     assert Path('/proc/1/comm').read_text().strip() in ('python3', 'python'), 'requires isolated PID namespace with a reaper'
     if panel:
         # A non-loopback address exercises ordinary HTTP browser rules, not localhost exceptions.
@@ -162,6 +164,13 @@ def run(binary, wheel, panel):
             for s in sockets: s.bind(('127.0.0.1',0))
             kernel,manage,proxy=[s.getsockname()[1] for s in sockets]
         env=dict(os.environ,FIXTURE_CONSOLE=str(PAYLOAD/'payload/console'),TRIM_PKGHOME=str(home),TRIM_PKGVAR=str(var),TRIM_PKGETC=str(etc),TRIM_DATA_SHARE_PATHS=str(share),TRIM_APPDEST=str(dest),TRIM_SERVICE_PORT=str(kernel),SUPERVISOR_PORT=str(manage),QWENPAW_WEB_PROXY_PORT=str(proxy),QWENPAW_WEB_PROXY_PUBLIC='1' if panel else '0',SUPERVISOR_AUTOSTART='1',QWENPAW_GATEWAY_SOCKET=str(var/'app.sock'),QWENPAW_DISABLE_KEYRING='true',QWENPAW_SECRET_DIR=str(root/'fixture-secrets'),PYTHONPATH=str(lib)+os.pathsep+os.environ.get('PYTHONPATH',''),PYTHONDONTWRITEBYTECODE='1')
+        fixture_uid=1000 if os.geteuid()==0 else os.geteuid()
+        if os.geteuid()==0:
+            for path in (root,*root.rglob('*')): os.lchown(path,fixture_uid,fixture_uid)
+        def drop_fixture_privileges():
+            os.setsid()
+            if os.geteuid()==0:
+                os.setgroups([]); os.setgid(fixture_uid); os.setuid(fixture_uid)
         def req(port,method,path,body=None,headers=None):
             c=http.client.HTTPConnection('127.0.0.1',port or 1,timeout=4)
             if not port:
@@ -173,7 +182,7 @@ def run(binary, wheel, panel):
             return req(manage,'POST',path,json.dumps(data),{'x-supervisor-token':key,'Content-Type':'application/json'})[0]
         with (root/'supervisor.log').open('wb') as log:
             def start():
-                return subprocess.Popen([str(binary),'serve'],env=env,cwd=root,stdout=log,stderr=log)
+                return subprocess.Popen([str(binary),'serve'],env=env,cwd=root,stdout=log,stderr=log,preexec_fn=drop_fixture_privileges)
             def ready(p):
                 for _ in range(100):
                     try:
@@ -201,7 +210,8 @@ def run(binary, wheel, panel):
                 reset = '/kernel/admin-password'
                 assert admin(reset, {'password':'fixture'}) == 409
                 native_password=secrets.token_urlsafe(32)
-                s,b,_=req(kernel,'POST',PREFIX+'/api/auth/register',json.dumps({'username':'owner','password':native_password}),{'Content-Type':'application/json'}); assert s==200,s
+                gw={'x-trim-userid':'1000','x-trim-username':'nas-fixture','x-trim-isadmin':'true'}
+                s,b,_=req(None,'POST',PREFIX+'/api/auth/register',json.dumps({'username':'owner','password':native_password}),{**gw,'Host':'nas.fixture','Origin':'http://nas.fixture','Referer':'http://nas.fixture/app/qwenpaw/','Content-Type':'application/json'}); assert s==200,s
                 old=json.loads(b)['token']; assert admin('/entry-login/migrate',{'token':'invalid-fixture'})==401 and not record.exists()
                 old_account=root/'fixture-secrets/auth.json'
                 def account_digest(): return hashlib.sha256(old_account.read_bytes()).digest()
@@ -223,7 +233,6 @@ def run(binary, wheel, panel):
                 old = check_reset(native_password, replacement, old)
                 native_password = replacement
                 before=account_digest()
-                gw={'x-trim-userid':'1000','x-trim-username':'nas-fixture','x-trim-isadmin':'true'}
                 assert req(None,'POST','/app/qwenpaw/api/entry-login/migrate',json.dumps({'token':old}),{**gw,'Content-Type':'application/json'})[0]==403 and not record.exists()
                 native={'Authorization':'Bearer '+old}
                 def check_native(port):
@@ -233,6 +242,8 @@ def run(binary, wheel, panel):
                     for path in ('/api/fixture',PREFIX+'/api/fixture'):
                         assert req(port,'GET',path,headers=gw)[0]==401, (port,path)
                         assert req(port,'GET',path,headers=native)[:2]==(200,b'{"user":"owner"}')
+                    status, body, _ = req(port,'POST',PREFIX+'/crons/jobs','{}',{'Content-Type':'application/json'})
+                    assert status in (401,403) and b'"created":true' not in body.lower(), (port,status,body)
                 s,_,hh=req(kernel,'GET','/'); assert s in (302,303,307,308) and PREFIX+'/' in str(hh)
                 check_native(kernel); check_native(proxy)
                 assert req(proxy,'GET','/')[0]==200
@@ -276,6 +287,8 @@ def run(binary, wheel, panel):
                 saved_account = old_account.read_bytes()
                 old_account.write_bytes(b'{broken')
                 assert admin(reset, {'password':replacement}) == 503 and old_account.read_bytes() == b'{broken'
+                assert verify(kernel, old) == 401 and old_account.read_bytes() == b'{broken'
+                assert login(kernel, replacement)[0] == 401 and old_account.read_bytes() == b'{broken'
                 old_account.write_bytes(saved_account)
                 if panel: migrate_in_browser(req, gw, None, replacement, recovery=True)
                 else: assert admin(reset, {'password':replacement}) == 200
@@ -291,6 +304,11 @@ def run(binary, wheel, panel):
                 assert replacement.encode() not in (root/'supervisor.log').read_bytes()
                 print('PASS: registered native account recovered before/after desktop binding; previous password and sessions rejected; binding, new login and encrypted store persist')
                 print('PASS: native proxy rejects retired password login and proxy cookies before/after desktop binding; legacy files ignored after restart')
+            except Exception:
+                for log_path in root.rglob('*.log'):
+                    print(f'--- {log_path} ---')
+                    print(log_path.read_text(errors='replace'))
+                raise
             finally:
                 p.terminate(); p.wait(timeout=25)
 

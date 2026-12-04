@@ -99,6 +99,10 @@ fn main() {
 }
 
 fn serve() {
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("[Supervisor] refusing to run the persistent service as root; use the fnOS package user");
+        std::process::exit(1);
+    }
     let cfg = Config::load();
     std::fs::create_dir_all(&cfg.var_dir).ok();
     std::fs::create_dir_all(&cfg.share_dir).ok();

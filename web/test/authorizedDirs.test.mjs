@@ -161,19 +161,27 @@ test("callback returns to the console when the WebView blocks window.close", asy
   assert.equal(window.top.location.url, "/app/qwenpaw/#authorization");
 });
 
-test("authorization result polling reads the same-origin hand-off", async () => {
+test("authorization result polling consumes the same-origin hand-off with CSRF", async () => {
   const originalFetch = globalThis.fetch;
-  const urls = [];
-  globalThis.fetch = async url => {
-    urls.push(String(url));
+  const originalDocument = globalThis.document;
+  const requests = [];
+  globalThis.document = { cookie: "__Host-qwenpaw_csrf=test-token" };
+  globalThis.fetch = async (url, init) => {
+    requests.push({ url: String(url), init });
     return jsonBody(JSON.stringify({ ok: true, state: "abc", search: "?status=success&state=abc" }), { status: 200 });
   };
   try {
     assert.equal(await readAuthorizationResult("abc"), "?status=success&state=abc");
   } finally {
     globalThis.fetch = originalFetch;
+    if (originalDocument === undefined) delete globalThis.document;
+    else globalThis.document = originalDocument;
   }
-  assert.deepEqual(urls, ["/app/qwenpaw/api/authorized-dirs/result?state=abc"]);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, "/app/qwenpaw/api/authorized-dirs/result/consume");
+  assert.equal(requests[0].init.method, "POST");
+  assert.equal(requests[0].init.headers["X-CSRF-Token"], "test-token");
+  assert.equal(requests[0].init.body, JSON.stringify({ state: "abc" }));
 });
 
 
