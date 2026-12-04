@@ -9,6 +9,7 @@ import tarfile
 SOURCES = {
     "2.3.0": "0a21644e90d8ba37e20035b3bfb63880872cc2a2",
     "2.3.0.post1": "ee58cb1a64f2b21e825c525f73dc44bc7941edea",
+    "2.3.1b2": "6eea07b32efa766570716ac7dbea8dcb8cd2c182",
 }
 
 

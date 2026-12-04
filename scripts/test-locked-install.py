@@ -11,7 +11,7 @@ SOURCE = ROOT / "scripts/test-runtime-venv-contract.py"
 SPEC = importlib.util.spec_from_file_location("runtime_contract", SOURCE)
 contract = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(contract)
-VERSION = "2.3.0.post1"
+VERSION = (ROOT / "patches/verified-version").read_text(encoding="ascii").strip()
 contract.VERSIONS = (VERSION,)
 
 

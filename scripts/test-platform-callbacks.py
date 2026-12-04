@@ -1339,6 +1339,7 @@ LEGACY_UPGRADE_SAMPLES = (
     ("1.2", "2.3.0", b"2.3.0\n", "workspaces", None),
     ("1.2-marker", "2.3.0", b"version: 2.3.0\n", "config", b"1" * 64 + b"\n"),
     ("post1", "2.3.0.post1", b"2.3.0.post1\n", "workspaces", None),
+    ("beta2", "2.3.1b2", b"2.3.1b2\n", "workspaces", None),
 )
 BASE_PATH_MARKER = ".qwenpaw-base-path-patch"
 NATIVE_RUNTIME_RECORDS = frozenset({".qwenpaw-test-runtime.pid", ".qwenpaw-test-runtime-health"})
@@ -1622,7 +1623,7 @@ def case_legacy_upgrade_keep(parent, hashes, sample):
 
 def case_legacy_upgrade_exact(parent, hashes, sample):
     with legacy_upgrade_fixture(parent, "legacy-upgrade-exact-" + sample[0], hashes) as fixture:
-        patched = sample[1] in {"2.3.0", "2.3.0.post1"}
+        patched = sample[1] in {"2.3.0", "2.3.0.post1", "2.3.1b2"}
         seed_legacy_runtime(fixture, sample, bad_import=not patched)
         seed_legacy_user_data(fixture, sample[3])
         before = upgrade_data_snapshot(fixture)

@@ -31,6 +31,7 @@ const TOTAL_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 fn uv_install_args(channel: &InstallChannel, requirements: Option<&Path>) -> Vec<String> {
     let mut args = uv_args(channel);
     if let Some(path) = requirements {
+        args.pop();
         args.extend([
             "--require-hashes".into(),
             "--requirement".into(),
@@ -488,7 +489,7 @@ mod lock_tests {
     use super::*;
 
     #[test]
-    fn hash_locked_uv_install_pins_the_channel_and_requirements_file() {
+    fn hash_locked_uv_install_uses_only_the_validated_requirements_file() {
         let lock = Path::new("/app/patches/requirements.lock");
         assert_eq!(
             uv_install_args(&InstallChannel::Exact("2.3.0.post1".into()), Some(lock)),
@@ -496,7 +497,6 @@ mod lock_tests {
                 "pip",
                 "install",
                 "--upgrade",
-                "qwenpaw==2.3.0.post1",
                 "--require-hashes",
                 "--requirement",
                 "/app/patches/requirements.lock",

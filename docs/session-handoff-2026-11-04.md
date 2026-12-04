@@ -1,5 +1,17 @@
 # 会话交接：QwenPaw-for-fnOS
 
+## 1.6.3 / 2.3.1 beta2 源码适配
+
+当前 `patches/verified-version` 为 `2.3.1b2`，官方 tag 为 `v2.3.1-beta.2`，提交 `6eea07b32efa766570716ac7dbea8dcb8cd2c182`。官方 wheel SHA-256 为 `3c36cfe6f495523d4b597181e4d6cf5020e137a155a24bdc77e8f2cf0bd25746`。该 wheel 尚无原生子路径实现，因此仍需移植现有适配，而非直接替换旧 Console。对应源码补丁、952 文件完整载荷与 Python 3.12 哈希依赖锁均保存在 `patches/`；生成器支持该版本，安装前核验整套载荷。
+
+外壳升级保留旧内核及版本钉；私有入口校验分别接受完整 beta2 与既有 post1 文件集合，混合版本失败关闭。新增 Voice 0.1.2 仅放行其明确的载荷路径，不扩大为任意 ZIP；独立插件、真实语音和 WebSocket 代理不在本次适配承诺内。按用户要求不生成 FPK，不执行真实 NAS 安装、部署或上架。
+
+本轮已验证：Rust supervisor 按 UID 前置条件分组 457 项、测试运行时 14 项及严格 Clippy；管理台 267 项、类型检查及生产构建；beta2 Console 68 项适配用例、类型检查及生产构建；载荷摘要/压缩/资源引用和 31 项静态路由契约；54 项平台回调（含 beta2 版本钉保留与精确重建）、真实 venv 契约、哈希锁安装、生命周期/配置及七点 SIGKILL 恢复。隔离真实 beta2 wheel 从阿里源完成全量哈希安装、健康及版本钉、首次注册门禁、原生登录、设置深链刷新、Bearer 预览 Cookie 恢复、重启账号保留和损坏载荷拒绝；飞牛私有入口迁移/密码恢复回归通过。证据在 `build/adaptation-1.6.3/`，不代替 fnOS 真机、语音、长稳或最终 FPK 验收。
+
+真实 uv 0.13.12 不接受哈希锁之外再传重复的无哈希命令行 requirement；安装现在先校验锁中唯一的 `qwenpaw==目标版本`，再仅以该锁执行 `--require-hashes`。beta2 依赖锁沿用 post1 已核验的传递依赖版本，仅更换内核钉，避免无关依赖追新及镜像同步差异。测试运行时同步识别锁中的版本，避免替身误装默认版。
+
+通用 Gateway Chromium 回归使用 `build/adaptation-1.6.3/gateway-snapshot/` 固定测试快照，避免并行会话修改夹具影响结果：先 11 项通过、1 项条件跳过，再修复快照内镜像文件非原子写导致的显示竞态，剩余安装/进度恢复/回执丢失/卸载用例定向通过，清理报告 `ok=true`。假镜像只读索引使用 HTTP，安装输入仍经生产 HTTPS 校验；未修改生产 TLS 信任。证据为 `gateway-snapshot.log`、`gateway-final-flow.log` 和对应 cleanup JSON。这是固定测试快照的分组结果，不表示当前共享工作树或完整 GitHub CI 全绿；共享夹具及工作流的并行改动不纳入本轮生产适配提交。生成器最终重建的 manifest 与全部 952 个出货载荷逐字节/摘要一致。
+
 ## PR 8719 合入后的内核适配
 
 2026-11-27 核对时，PR #8719 已同步上游 `main`，PR 仍开放，分支头为 `9d2544feb`。fnOS 外壳 `1.6.0` 随包提供的是官方 `2.3.0.post1` 的适配载荷，已移植的 PR 改动记录到 `286c6556`。FPK 从本仓库复制预构建载荷，PR 分支推进不会改变已安装实例或当前重打的包。[上游 PR](https://github.com/agentscope-ai/QwenPaw/pull/8719) · [出货版本](../patches/verified-version) · [打包脚本](../build.sh)

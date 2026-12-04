@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
 
 const verifiedVersion = readFileSync(new URL("../patches/verified-version", import.meta.url), "utf8").trim();
-if (!/^\d+\.\d+\.\d+(?:\.post\d+)?$/.test(verifiedVersion)) throw new Error("invalid patches/verified-version");
+if (!/^\d+\.\d+\.\d+(?:b\d+|\.post\d+)?$/.test(verifiedVersion)) throw new Error("invalid patches/verified-version");
 const DEFAULT_PATCH = fileURLToPath(new URL(`../patches/qwenpaw-${verifiedVersion}-base-path/`, import.meta.url));
 const SHA256 = /^[a-f0-9]{64}$/;
 const COMPRESSIBLE = /\.(?:html|css|js|mjs|json|svg|txt|xml|map)$/i;

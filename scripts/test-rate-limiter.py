@@ -5,7 +5,9 @@ from pathlib import Path
 from types import SimpleNamespace
 import unittest
 
-SOURCE = Path(__file__).resolve().parents[1] / "patches/qwenpaw-2.3.0.post1-base-path/payload/app/rate_limiter.py"
+from shipping_patch import shipping_patch
+
+SOURCE = shipping_patch()[1] / "payload/app/rate_limiter.py"
 SPEC = importlib.util.spec_from_file_location("fnos_rate_limiter", SOURCE)
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)

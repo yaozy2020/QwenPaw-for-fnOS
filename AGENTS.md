@@ -18,7 +18,7 @@ fnOS 生命周期回调由薄入口转发至 Rust supervisor；管理控制台�
 
 用户可见文案只描述能核对的事实和操作后果。`recommended_version` 是既有 API 字段，表示下载源中与本包适配补丁匹配的版本；不要将它写成版本推荐、飞牛认证或稳定性保证。镜像可达性、安装耗时和数据恢复结果也不作保证。
 
-当前开发候选为 `qwenpaw 1.6.2`，展示名称仍为 `QwenPaw`，沿用已有应用标识、安装目录、共享根和 Gateway 前缀。上游 Python 包、CLI 和 `.qwenpaw` 业务数据格式不变。1.6.2 的完整签名包与真机验收未完成前不得将其记为已上架或放行。
+当前开发候选为 `qwenpaw 1.6.3`，展示名称仍为 `QwenPaw`，沿用已有应用标识、安装目录、共享根和 Gateway 前缀。上游 Python 包、CLI 和 `.qwenpaw` 业务数据格式不变。1.6.3 的完整签名包与真机验收未完成前不得将其记为已上架或放行。
 
 开发版本以 `manifest` 为准；下列候选记录只对应各自的 FPK。管理台导航降级为单页时保留原生分区锚点，完整单页中的概览继续本地读秒，日志支持手动读取，不启用后台日志订阅。目录授权回调仅在结果回传成功后自动返回；清空日志仅在截断成功后报告成功。
 
@@ -105,6 +105,8 @@ Console 的历史候选以官方 v2.3.0 `0a21644e90d8ba37e20035b3bfb63880872cc2a
 历史候选验证：Console 683 个测试文件、8744 项通过（2 项预期失败）；后端相关 52 项、Rust 388+13 项及严格 Clippy 通过；前端 128 项与类型检查通过，Gateway E2E 9 通过、1 跳过；平台回调全量通过。preflight、build/FPK audit 通过，915 个补丁文件哈希一致。首屏 2.921 MiB raw、0.792 MiB Brotli。无旧 PID 登记的隔离重装 8.9 秒完成。远程应用中心已安装 `-7 running`，内核 2.3.0 正常运行且 recovery_required=false；主 Web 聊天输入与设置深链刷新通过，资源/API/页面错误均为 0，资源峰值 18（不写成严格 16）。这是测试候选，不是生产发布。
 
 历史平台证据保留在 `docs/platform-validation-2026-11-03.md` 和 `docs/unified-gateway-migration-plan.md`。历史文档中的旧 FPK 路径和摘要只用于审计，不表示对应本地产物仍然保留或可在当前源码上复现。
+
+**1.6.3 beta2 适配源码：** `patches/verified-version` 为 `2.3.1b2`，对应官方 `v2.3.1-beta.2` / `6eea07b32efa766570716ac7dbea8dcb8cd2c182`。只为该版本生成配套 Console 和 Python 3.12 依赖哈希锁，不把预发布版标记为稳定版。私有入口校验按完整版本文件集合接受 beta2 或既有 post1，拒绝混合文件；健康旧内核及版本钉不因外壳升级改变。本轮按用户要求不生成 FPK，不代表真机或上架放行。
 
 ## 协作与工作区边界
 
@@ -239,7 +241,7 @@ python3 scripts/test-supervisor-api.py
 ### 安全与平台兼容
 
 - 外部输入不得拼接进 Shell；pip 等外部命令使用参数数组/argv 和严格白名单。
-- 新下载源配置和安装请求仅接受 HTTPS；旧 HTTP 记录仅可读取和查询版本，安装前必须迁移。已适配的 2.3.0.post1 使用经补丁 manifest 校验的完整依赖锁和 uv `--require-hashes`，其他版本在适配时另行生成锁。打包工具已核验官方 Linux amd64 fnpack 1.3.4，SHA-256 固定于 `tools/resolve-fnpack.py`；未记录固定 SHA-256 的新版 fnpack 不得写入或执行。
+- 新下载源配置和安装请求仅接受 HTTPS；旧 HTTP 记录仅可读取和查询版本，安装前必须迁移。当前适配的 2.3.1b2 使用经补丁 manifest 校验的完整依赖锁和 uv `--require-hashes`，其他版本在适配时另行生成锁。打包工具已核验官方 Linux amd64 fnpack 1.3.4，SHA-256 固定于 `tools/resolve-fnpack.py`；未记录固定 SHA-256 的新版 fnpack 不得写入或执行。
 - 首次原生注册只接受 fnOS 管理员网关注入的初始化密钥；新密码使用带参数的 scrypt 编码，旧 SHA-256 记录只在密码验证成功后迁移，密码恢复同时支持两种记录形状。
 - 登录保留 IP 限速；受管适配内核只信任 supervisor 从实际 TCP 地址注入的受管客户端 scope，不全局信任 X-Forwarded-For；账号维度采用有界指数退避，不因同一用户名的失败尝试长期锁定正确密码。
 - 普通 HTTP API 不接受 URL 查询 Token；文件预览仅接受限定预览路径的 HttpOnly、SameSite=Strict Cookie，登录、注册、改密、注销及既有 Bearer 会话初始化均可迁移；SSE 和 WebSocket 升级保留兼容例外。

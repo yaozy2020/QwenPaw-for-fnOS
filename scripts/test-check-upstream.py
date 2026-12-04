@@ -25,6 +25,11 @@ class UpstreamCheckTests(unittest.TestCase):
             with self.subTest(current=current, latest=latest):
                 self.assertFalse(MODULE.evaluate("QwenPaw", current, latest, "https://example.com/feed")["update_available"])
 
+    def test_stable_monitor_accepts_an_adapted_beta_baseline(self):
+        self.assertEqual(MODULE.evaluate("QwenPaw", "2.3.1b2", "2.3.0.post1", "https://example.com/feed")["status"], "local_ahead")
+        self.assertTrue(MODULE.evaluate("QwenPaw", "2.3.1b2", "2.3.1", "https://example.com/feed")["update_available"])
+        self.assertTrue(MODULE.evaluate("QwenPaw", "2.3.1b2", "2.3.2", "https://example.com/feed")["update_available"])
+
     def test_nested_feed_field(self):
         data = {"info": {"version": "2.3.0.post1"}}
         self.assertEqual(MODULE.feed_version(data, "info.version"), "2.3.0.post1")
@@ -37,6 +42,8 @@ class UpstreamCheckTests(unittest.TestCase):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "lock"
         path.write_text("# comment\nKIMI_VERSION=2.7.3\n", encoding="utf-8")
         self.assertEqual(MODULE.current_version(path, "KIMI_VERSION"), "2.7.3")
+        path.write_text("2.3.1b2\n", encoding="utf-8")
+        self.assertEqual(MODULE.current_version(path), "2.3.1b2")
 
 
 if __name__ == "__main__":

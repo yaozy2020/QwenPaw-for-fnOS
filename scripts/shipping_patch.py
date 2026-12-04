@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def shipping_patch(root=ROOT):
     version = (root / 'patches/verified-version').read_text(encoding='ascii').strip()
-    if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:\.post[0-9]+)?', version):
+    if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:b[0-9]+|\.post[0-9]+)?', version):
         raise ValueError('invalid patches/verified-version')
     target = root / 'patches' / f'qwenpaw-{version}-base-path'
     manifest = json.loads((target / 'manifest.json').read_bytes())

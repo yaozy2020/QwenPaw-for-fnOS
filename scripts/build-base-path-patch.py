@@ -37,10 +37,7 @@ POST1_FILES = ("app/fnos_entry.py", "cli/auto.py", "cli/cron_cmd.py", "cli/docto
 SOURCE_COMMITS = {
     "2.3.0": "0a21644e90d8ba37e20035b3bfb63880872cc2a2",
     "2.3.0.post1": "ee58cb1a64f2b21e825c525f73dc44bc7941edea",
-}
-SOURCE_PATCH_SHA256 = {
-    "2.3.0": "c65666afb8f7c90e22d457b90f3d9a7e4be070e1b6e6c77d3c4b1710e46b3b20",
-    "2.3.0.post1": "08d37f679900813103355933a1bf03a14e735cfec188b593a2d6560dfc8d7612",
+    "2.3.1b2": "6eea07b32efa766570716ac7dbea8dcb8cd2c182",
 }
 PREVIOUS_SHA256 = {
     "app/_app.py": ["38541ce134eb38f7ec64a82125365400cc2f3ca69ea5aef86b6f1ba42500877c"],
@@ -129,7 +126,7 @@ def add_previous_hashes(entry, relative, previous):
 
 
 def bundled_voice(source, original):
-    # The post1 wheel, not the plugin marketplace, defines the archive inventory.
+    # The official wheel, not the plugin marketplace, defines the archive inventory.
     out = io.BytesIO()
     with zipfile.ZipFile(io.BytesIO(original)) as wheel_zip, zipfile.ZipFile(out, "w") as patched:
         for name in sorted(wheel_zip.namelist()):
@@ -198,11 +195,15 @@ def main():
             for name in archive.namelist()
             if not name.endswith("/")
         }
-        for relative in (*BACKEND_FILES, *(POST1_FILES if args.version == "2.3.0.post1" else ())):
+        backend_files = tuple(
+            "official_channels/voice-0.1.2.zip" if args.version == "2.3.1b2" and name == "official_channels/voice-0.1.0.zip" else name
+            for name in BACKEND_FILES
+        )
+        for relative in (*backend_files, *(POST1_FILES if args.version != "2.3.0" else ())):
             patched_path = source / "src/qwenpaw" / relative
             original_name = f"qwenpaw/{relative}"
             original = official.get(original_name)
-            if args.version == "2.3.0.post1" and relative == "official_channels/voice-0.1.0.zip":
+            if args.version != "2.3.0" and relative.startswith("official_channels/voice-"):
                 patched = bundled_voice(source, official[original_name])
             else:
                 patched = patched_path.read_bytes()
@@ -262,7 +263,7 @@ def main():
         "base_version": args.version,
         "upstream_pr": 8719,
         "upstream_commit": SOURCE_COMMITS[args.version],
-        "source_patch_sha256": SOURCE_PATCH_SHA256[args.version],
+        "source_patch_sha256": sha256((Path(__file__).resolve().parents[1] / f"patches/qwenpaw-{args.version}-base-path-source.patch").read_bytes()),
         "official_wheel_sha256": sha256(wheel.read_bytes()),
         "console_complete": True,
         "files": files,

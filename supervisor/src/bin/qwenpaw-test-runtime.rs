@@ -359,6 +359,22 @@ fn print_installed_version() -> io::Result<()> {
     Ok(())
 }
 
+fn requested_version(args: &[OsString]) -> io::Result<Option<String>> {
+    if let Some(version) = args.iter().find_map(|arg| {
+        arg.to_str().and_then(|arg| arg.strip_prefix("qwenpaw==")).map(str::to_owned)
+    }) {
+        return Ok(Some(version));
+    }
+    if let Some(pair) = args.windows(2).find(|pair| pair[0] == OsStr::new("--requirement")) {
+        let text = fs::read_to_string(&pair[1])?;
+        let version = text.lines().map(str::trim).find_map(|line| {
+            line.strip_prefix("qwenpaw==").and_then(|value| value.split_ascii_whitespace().next()).map(str::to_owned)
+        });
+        return version.map(Some).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "requirements lock has no qwenpaw pin"));
+    }
+    Ok(None)
+}
+
 fn install_package(args: &[OsString]) -> io::Result<()> {
     let control = test_control_dir()?;
     fs::write(control.join("pip-started"), "yes")?;
@@ -373,11 +389,7 @@ fn install_package(args: &[OsString]) -> io::Result<()> {
     if control.join("slow-pip").exists() {
         thread::sleep(Duration::from_secs(60));
     }
-    let requested = args
-        .iter()
-        .find_map(|arg| arg.to_str().and_then(|arg| arg.strip_prefix("qwenpaw==")));
-    let version = requested
-        .map(str::to_owned)
+    let version = requested_version(args)?
         .or_else(|| env::var("QWENPAW_TEST_RUNTIME_INSTALL_VERSION").ok())
         .unwrap_or_else(|| DEFAULT_INSTALL_VERSION.to_string());
     if version.is_empty() || version.bytes().any(|byte| byte.is_ascii_whitespace()) {
@@ -616,6 +628,15 @@ fn json_string(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn requested_version_reads_a_hash_locked_requirements_file() {
+        let lock = env::temp_dir().join(format!("qwenpaw-test-lock-{}", process::id()));
+        fs::write(&lock, "qwenpaw==2.3.1b2 \\\n    --hash=sha256:fixture\n").unwrap();
+        let args = [OsString::from("--require-hashes"), OsString::from("--requirement"), lock.as_os_str().to_owned()];
+        assert_eq!(requested_version(&args).unwrap().as_deref(), Some("2.3.1b2"));
+        fs::remove_file(lock).unwrap();
+    }
 
     #[test]
     fn json_string_escapes_control_and_quote_characters() {

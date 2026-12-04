@@ -54,7 +54,7 @@ pub(crate) struct BasePathPatch {
 
 fn channel_base_version(channel: &InstallChannel) -> Option<&str> {
     match channel {
-        InstallChannel::Exact(version) if version == "2.3.0" => Some("2.3.0"),
+        InstallChannel::Exact(version) if version == "2.3.0" || version == "2.3.0.post1" => Some(version),
         InstallChannel::Exact(version) if version == crate::version::verified_kernel_version() => {
             Some(version)
         }
@@ -83,7 +83,7 @@ pub(crate) fn requirements_lock(channel: &InstallChannel) -> Result<Option<PathB
     let Some(patch) = for_channel(channel)? else {
         return Ok(None);
     };
-    requirements_lock_at(&patch.root).map(Some)
+    requirements_lock_at(&patch.root, &patch.base_version).map(Some)
 }
 
 pub(crate) fn verify_install_patch(channel: &InstallChannel) -> Result<(), String> {
@@ -96,10 +96,19 @@ pub(crate) fn verify_install_patch(channel: &InstallChannel) -> Result<(), Strin
     requirements_lock(channel).map(|_| ())
 }
 
-fn requirements_lock_at(root: &Path) -> Result<PathBuf, String> {
+fn requirements_lock_at(root: &Path, version: &str) -> Result<PathBuf, String> {
     let path = root.join("payload/app/requirements.lock");
     match fs::symlink_metadata(&path) {
-        Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => Ok(path),
+        Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
+            let raw = read_regular(&path, MAX_PAYLOAD_FILE_BYTES)?;
+            let text = std::str::from_utf8(&raw).map_err(|_| "依赖锁不是 UTF-8".to_string())?;
+            let pins: Vec<_> = text.lines().map(str::trim).filter(|line| line.starts_with("qwenpaw==")).collect();
+            let expected = format!("qwenpaw=={version}");
+            if pins.len() != 1 || pins[0].split_ascii_whitespace().next() != Some(expected.as_str()) {
+                return Err("依赖锁未精确匹配目标版本".into());
+            }
+            Ok(path)
+        }
         Ok(_) => Err("依赖锁不是普通文件".into()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             Err("已适配内核缺少依赖锁，拒绝未锁定安装".into())
@@ -357,6 +366,7 @@ fn relative_payload_path(value: &str) -> Result<&Path, String> {
             | "utils/runtime_api.py"
             | "channel_protocol/models.py"
             | "official_channels/voice-0.1.0.zip"
+            | "official_channels/voice-0.1.2.zip"
     );
     if !(valid_root || extra_client)
         || !value.contains('/')
@@ -608,13 +618,24 @@ mod tests {
     }
 
     #[test]
+    fn shipping_payload_is_accepted_by_the_install_validator() {
+        let version = crate::version::verified_kernel_version();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../patches/qwenpaw-{version}-base-path"));
+        let patch = BasePathPatch::from_root(&root, &InstallChannel::Exact(version.into()))
+            .unwrap()
+            .unwrap();
+        assert!(patch.includes_console());
+        assert!(requirements_lock_at(&root, version).unwrap().is_file());
+    }
+
+    #[test]
     fn adapted_patch_root_is_required_for_locked_install() {
         let (root, _, _) = fixture("missing-patch-root");
         std::fs::remove_dir_all(&root).unwrap();
         let appdest = root.parent().unwrap().join("appdest");
         unsafe { std::env::set_var("TRIM_APPDEST", &appdest) };
-        let channel = InstallChannel::Exact("2.3.0.post1".into());
-        assert_eq!(crate::version::verified_kernel_version(), "2.3.0.post1");
+        let channel = InstallChannel::Exact(crate::version::verified_kernel_version().into());
         let error = verify_install_patch(&channel).unwrap_err();
         assert!(error.contains("缺少补丁目录"), "{error}");
         assert!(requirements_lock(&channel).unwrap().is_none());
@@ -628,18 +649,21 @@ mod tests {
     fn adapted_patch_requires_a_regular_requirements_lock() {
         let (root, _, _) = fixture("requirements-lock");
         write_manifest(&root, b"official", b"patched");
-        let error = requirements_lock_at(&root).unwrap_err();
+        let error = requirements_lock_at(&root, "2.3.0").unwrap_err();
         assert!(error.contains("缺少依赖锁"), "{error}");
 
         let lock = root.join("payload/app/requirements.lock");
         fs::write(&lock, b"qwenpaw==2.3.0\n").unwrap();
-        assert_eq!(requirements_lock_at(&root).unwrap(), lock);
+        assert_eq!(requirements_lock_at(&root, "2.3.0").unwrap(), lock);
+        assert!(requirements_lock_at(&root, "2.3.1b2").unwrap_err().contains("目标版本"));
+        fs::write(&lock, b"qwenpaw==2.3.0\nqwenpaw==2.3.0\n").unwrap();
+        assert!(requirements_lock_at(&root, "2.3.0").unwrap_err().contains("目标版本"));
 
         fs::remove_file(&lock).unwrap();
         let target = root.join("requirements.lock");
         fs::write(&target, b"qwenpaw==2.3.0\n").unwrap();
         std::os::unix::fs::symlink(&target, &lock).unwrap();
-        assert!(requirements_lock_at(&root).is_err());
+        assert!(requirements_lock_at(&root, "2.3.0").is_err());
         let _ = fs::remove_dir_all(root.parent().unwrap());
     }
 
@@ -1261,12 +1285,12 @@ mod tests {
     }
 
     #[test]
-    fn post1_uses_its_own_manifest_and_prepared_transaction() {
+    fn verified_version_uses_its_own_manifest_and_prepared_transaction() {
         let (root, staged, package) = staging_fixture("post1");
         write_console_manifest(&root);
         write_official_console(&package);
         edit_manifest(&root, |manifest| {
-            manifest["base_version"] = serde_json::json!("2.3.0.post1");
+            manifest["base_version"] = serde_json::json!(crate::version::verified_kernel_version());
         });
         let journal = staged
             .parent()
@@ -1274,11 +1298,11 @@ mod tests {
             .join(".venv.transaction.123.1.json");
         let mut record: serde_json::Value =
             serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
-        record["target_version"] = serde_json::json!("2.3.0.post1");
+        record["target_version"] = serde_json::json!(crate::version::verified_kernel_version());
         fs::write(journal, serde_json::to_vec(&record).unwrap()).unwrap();
 
         assert!(BasePathPatch::from_root(&root, &InstallChannel::Exact("2.3.0".into())).is_err());
-        let patch = BasePathPatch::from_root(&root, &InstallChannel::Exact("2.3.0.post1".into()))
+        let patch = BasePathPatch::from_root(&root, &InstallChannel::Exact(crate::version::verified_kernel_version().into()))
             .unwrap()
             .unwrap();
         patch.apply(&staged).unwrap();

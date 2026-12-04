@@ -192,8 +192,7 @@ def make_qwenpaw_wheels(wheel_dir):
                 "ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()\n"
             ).encode(),
         }
-        if version == "2.3.0.post1":
-            package["qwenpaw/console/index.html"] = b"official-console\n"
+        package["qwenpaw/console/index.html"] = b"official-console\n"
         wheel = create_wheel(
             wheel_dir,
             "qwenpaw",
@@ -228,18 +227,18 @@ def create_uv_test_adapter_wheel(wheel_dir):
         "\n"
         "def main():\n"
         "    args = sys.argv[1:]\n"
-        "    locked = len(args) == 9 and args[4:7] == ['--require-hashes', '--requirement', args[6]] and args[7] == '--python'\n"
+        "    locked = len(args) == 8 and args[3:5] == ['--require-hashes', '--requirement'] and args[6] == '--python'\n"
         "    unlocked = len(args) == 6 and args[4] == '--python'\n"
         "    if args[:3] != ['pip', 'install', '--upgrade'] or not (locked or unlocked):\n"
         "        return reject(f'unexpected argv {args!r}')\n"
-        "    if locked and not Path(args[6]).is_file():\n"
+        "    if locked and not Path(args[5]).is_file():\n"
         "        return reject('requirements lock is not a readable file')\n"
-        "    requirement = args[3]\n"
+        "    requirement = Path(args[5]).read_text().split()[0] if locked else args[3]\n"
         "    prefix = 'qwenpaw=='\n"
         f"    if not requirement.startswith(prefix) or requirement[len(prefix):] not in {VERSIONS!r}:\n"
         "        return reject(f'unexpected requirement {requirement!r}')\n"
         "    python = str(Path(sys.prefix) / 'bin' / 'python3')\n"
-        "    if args[8 if locked else 5] != python or not Path(python).is_file():\n"
+        "    if args[7 if locked else 5] != python or not Path(python).is_file():\n"
         "        return reject(f'--python must target this venv: {python!r}')\n"
         "    if str(Path(sys.argv[0]).absolute()) != str(Path(sys.prefix) / 'bin' / 'uv'):\n"
         "        return reject('uv executable is not installed in this venv')\n"
@@ -261,10 +260,7 @@ def create_uv_test_adapter_wheel(wheel_dir):
         "        '--no-deps', '--only-binary=:all:', '--index-url', index,\n"
         "    ]\n"
         "    if locked:\n"
-        "        lock_text = Path(args[6]).read_text()\n"
-        "        if not lock_text.startswith(requirement + ' '):\n"
-        "            return reject('requirements lock does not match the exact channel')\n"
-        "        command.extend(['--require-hashes', '--requirement', args[6]])\n"
+        "        command.extend(['--require-hashes', '--requirement', args[5]])\n"
         "    else:\n"
         "        command.append(requirement)\n"
         "    return subprocess.run(command, check=False).returncode\n"

@@ -131,25 +131,24 @@ pub fn compatible(venv: &Path) -> bool {
     if apps.next().is_some() {
         return false;
     }
-    [
-        (
-            "fnos_entry.py",
-            include_bytes!("../../patches/qwenpaw-2.3.0.post1-base-path/payload/app/fnos_entry.py")
-                .as_slice(),
-        ),
-        (
-            "auth.py",
-            include_bytes!("../../patches/qwenpaw-2.3.0.post1-base-path/payload/app/auth.py")
-                .as_slice(),
-        ),
-        (
-            "_app.py",
-            include_bytes!("../../patches/qwenpaw-2.3.0.post1-base-path/payload/app/_app.py")
-                .as_slice(),
-        ),
-    ]
-    .iter()
-    .all(|(name, expected)| std::fs::read(app.join(name)).is_ok_and(|b| b == *expected))
+    let versions = [
+        [
+            include_bytes!("../../patches/qwenpaw-2.3.0.post1-base-path/payload/app/fnos_entry.py").as_slice(),
+            include_bytes!("../../patches/qwenpaw-2.3.0.post1-base-path/payload/app/auth.py").as_slice(),
+            include_bytes!("../../patches/qwenpaw-2.3.0.post1-base-path/payload/app/_app.py").as_slice(),
+        ],
+        [
+            include_bytes!("../../patches/qwenpaw-2.3.1b2-base-path/payload/app/fnos_entry.py").as_slice(),
+            include_bytes!("../../patches/qwenpaw-2.3.1b2-base-path/payload/app/auth.py").as_slice(),
+            include_bytes!("../../patches/qwenpaw-2.3.1b2-base-path/payload/app/_app.py").as_slice(),
+        ],
+    ];
+    let files = ["fnos_entry.py", "auth.py", "_app.py"].map(|name| std::fs::read(app.join(name)));
+    versions.iter().any(|expected| {
+        files.iter().zip(expected).all(|(actual, bytes)| {
+            actual.as_ref().is_ok_and(|actual| actual.as_slice() == *bytes)
+        })
+    })
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -236,6 +235,27 @@ async fn prove_owner(kernel: &KernelManager, token: String) -> Result<Record, Lo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compatible_accepts_complete_version_sets_but_not_mixed_files() {
+        let dir = crate::api::test_support::TestDir::new("entry-login-version-sets");
+        let app = dir.0.join("lib/python3.12/site-packages/qwenpaw/app");
+        std::fs::create_dir_all(&app).unwrap();
+        let patches = Path::new(env!("CARGO_MANIFEST_DIR")).join("../patches");
+        for version in ["2.3.0.post1", "2.3.1b2"] {
+            let payload = patches.join(format!("qwenpaw-{version}-base-path/payload/app"));
+            for name in ["fnos_entry.py", "auth.py", "_app.py"] {
+                std::fs::copy(payload.join(name), app.join(name)).unwrap();
+            }
+            assert!(compatible(&dir.0), "{version}");
+        }
+        std::fs::copy(
+            patches.join("qwenpaw-2.3.0.post1-base-path/payload/app/_app.py"),
+            app.join("_app.py"),
+        )
+        .unwrap();
+        assert!(!compatible(&dir.0));
+    }
 
     #[test]
     fn registration_token_read_does_not_create_or_replace_files() {

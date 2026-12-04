@@ -18,7 +18,9 @@ from urllib.parse import urlencode
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
-PAYLOAD = ROOT / 'patches/qwenpaw-2.3.0.post1-base-path'
+from shipping_patch import shipping_patch
+
+VERSION, PAYLOAD = shipping_patch()
 PREFIX = '/app/qwenpaw/web'
 
 # Real wheel auth routes, patched auth middleware, base-path middleware and private listener.
@@ -40,7 +42,7 @@ async def lifespan(app):
 app=FastAPI(lifespan=lifespan)
 app.include_router(router,prefix='/api')
 @app.get('/api/version')
-async def version(): return {'version':'2.3.0.post1'}
+async def version(): return {'version':os.environ['FIXTURE_VERSION']}
 @app.get('/api/fixture')
 async def fixture(r:Request): return {'user':r.state.user}
 @app.post('/crons/jobs')
@@ -150,7 +152,7 @@ def run(binary, wheel, panel):
                 p=pkg/rel; p.parent.mkdir(parents=True,exist_ok=True); p.write_bytes(z.read('qwenpaw/'+rel))
             metadata, = (name for name in z.namelist() if name.endswith('.dist-info/METADATA'))
             (lib/metadata).parent.mkdir(); (lib/metadata).write_bytes(z.read(metadata))
-        for f in ('auth.py','_app.py','fnos_entry.py','base_path.py'):
+        for f in ('auth.py','_app.py','fnos_entry.py','base_path.py','rate_limiter.py','routers/auth.py'):
             shutil.copyfile(PAYLOAD/'payload/app'/f,pkg/'app'/f)
         (home/'venv/.qwenpaw-base-path-patch').write_text('fixture')
         (bindir/'python3').symlink_to(sys.executable)
@@ -163,7 +165,7 @@ def run(binary, wheel, panel):
             sockets=[stack.enter_context(socket.socket()) for _ in range(3)]
             for s in sockets: s.bind(('127.0.0.1',0))
             kernel,manage,proxy=[s.getsockname()[1] for s in sockets]
-        env=dict(os.environ,FIXTURE_CONSOLE=str(PAYLOAD/'payload/console'),TRIM_PKGHOME=str(home),TRIM_PKGVAR=str(var),TRIM_PKGETC=str(etc),TRIM_DATA_SHARE_PATHS=str(share),TRIM_APPDEST=str(dest),TRIM_SERVICE_PORT=str(kernel),SUPERVISOR_PORT=str(manage),QWENPAW_WEB_PROXY_PORT=str(proxy),QWENPAW_WEB_PROXY_PUBLIC='1' if panel else '0',SUPERVISOR_AUTOSTART='1',QWENPAW_GATEWAY_SOCKET=str(var/'app.sock'),QWENPAW_DISABLE_KEYRING='true',QWENPAW_SECRET_DIR=str(root/'fixture-secrets'),PYTHONPATH=str(lib)+os.pathsep+os.environ.get('PYTHONPATH',''),PYTHONDONTWRITEBYTECODE='1')
+        env=dict(os.environ,FIXTURE_VERSION=VERSION,FIXTURE_CONSOLE=str(PAYLOAD/'payload/console'),TRIM_PKGHOME=str(home),TRIM_PKGVAR=str(var),TRIM_PKGETC=str(etc),TRIM_DATA_SHARE_PATHS=str(share),TRIM_APPDEST=str(dest),TRIM_SERVICE_PORT=str(kernel),SUPERVISOR_PORT=str(manage),QWENPAW_WEB_PROXY_PORT=str(proxy),QWENPAW_WEB_PROXY_PUBLIC='1' if panel else '0',SUPERVISOR_AUTOSTART='1',QWENPAW_GATEWAY_SOCKET=str(var/'app.sock'),QWENPAW_DISABLE_KEYRING='true',QWENPAW_SECRET_DIR=str(root/'fixture-secrets'),PYTHONPATH=str(lib)+os.pathsep+os.environ.get('PYTHONPATH',''),PYTHONDONTWRITEBYTECODE='1')
         fixture_uid=1000 if os.geteuid()==0 else os.geteuid()
         if os.geteuid()==0:
             for path in (root,*root.rglob('*')): os.lchown(path,fixture_uid,fixture_uid)

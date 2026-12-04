@@ -39,7 +39,7 @@ from shipping_patch import shipping_patch
 _, PATCH_ROOT = shipping_patch()
 REQUIREMENTS = ROOT / "scripts" / "requirements-console-static.txt"
 UPSTREAM_COMMIT = "0a21644e90d8ba37e20035b3bfb63880872cc2a2"
-UPSTREAM_COMMITS = {UPSTREAM_COMMIT, "ee58cb1a64f2b21e825c525f73dc44bc7941edea"}
+UPSTREAM_COMMITS = {UPSTREAM_COMMIT, "ee58cb1a64f2b21e825c525f73dc44bc7941edea", "6eea07b32efa766570716ac7dbea8dcb8cd2c182"}
 HUB_SHA256 = "5ab63571200b202323b8164a473ce87fe3f4cca11edc8c4e6193f1a99df10d3c"
 HUB_FIXTURE = ROOT / "scripts" / "testdata" / "console-static" / "hub" / "static_files.py"
 HUB_SOURCE_URL = (

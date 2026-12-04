@@ -439,7 +439,8 @@ mod tests {
         let res = build_version_list(&index(&list), "2.1.0");
         assert!(res.success);
         assert_eq!(res.latest_stable, "2.10.0");
-        assert_eq!(res.latest_beta, "2.1.0b2");
+        assert_eq!(res.latest_beta, "2.3.1b2");
+        assert!(res.versions.iter().find(|v| v.version == verified_kernel_version()).unwrap().is_beta);
         assert_eq!(
             res.recommended_version.as_deref(),
             Some(verified_kernel_version())
