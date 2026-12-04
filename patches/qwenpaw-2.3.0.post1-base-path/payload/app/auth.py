@@ -12,8 +12,8 @@ forgets their password, delete ``auth.json`` from ``SECRET_DIR`` and
 restart the service to re-register.
 
 Uses only Python stdlib (hashlib, hmac, secrets) to avoid adding new
-dependencies.  The password is stored as a salted SHA-256 hash in
-``auth.json`` under ``SECRET_DIR``.
+dependencies. New passwords use scrypt in ``auth.json`` under
+``SECRET_DIR``; legacy salted SHA-256 records are migrated after login.
 """
 
 from __future__ import annotations
@@ -26,7 +26,9 @@ import logging
 import os
 import re
 import secrets
+import tempfile
 import time
+from pathlib import Path
 from typing import Optional
 from urllib.parse import unquote
 
@@ -85,6 +87,8 @@ _PUBLIC_PATHS: frozenset[str] = frozenset(
         "/api/settings/language",
         "/api/settings/upload-limit",
         "/api/frontend_plugin",
+        "/",
+        "/login",
     },
 )
 
@@ -118,25 +122,58 @@ def _prepare_secret_parent(path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Password hashing (salted SHA-256, no external deps)
+# Password hashing (scrypt for new records, legacy SHA-256 verification)
 # ---------------------------------------------------------------------------
+
+
+PASSWORD_HASH_PREFIX = "scrypt$32768$8$1$"
 
 
 def _hash_password(
     password: str,
     salt: Optional[str] = None,
 ) -> tuple[str, str]:
-    """Hash *password* with *salt*.  Returns ``(hash_hex, salt_hex)``."""
+    """Hash *password* with *salt*. Returns ``(encoded_hash, salt_hex)``."""
     if salt is None:
         salt = secrets.token_hex(16)
-    h = hashlib.sha256((salt + password).encode("utf-8")).hexdigest()
-    return h, salt
+    digest = hashlib.scrypt(
+        password.encode("utf-8"),
+        salt=bytes.fromhex(salt),
+        n=32768,
+        r=8,
+        p=1,
+        dklen=32,
+        maxmem=64 * 1024 * 1024,
+    ).hex()
+    return PASSWORD_HASH_PREFIX + digest, salt
 
 
 def verify_password(password: str, stored_hash: str, salt: str) -> bool:
-    """Verify *password* against a stored hash."""
-    h, _ = _hash_password(password, salt)
+    """Verify *password* against a current or legacy stored hash."""
+    try:
+        if stored_hash.startswith(PASSWORD_HASH_PREFIX):
+            h, _ = _hash_password(password, salt)
+        elif re.fullmatch(r"[0-9a-f]{64}", stored_hash):
+            h = hashlib.sha256((salt + password).encode("utf-8")).hexdigest()
+        else:
+            return False
+    except ValueError:
+        return False
     return hmac.compare_digest(h, stored_hash)
+
+
+def password_record_valid(user: dict) -> bool:
+    stored_hash = user.get("password_hash", "")
+    salt = user.get("password_salt", "")
+    if not isinstance(stored_hash, str) or not isinstance(salt, str):
+        return False
+    if not re.fullmatch(r"[0-9a-f]{32}", salt):
+        return False
+    if re.fullmatch(r"[0-9a-f]{64}", stored_hash):
+        return True
+    return stored_hash.startswith(PASSWORD_HASH_PREFIX) and bool(
+        re.fullmatch(r"[0-9a-f]{64}", stored_hash[len(PASSWORD_HASH_PREFIX):])
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -147,6 +184,8 @@ def verify_password(password: str, stored_hash: str, salt: str) -> bool:
 def _get_jwt_secret() -> str:
     """Return the signing secret, creating one if absent."""
     data = _load_auth_data()
+    if data.get("_auth_load_error"):
+        raise RuntimeError("auth record is unavailable")
     secret = data.get("jwt_secret", "")
     if not secret:
         secret = secrets.token_hex(32)
@@ -225,7 +264,7 @@ def verify_token(token: str) -> Optional[str]:
             return None
 
         return payload.get("sub")
-    except (json.JSONDecodeError, KeyError, ValueError, TypeError) as exc:
+    except (json.JSONDecodeError, KeyError, ValueError, TypeError, RuntimeError) as exc:
         logger.debug("Token verification failed: %s", exc)
         return None
 
@@ -278,11 +317,29 @@ def _save_auth_data(data: dict) -> None:
 
     Sensitive fields (``jwt_secret``) are encrypted before writing.
     """
+    if data.get("_auth_load_error"):
+        raise RuntimeError("refusing to overwrite an unreadable auth record")
     _prepare_secret_parent(AUTH_FILE)
     encrypted_data = encrypt_dict_fields(data, AUTH_SECRET_FIELDS)
-    with open(AUTH_FILE, "w", encoding="utf-8") as f:
-        json.dump(encrypted_data, f, indent=2, ensure_ascii=False)
-    _chmod_best_effort(AUTH_FILE, 0o600)
+    with tempfile.NamedTemporaryFile(
+        dir=AUTH_FILE.parent,
+        mode="w",
+        encoding="utf-8",
+        delete=False,
+    ) as out:
+        try:
+            os.fchmod(out.fileno(), 0o600)
+            json.dump(encrypted_data, out, indent=2, ensure_ascii=False)
+            out.flush()
+            os.fsync(out.fileno())
+            os.replace(out.name, AUTH_FILE)
+        finally:
+            Path(out.name).unlink(missing_ok=True)
+    directory = os.open(AUTH_FILE.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
 
 
 # ---------------------------------------------------------------------------
@@ -373,6 +430,8 @@ def is_auth_enabled() -> bool:
 def has_registered_users() -> bool:
     """Return ``True`` if a user has been registered."""
     data = _load_auth_data()
+    if data.get("_auth_load_error"):
+        return True
     return bool(data.get("user"))
 
 
@@ -398,7 +457,7 @@ def register_user(
     data = _load_auth_data()
 
     # Only one user allowed
-    if data.get("user"):
+    if data.get("_auth_load_error") or data.get("user"):
         return None
 
     pw_hash, salt = _hash_password(password)
@@ -477,6 +536,9 @@ def update_credentials(
     if not verify_password(current_password, stored_hash, stored_salt):
         return None
 
+    if not new_password and not stored_hash.startswith(PASSWORD_HASH_PREFIX):
+        user["password_hash"], user["password_salt"] = _hash_password(current_password)
+
     if new_username and new_username.strip():
         user["username"] = new_username.strip()
 
@@ -523,6 +585,13 @@ def authenticate(
         and stored_salt
         and verify_password(password, stored_hash, stored_salt)
     ):
+        if not stored_hash.startswith(PASSWORD_HASH_PREFIX):
+            try:
+                user["password_hash"], user["password_salt"] = _hash_password(password)
+                data["user"] = user
+                _save_auth_data(data)
+            except Exception as exc:
+                logger.warning("Password hash migration deferred: %s", exc)
         return create_token(username, expiry_seconds)
     return None
 
@@ -671,6 +740,11 @@ def _resolve_client_ip(request: Request) -> str:
     trusted_proxies. XFF is parsed right-to-left, skipping
     trusted IPs.
     """
+    managed_ip = request.scope.get("fnos_managed_client_ip")
+    if managed_ip is not None:
+        normalized = _normalize_ip(managed_ip)
+        if normalized is not None:
+            return normalized
     direct_raw = request.client.host if request.client else ""
     direct_ip = _normalize_ip(direct_raw) or direct_raw
 
@@ -787,6 +861,20 @@ class AuthMiddleware(BaseHTTPMiddleware):
         entry = await intercept(request, call_next)
         if entry is not None:
             return entry
+        if (
+            request.method == "POST"
+            and get_route_path(request.scope) == "/api/auth/register"
+            and not has_registered_users()
+            and not runtime_token_matches(
+                os.environ.get("QWENPAW_FNOS_INIT_TOKEN", ""),
+                request.headers.get("x-fnos-entry-init-token", ""),
+            )
+        ):
+            return Response(
+                content='{"detail":"Registration requires the fnOS administrator channel"}',
+                status_code=403,
+                media_type="application/json",
+            )
         if self._should_skip_auth(request):
             return await call_next(request)
 
@@ -827,12 +915,13 @@ class AuthMiddleware(BaseHTTPMiddleware):
             request.method == "OPTIONS"
             or path in _PUBLIC_PATHS
             or any(path.startswith(p) for p in _PUBLIC_PREFIXES)
-            or not path.startswith("/api/")
         ):
             return True
 
         if request.scope.get('fnos_native_proxy'):
             return False  # A forwarded visitor is not the local supervisor.
+        if not path.startswith("/api/"):
+            return request.method in {"GET", "HEAD"}
         cfg, _ = _get_config_cached()
         allowed = cfg.security.allow_no_auth_hosts
         client_ip = resolve_client_ip(request)
@@ -864,7 +953,18 @@ class AuthMiddleware(BaseHTTPMiddleware):
         conn = request.headers.get("connection", "")
         if "upgrade" in conn.lower():
             return request.query_params.get("token")
-        return request.query_params.get("token") or None
+        if request.method in {"GET", "HEAD"}:
+            path = get_route_path(request.scope)
+            if path.startswith("/api/files/preview/"):
+                return request.cookies.get("qwenpaw_preview")
+            accept = request.headers.get("accept", "")
+            streaming = any(
+                item.split(";", 1)[0].strip().lower() == "text/event-stream"
+                for item in accept.split(",")
+            )
+            if streaming:
+                return request.query_params.get("token")
+        return None
 
 
 class RuntimeBoundaryMiddleware:

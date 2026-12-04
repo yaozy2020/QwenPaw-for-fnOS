@@ -76,8 +76,7 @@ def reset_existing_password(password):
         return 409
     user = data['user']
     if (not isinstance(user, dict) or not valid_owner(user.get('username'))
-            or not re.fullmatch(r'[0-9a-f]{64}', user.get('password_hash', ''))
-            or not re.fullmatch(r'[0-9a-f]{32}', user.get('password_salt', ''))):
+            or not auth.password_record_valid(user)):
         return 503
     try:
         if read_owner() != user['username']:
