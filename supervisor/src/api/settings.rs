@@ -457,6 +457,7 @@ mod tests {
         let snapshot_state = state.clone();
         let snapshot =
             tokio::task::spawn_blocking(move || crate::api::render_snapshot(&snapshot_state));
+        tokio::task::yield_now().await;
         auth_started_rx
             .recv_timeout(Duration::from_secs(2))
             .unwrap();
