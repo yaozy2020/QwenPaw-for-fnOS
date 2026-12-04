@@ -94,6 +94,25 @@ fn request(
     request
 }
 
+fn chown_fixture_to_package(root: &Path) {
+    if unsafe { libc::geteuid() } != 0 {
+        return;
+    }
+    fn visit(path: &Path) {
+        let metadata = fs::symlink_metadata(path).unwrap();
+        if !metadata.file_type().is_symlink() {
+            let native = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+            assert_eq!(unsafe { libc::chown(native.as_ptr(), 1000, 1000) }, 0);
+        }
+        if metadata.is_dir() {
+            for entry in fs::read_dir(path).unwrap() {
+                visit(&entry.unwrap().path());
+            }
+        }
+    }
+    visit(root);
+}
+
 fn fixture(label: &str) -> (TestDir, AppState, Router) {
     let dir = TestDir::new(label);
     let mut state = dir.state(free_port());
@@ -3807,6 +3826,7 @@ fn shutdown_timeout_stops_kernel_even_while_an_operation_is_unsettled() {
     let supervisor_port = supervisor_reservation.local_addr().unwrap().port();
     let binary = std::env::current_exe().unwrap();
     drop(supervisor_reservation);
+    chown_fixture_to_package(&dir.0);
     let mut child_command = if unsafe { libc::geteuid() } == 0 {
         let mut command = Command::new("setpriv");
         command.args(["--reuid", "1000", "--regid", "1000", "--clear-groups", &binary.to_string_lossy()]);
@@ -3890,6 +3910,7 @@ fn shutdown_timeout_stops_kernel_even_while_an_operation_is_unsettled() {
     }
     let fifo = std::ffi::CString::new(ui.as_os_str().as_encoded_bytes()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    chown_fixture_to_package(&dir.0);
     let operation_pending = |operation: &TcpStream| {
         let mut response = [0; 1024];
         match operation.peek(&mut response) {
@@ -4023,6 +4044,7 @@ fn assert_web_proxy_startup(
     let supervisor_reservation = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let supervisor_port = supervisor_reservation.local_addr().unwrap().port();
     let binary = std::env::current_exe().unwrap();
+    chown_fixture_to_package(&dir.0);
     let mut command = if unsafe { libc::geteuid() } == 0 {
         let mut command = Command::new("setpriv");
         command.args(["--reuid", "1000", "--regid", "1000", "--clear-groups", &binary.to_string_lossy()]);

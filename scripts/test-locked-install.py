@@ -16,9 +16,9 @@ contract.VERSIONS = (VERSION,)
 
 
 def main():
-    work_parent = ROOT / "build/qp"
+    work_parent = ROOT / "build/q"
     work_parent.mkdir(parents=True, exist_ok=True)
-    root = Path(tempfile.mkdtemp(prefix="qp-locked-", dir=work_parent))
+    root = Path(tempfile.mkdtemp(prefix="l-", dir=work_parent))
     server = None
     supervisor = None
     try:
