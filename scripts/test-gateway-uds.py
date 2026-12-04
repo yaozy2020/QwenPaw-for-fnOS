@@ -64,10 +64,16 @@ def process_info(pid):
     try:
         raw = Path(f"/proc/{pid}/stat").read_text()
         fields = raw[raw.rfind(")") + 2:].split()
-        exe = os.readlink(f"/proc/{pid}/exe")
+        argv = Path(f"/proc/{pid}/cmdline").read_bytes()
+        try:
+            exe = os.readlink(f"/proc/{pid}/exe")
+        except PermissionError:
+            arguments = argv.split(b"\0")
+            exe = os.fsdecode(arguments[0])
+            if Path(exe).name in {"sh", "bash", "dash", "python", "python3", "python3.11"} and len(arguments) > 1:
+                exe = os.fsdecode(arguments[1])
         status = Path(f"/proc/{pid}/status").read_text()
         uid = next(line for line in status.splitlines() if line.startswith("Uid:")).split()[2]
-        argv = Path(f"/proc/{pid}/cmdline").read_bytes()
         current = Path(f"/proc/{pid}/stat").read_text()
         current_fields = current[current.rfind(")") + 2:].split()
         if fields[19] != current_fields[19]:
@@ -118,9 +124,10 @@ def process_tree(pid):
     return tuple(sorted(processes[child]["identity"] for child in selected if child in processes))
 
 
-def service_manager_identities(binary):
+def service_manager_identities(binary, expected_uid=None):
     executable = str(binary)
     expected_argv = [os.fsencode(executable), b"serve"]
+    expected_uid = os.geteuid() if expected_uid is None else expected_uid
     identities = []
     for entry in Path("/proc").iterdir():
         if not entry.name.isdigit():
@@ -132,7 +139,7 @@ def service_manager_identities(binary):
         if argv and argv[-1] == b"":
             argv.pop()
         if argv == expected_argv:
-            require(info["uid"] == os.geteuid(), f"fixture manager euid changed: {info['identity']!r}")
+            require(info["uid"] == expected_uid, f"fixture manager euid changed: {info['identity']!r}")
             identities.append(info["identity"])
     return tuple(sorted(identities))
 
@@ -276,6 +283,7 @@ class Fixture:
         self.log = None
         self.owned = set()
         self.ports = []
+        self.service_uid = 1000 if os.geteuid() == 0 else os.geteuid()
         for name in ("home", "var", "etc", "share", "tmp", "helpers",
                      "target/www/assets", "target/ui", "target/bin"):
             (root / name).mkdir(parents=True, exist_ok=True)
@@ -324,6 +332,21 @@ class Fixture:
         reservation.bind(("127.0.0.1", 0))
         self.ports.append(reservation)
         return reservation.getsockname()[1]
+
+    def service_command(self, *arguments):
+        argv = [str(self.binary), *arguments]
+        if os.geteuid() == 0:
+            return ["setpriv", "--reuid", str(self.service_uid), "--regid", str(self.service_uid), "--clear-groups", *argv]
+        return argv
+
+    def prepare_service_ownership(self):
+        if os.geteuid() != 0:
+            return
+        for path in (self.root, *self.root.rglob("*")):
+            if path != self.gateway and not path.is_symlink():
+                info = path.lstat()
+                if (info.st_uid, info.st_gid) != (self.service_uid, self.service_uid):
+                    os.chown(path, self.service_uid, self.service_uid)
 
     def install_runtime(self):
         require(self.process is None, "runtime fixture must be prepared before supervisor start")
@@ -378,18 +401,22 @@ class Fixture:
         env = dict(self.env)
         if gateway is not None:
             env["QWENPAW_GATEWAY_SOCKET"] = str(gateway)
+        if arguments[0] == "service" and arguments[1] in ("start", "stop", "restart"):
+            self.prepare_service_ownership()
         argv = [str(self.binary), *arguments]
-        worker = subprocess.Popen(argv, env=env, cwd=self.root, stdin=subprocess.DEVNULL,
+        worker = subprocess.Popen(self.service_command(*arguments), env=env, cwd=self.root, stdin=subprocess.DEVNULL,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         identity = None
         deadline = time.monotonic() + timeout
         try:
             while True:
                 info = process_info(worker.pid)
+                if info is not None and info["identity"][2] == "/usr/bin/setpriv":
+                    info = None
                 if info is not None and info["state"] not in ("Z", "X") and info["argv"]:
                     require(info["identity"][2] == str(self.binary),
                             f"CLI executable identity mismatch: {info['identity']!r}")
-                    require(info["uid"] == os.geteuid(), "CLI euid identity mismatch")
+                    require(info["uid"] == self.service_uid, "CLI euid identity mismatch")
                     if identity is None:
                         identity = info["identity"]
                         self.owned.add(identity)
@@ -412,7 +439,7 @@ class Fixture:
                             require(child["parent"] in (worker.pid, os.getpid())
                                     and child["argv"].split(b"\0")[:-1] == [os.fsencode(self.binary), b"serve"],
                                     "service child ancestry/argv mismatch")
-                            require(child["uid"] == os.geteuid(), "service child euid mismatch")
+                            require(child["uid"] == self.service_uid, "service child euid mismatch")
                             require(self.identity in (None, candidate), "service start spawned multiple managers")
                             if self.identity is None:
                                 self.identity = candidate
@@ -449,7 +476,8 @@ class Fixture:
         for reservation in self.ports[:2]:
             reservation.close()
         self.log = self.log_path.open("ab")
-        self.process = subprocess.Popen([str(self.binary), "serve"], env=self.env, cwd=self.root,
+        self.prepare_service_ownership()
+        self.process = subprocess.Popen(self.service_command("serve"), env=self.env, cwd=self.root,
                                         stdout=self.log, stderr=self.log, start_new_session=True)
 
         def capture():
@@ -458,6 +486,7 @@ class Fixture:
             info = process_info(self.process.pid)
             if info is None or info["identity"][2] != str(self.binary):
                 return False
+            require(info["uid"] == self.service_uid, "supervisor euid identity mismatch")
             self.identity = info["identity"]
             if self.identity not in self.owned:
                 print(f"REGISTER supervisor={self.identity!r}", flush=True)
@@ -492,16 +521,19 @@ class Fixture:
         for reservation in self.ports[:2]:
             reservation.close()
         self.log = self.log_path.open("ab")
-        self.process = subprocess.Popen([str(self.binary), "serve"], env=self.env, cwd=self.root,
+        self.prepare_service_ownership()
+        self.process = subprocess.Popen(self.service_command("serve"), env=self.env, cwd=self.root,
                                         stdout=self.log, stderr=self.log, start_new_session=True)
         deadline = time.monotonic() + timeout
         timed_out = False
         while self.process.poll() is None:
             info = process_info(self.process.pid)
+            if info is not None and info["identity"][2] == "/usr/bin/setpriv":
+                info = None
             if info is not None and info["state"] not in ("Z", "X"):
                 require(info["identity"][2] == str(self.binary),
                         f"failed-start executable identity mismatch: {info['identity']!r}")
-                require(info["uid"] == os.geteuid(), "failed-start euid identity mismatch")
+                require(info["uid"] == self.service_uid, "failed-start euid identity mismatch")
                 if self.identity is None:
                     self.identity = info["identity"]
                     self.owned.add(self.identity)
@@ -543,7 +575,7 @@ class Fixture:
         require(stat.S_ISSOCK(gateway.st_mode) and stat.S_ISSOCK(control.st_mode), "listeners must be real Unix sockets")
         require((gateway.st_dev, gateway.st_ino) != (control.st_dev, control.st_ino), "gateway reused private control UDS")
         require(stat.S_IMODE(control.st_mode) == 0o600, f"private control mode changed: {oct(control.st_mode)}")
-        require(control.st_uid == os.geteuid(), "private control socket owner mismatch")
+        require(control.st_uid == self.service_uid, "private control socket owner mismatch")
         require(stat.S_IMODE((self.root / "var/supervisor-token").stat().st_mode) == 0o600, "private token is not 0600")
 
     def csrf(self):
@@ -758,7 +790,7 @@ class GatewayUDSTests(unittest.TestCase):
             self.assertFalse(path.exists(), f"service stop left {path.name}")
         control = f.control.lstat()
         self.assertTrue(stat.S_ISSOCK(control.st_mode), "stop must not unlink the separate private control socket")
-        self.assertEqual((stat.S_IMODE(control.st_mode), control.st_uid), (0o600, os.geteuid()))
+        self.assertEqual((stat.S_IMODE(control.st_mode), control.st_uid), (0o600, f.service_uid))
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as private:
             with self.assertRaises(OSError):
                 private.connect(str(f.control))
@@ -785,14 +817,14 @@ class GatewayUDSTests(unittest.TestCase):
 
         def assert_stopped(identity):
             self.assertFalse(alive(identity))
-            self.assertEqual(service_manager_identities(f.binary), ())
+            self.assertEqual(service_manager_identities(f.binary, f.service_uid), ())
             with self.assertRaises(ChildProcessError):
                 os.waitpid(identity[0], os.WNOHANG)
             for path in (f.gateway, f.root / "var/supervisor.pid", f.root / "var/supervisor.pid.starttime"):
                 self.assertFalse(path.exists(), f"service stop left {path.name}")
             control = f.control.lstat()
             self.assertTrue(stat.S_ISSOCK(control.st_mode), "stop must retain the private control socket")
-            self.assertEqual((stat.S_IMODE(control.st_mode), control.st_uid), (0o600, os.geteuid()))
+            self.assertEqual((stat.S_IMODE(control.st_mode), control.st_uid), (0o600, f.service_uid))
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as private:
                 with self.assertRaises(OSError):
                     private.connect(str(f.control))
@@ -802,7 +834,7 @@ class GatewayUDSTests(unittest.TestCase):
 
         f.start_service()
         first_identity = f.identity
-        self.assertEqual(service_manager_identities(f.binary), (first_identity,))
+        self.assertEqual(service_manager_identities(f.binary, f.service_uid), (first_identity,))
         self.assertTrue(alive(sentinel_identity))
         f.check_private()
 
@@ -812,7 +844,7 @@ class GatewayUDSTests(unittest.TestCase):
         self.assertIn(f"already ready (pid {first_identity[0]})", started["stdout"])
         self.assertEqual(f.identity, first_identity)
         self.assertEqual(f.snapshot(), before, "idempotent start changed the manager")
-        self.assertEqual(service_manager_identities(f.binary), (first_identity,),
+        self.assertEqual(service_manager_identities(f.binary, f.service_uid), (first_identity,),
                          "repeated service start spawned or replaced a manager")
         f.check_private()
 
@@ -841,7 +873,7 @@ class GatewayUDSTests(unittest.TestCase):
         f.start_service()
         second_identity = f.identity
         self.assertNotEqual(second_identity, first_identity, "restart reused the old manager identity")
-        self.assertEqual(service_manager_identities(f.binary), (second_identity,))
+        self.assertEqual(service_manager_identities(f.binary, f.service_uid), (second_identity,))
         f.check_private()
         response = f.request(PREFIX + "/")
         self.assertEqual(response[0], 200)
@@ -944,6 +976,7 @@ class GatewayUDSTests(unittest.TestCase):
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
             listener.bind(str(path))
             path.chmod(0o600)
+            os.chown(path, f.service_uid, f.service_uid)
             listener.listen(4)
             listener.settimeout(2)
             records = []
@@ -975,7 +1008,7 @@ class GatewayUDSTests(unittest.TestCase):
                 for pid, uid, received in records:
                     self.assertIn(pid, expected_pids, "unexpected client connected to the isolated impostor")
                     expected_pids.remove(pid)
-                    self.assertEqual(uid, os.geteuid())
+                    self.assertEqual(uid, f.service_uid)
                     f.no_token_leak(received)
                     self.assertEqual(received, b"", "readiness wrote to an unverified listener")
                 self.assertFalse(expected_pids)
@@ -1406,12 +1439,13 @@ class GatewayUDSTests(unittest.TestCase):
         f.gateway.chmod(0o600)
         original = f.gateway.lstat()
         old_inode = os.open(f.gateway, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+        os.chown(f.gateway, f.service_uid, f.service_uid)
         stale.close()
         try:
             f.start()
             current = f.gateway.lstat()
             self.assertTrue(stat.S_ISSOCK(current.st_mode))
-            self.assertEqual(current.st_uid, os.geteuid())
+            self.assertEqual(current.st_uid, f.service_uid)
             self.assertNotEqual((current.st_dev, current.st_ino), (original.st_dev, original.st_ino))
             self.assertEqual(response_json(f.request(API + "/status"))["success"], True)
             f.stop()
@@ -1462,7 +1496,7 @@ class GatewayUDSTests(unittest.TestCase):
         except OSError as error:
             self.skipTest(f"platform cannot create a socket with an unmapped foreign owner: {error}")
         original = f.gateway.lstat()
-        self.assertNotEqual(original.st_uid, os.geteuid())
+        self.assertNotEqual(original.st_uid, f.service_uid)
         self.assertNotEqual(f.expect_start_failure(), 0)
         self.assert_failed_start_left_no_manager(f)
         current = f.gateway.lstat()
@@ -1496,7 +1530,7 @@ class GatewayUDSTests(unittest.TestCase):
         kernel_info = process_info(kernel_pid)
         self.assertIsNotNone(kernel_info, "running kernel PID was not visible in /proc")
         kernel_identity = kernel_info["identity"]
-        self.assertEqual(kernel_info["uid"], os.geteuid())
+        self.assertEqual(kernel_info["uid"], f.service_uid)
         self.assertTrue(Path(kernel_identity[2]).is_relative_to(f.root), kernel_identity)
         f.remember_tree()
         self.assertIn(kernel_identity, f.owned)

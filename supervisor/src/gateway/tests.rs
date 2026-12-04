@@ -3807,7 +3807,14 @@ fn shutdown_timeout_stops_kernel_even_while_an_operation_is_unsettled() {
     let supervisor_port = supervisor_reservation.local_addr().unwrap().port();
     let binary = std::env::current_exe().unwrap();
     drop(supervisor_reservation);
-    let child = Command::new(&binary)
+    let mut child_command = if unsafe { libc::geteuid() } == 0 {
+        let mut command = Command::new("setpriv");
+        command.args(["--reuid", "1000", "--regid", "1000", "--clear-groups", &binary.to_string_lossy()]);
+        command
+    } else {
+        Command::new(&binary)
+    };
+    let child = child_command
         .args([
             "--exact",
             "gateway::tests::shutdown_timeout_stops_kernel_even_while_an_operation_is_unsettled",
@@ -4016,7 +4023,13 @@ fn assert_web_proxy_startup(
     let supervisor_reservation = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let supervisor_port = supervisor_reservation.local_addr().unwrap().port();
     let binary = std::env::current_exe().unwrap();
-    let mut command = Command::new(&binary);
+    let mut command = if unsafe { libc::geteuid() } == 0 {
+        let mut command = Command::new("setpriv");
+        command.args(["--reuid", "1000", "--regid", "1000", "--clear-groups", &binary.to_string_lossy()]);
+        command
+    } else {
+        Command::new(&binary)
+    };
     command
         .args([
             "--exact",

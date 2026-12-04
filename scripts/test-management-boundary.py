@@ -727,7 +727,6 @@ GATEWAY_ONLY_FILES = (
     "build.sh",
     "scripts/lint.sh",
     ".github/workflows/ci.yml",
-    ".github/workflows/release.yml",
     "web/package.json",
     "web/playwright.config.ts",
     "web/e2e/run.mjs",

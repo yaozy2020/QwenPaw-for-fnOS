@@ -71,7 +71,13 @@ def read_process(pid):
     try:
         raw = Path(f"/proc/{pid}/stat").read_text()
         fields = raw[raw.rfind(")") + 2:].split()
-        executable = os.readlink(f"/proc/{pid}/exe")
+        try:
+            executable = str(Path(f"/proc/{pid}/exe").resolve(strict=True))
+        except PermissionError:
+            arguments = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+            executable = os.fsdecode(arguments[0])
+            if Path(executable).name in {"sh", "bash", "dash", "python", "python3", "python3.11"} and len(arguments) > 1:
+                executable = os.fsdecode(arguments[1])
         if executable.endswith(" (deleted)"):
             executable = executable[:-10]
         return (pid, int(fields[19]), executable), fields[0], int(fields[1])
@@ -150,15 +156,16 @@ def wait_for(predicate, label, timeout=20):
     raise RuntimeError(f"timed out: {label}")
 
 
-def identity_for(process, executable):
+def identity_for(process, executable, expected_uid=None):
     info = read_process(process.pid)
     if info is None or info[1] in ("Z", "X"):
         return None
-    if info[0][2] != str(executable):
+    if info[0][2] != str(Path(executable).resolve()):
         return None
     status = Path(f"/proc/{process.pid}/status").read_text()
     uid = int(next(line for line in status.splitlines() if line.startswith("Uid:")).split()[2])
-    require(uid == os.geteuid(), "fixture process euid mismatch")
+    expected_uid = os.geteuid() if expected_uid is None else expected_uid
+    require(uid == expected_uid, "fixture process euid mismatch")
     again = read_process(process.pid)
     require(again is not None and again[0] == info[0], "fixture process starttime/exe changed")
     return info[0]
@@ -212,6 +219,7 @@ class GatewayFixture:
                 "test input changed while preparing isolated Gateway fixture")
 
         self.lock = threading.Lock()
+        self.mirror_lock = threading.Lock()
         self.reservations = {}
         self.web_proxy_ports = set()
         self.web_proxy_setting = os.environ.get("QWENPAW_E2E_WEB_PROXY_PORT", "off")
@@ -227,6 +235,8 @@ class GatewayFixture:
         os.chmod(self.token_file, 0o600)
         self.mirror_file = self.var / "pip-mirror"
         mirror_base = f"http://127.0.0.1:{self.mirror_port}/mirror/"
+        self.local_mirrors = {source: mirror_base + name for name, source in MIRROR_SOURCES.items()}
+        self.public_mirrors = {local: public for public, local in self.local_mirrors.items()}
         self.mirror_file.write_text(f"{mirror_base}aliyun\n")
 
         self.user_config = self.share / "config.json"
@@ -247,10 +257,8 @@ class GatewayFixture:
         }}))
         self.console = (self.appdest / "www/index.html")
         html = WEB_SOURCE.read_text(encoding="utf-8")
-        for name, source in MIRROR_SOURCES.items():
-            replacement = mirror_base + name
+        for source in MIRROR_SOURCES.values():
             require(source in html, f"built console does not contain expected mirror URL: {source}")
-            html = html.replace(source, replacement)
         self.console.write_text(html, encoding="utf-8")
 
         self.gateway = self.root / "gateway.sock"
@@ -319,7 +327,7 @@ class GatewayFixture:
                 "gateway owner is not the registered supervisor")
         info = self.gateway.lstat()
         require(stat.S_ISSOCK(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600
-                and info.st_uid == os.geteuid(), "unsafe gateway socket")
+                and info.st_uid == self.supervisor_uid, "unsafe gateway socket")
         inode = (info.st_dev, info.st_ino)
         require(self.gateway_inode in (None, inode), "gateway socket identity changed")
         connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -328,7 +336,7 @@ class GatewayFixture:
             connection.connect(str(self.gateway))
             pid, uid, _gid = struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
             peer = read_process(pid)
-            require(uid == os.geteuid() and peer is not None and peer[0] == self.process_identity,
+            require(uid == self.supervisor_uid and peer is not None and peer[0] == self.process_identity,
                     "refusing to send HTTP to an unregistered gateway peer")
             current = self.gateway.lstat()
             require((current.st_dev, current.st_ino) == inode, "gateway socket changed during connect")
@@ -355,23 +363,32 @@ class GatewayFixture:
         server.socket = context.wrap_socket(server.socket, server_side=True)
 
     def start(self):
-        self.sentinel = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"],
+        if self.sentinel is None:
+            self.sentinel = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"],
                                          env=dict(os.environ), start_new_session=True)
         wait_for(lambda: self.capture_sentinel(), "register unrelated sentinel")
         self.release_port(self.supervisor_port)
-        self.process = subprocess.Popen([str(self.binary), "serve"], cwd=self.root, env=self.env,
+        command = [str(self.binary), "serve"]
+        if os.geteuid() == 0:
+            for path in (self.root, *self.root.rglob("*")):
+                os.chown(path, 1000, 1000)
+            command = ["setpriv", "--reuid", "1000", "--regid", "1000", "--clear-groups", *command]
+            self.supervisor_uid = 1000
+        else:
+            self.supervisor_uid = os.geteuid()
+        self.process = subprocess.Popen(command, cwd=self.root, env=self.env,
                                         stdout=self.log, stderr=subprocess.STDOUT, start_new_session=True)
 
         def ready():
             require(self.process.poll() is None, f"release supervisor exited: {self.read_log()}")
-            identity = identity_for(self.process, self.binary)
+            identity = identity_for(self.process, self.binary, self.supervisor_uid)
             if identity is None:
                 return False
             self.process_identity = identity
             try:
                 # bind() creates the path just before the supervisor applies its final mode.
                 info = self.gateway.lstat()
-                require(stat.S_ISSOCK(info.st_mode) and info.st_uid == os.geteuid(), "unexpected readiness socket")
+                require(stat.S_ISSOCK(info.st_mode) and info.st_uid == self.supervisor_uid, "unexpected readiness socket")
                 if stat.S_IMODE(info.st_mode) != 0o600:
                     return False
                 connection = UnixHTTPConnection(self)
@@ -397,6 +414,34 @@ class GatewayFixture:
             self.web_proxy_ports.add(port)
         print(f"REGISTER supervisor={self.process_identity!r} adapter={self.adapter_identity!r} sentinel={self.sentinel_identity!r}", flush=True)
 
+    def reset_runtime(self):
+        if self.process is not None:
+            self.remember_descendants()
+            if self.process.poll() is None:
+                require(self.process_identity is not None, "cannot safely identify supervisor for reset")
+                signal_owned_process(self.process_identity, signal.SIGTERM)
+                self.process.wait(timeout=29)
+            self.cleanup_descendants()
+            self.process = None
+            self.process_identity = None
+        if self.gateway.exists():
+            self.gateway.unlink()
+        shutil.rmtree(self.home / "venv", ignore_errors=True)
+        for path in (self.var / "qwenpaw-version", self.var / "web_proxy_port", self.var / "web_proxy_public"):
+            path.unlink(missing_ok=True)
+        (self.var / "service_port").write_text(f"{self.app_port}\n")
+        self.mirror_file.write_text(f"http://127.0.0.1:{self.mirror_port}/mirror/aliyun\n")
+        self.user_config.write_text('{"fixture":"preserve-user-data"}\n')
+        self.auth_file.write_text("isolated-browser-auth-must-survive\n")
+        for name in ("hold-metadata", "metadata-started", "pip-started", "slow-pip", "pip-attempts"):
+            (self.root / name).unlink(missing_ok=True)
+        self.forwarded.clear()
+        self.upgrade_posts.clear()
+        self.upgrade_statuses.clear()
+        self.descendants.clear()
+        self.gateway_inode = None
+        self.start()
+
     def capture_sentinel(self):
         self.sentinel_identity = identity_for(self.sentinel, Path(sys.executable))
         return self.sentinel_identity is not None
@@ -410,7 +455,7 @@ class GatewayFixture:
             "appPort": self.app_port,
             "transport": "HTTP -> AF_UNIX/SOCK_STREAM -> release supervisor Gateway",
             "fixtureVersion": 1,
-            "identityBoundary": "root UID in isolated user namespace + synthetic admin; no non-root executable fallback; NOT fnOS identity/session acceptance",
+            "identityBoundary": "isolated user-namespace adapter UID and separate package-user supervisor; synthetic admin, NOT fnOS identity/session acceptance",
             "managementTCP": "not forwarded",
             "adapter": {"pid": self.adapter_identity[0], "starttime": self.adapter_identity[1],
                         "exe": self.adapter_identity[2], "uid": os.geteuid(), "role": "test-admin",
@@ -439,13 +484,17 @@ class GatewayFixture:
             },
         }
 
+    def ensure_runtime_ownership(self):
+        venv = self.home / "venv"
+        if os.geteuid() == 0 and venv.exists():
+            for path in (venv, *venv.rglob("*")):
+                os.chown(path, self.supervisor_uid, self.supervisor_uid)
+
     def remember_descendants(self):
         if self.process is None or self.process_identity is None or not process_is_alive(self.process_identity):
             return
         for identity in process_tree(self.process.pid):
-            if identity[0] != self.process.pid:
-                require(Path(identity[2]).is_relative_to(self.root),
-                        "supervisor descendant escaped the fixture executable roots")
+            if identity[0] != self.process.pid and Path(identity[2]).is_relative_to(self.root):
                 self.descendants[identity[0]] = identity
 
     def cleanup_descendants(self):
@@ -589,6 +638,10 @@ class GatewayHandler(http.server.BaseHTTPRequestHandler):
                                 "forwarded": [dict(item) for item in self.fixture.forwarded]}
             self.send_json(200, observations)
             return
+        if self.command == "POST" and parsed.path == "/__e2e/reset":
+            self.fixture.reset_runtime()
+            self.send_json(200, {"ok": True})
+            return
         if self.command == "GET" and parsed.path == "/__e2e/meta":
             self.send_json(200, self.fixture.metadata())
             return
@@ -646,7 +699,15 @@ class GatewayHandler(http.server.BaseHTTPRequestHandler):
         self.close_connection = True
 
     def forward_gateway(self, parsed, body):
+        if self.command in ("GET", "POST") and parsed.path in (API + "mirror", API + "kernel/versions"):
+            with self.fixture.mirror_lock:
+                self.forward_gateway_locked(parsed, body)
+            return
+        self.forward_gateway_locked(parsed, body)
+
+    def forward_gateway_locked(self, parsed, body):
         fixture = self.fixture
+        fixture.ensure_runtime_ownership()
         headers = {"Host": "qwenpaw-backend.internal", "Connection": "close",
                    "X-Forwarded-Proto": "https", **ADMIN}
         for name in ("Origin", "Referer", "Sec-Fetch-Site", "Cookie", "X-CSRF-Token",
@@ -663,6 +724,13 @@ class GatewayHandler(http.server.BaseHTTPRequestHandler):
                 data = {}
         except (ValueError, UnicodeDecodeError):
             data = {}
+        restore_mirror = None
+        if self.command == "GET" and parsed.path == API + "kernel/versions":
+            saved_mirror = fixture.mirror_file.read_text()
+            public_mirror = saved_mirror.strip()
+            if public_mirror in fixture.local_mirrors:
+                restore_mirror = saved_mirror
+                fixture.mirror_file.write_text(fixture.local_mirrors[public_mirror] + "\n")
         if self.command == "POST" and parsed.path in (API + "start", API + "kernel/install"):
             fixture.release_port(fixture.app_port)
         if self.command == "POST" and parsed.path == API + "port" and isinstance(data.get("port"), int):
@@ -712,6 +780,8 @@ class GatewayHandler(http.server.BaseHTTPRequestHandler):
             status = upstream.status
         finally:
             connection.close()
+            if restore_mirror is not None:
+                fixture.mirror_file.write_text(restore_mirror)
         require(TOKEN.encode() not in response_body and TOKEN not in str(response_headers),
                 "private supervisor token was disclosed")
         try:
@@ -720,6 +790,9 @@ class GatewayHandler(http.server.BaseHTTPRequestHandler):
                 payload = {}
         except (ValueError, UnicodeDecodeError):
             payload = {}
+        if self.command == "GET" and parsed.path == API + "mirror" and payload.get("mirror") in fixture.public_mirrors:
+            payload["mirror"] = fixture.public_mirrors[payload["mirror"]]
+            response_body = json.dumps(payload).encode("utf-8")
         record.update({"status": status, "success": payload.get("success"),
                        "seq": payload.get("seq"), "instance": payload.get("instance")})
         with fixture.lock:

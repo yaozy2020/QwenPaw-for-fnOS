@@ -16,7 +16,7 @@ contract.VERSIONS = (VERSION,)
 
 
 def main():
-    work_parent = ROOT / "build/validation/security-fixes-1.6.1"
+    work_parent = ROOT / "build/qp"
     work_parent.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="qp-locked-", dir=work_parent))
     server = None

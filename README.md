@@ -1,6 +1,6 @@
 # QwenPaw for fnOS
 
-[![Version](https://img.shields.io/badge/version-1.6.3-blue)](https://github.com/yaozy2020/QwenPaw-for-fnOS/releases)
+[![Version](https://img.shields.io/badge/version-1.6.3-blue)](https://github.com/yaozy2020/QwenPaw-for-fnOS)
 [![License](https://img.shields.io/badge/license-Apache%202.0-green)](LICENSE)
 [![fnOS](https://img.shields.io/badge/fnOS-%E2%89%A5%201.2.0800-orange)](https://www.fnnas.com/)
 
@@ -27,10 +27,9 @@
 
 ### 安装步骤
 
-1. 从 [Releases](https://github.com/yaozy2020/QwenPaw-for-fnOS/releases) 下载 `.fpk` 安装包。
-2. 在飞牛应用中心选择「手动安装」并上传文件；手机端上传受限时，可先将 `.fpk` 放入 NAS 目录，再选择「从 NAS 添加」。
-3. 按安装向导设置下载源、服务端口与日志级别。
-4. 安装完成后打开「QwenPaw 控制台」，在 **概览 → 部署版本** 中点击「检查更新」获取最近 10 个版本：
+1. 在飞牛应用中心找到 **QwenPaw** 并安装；需要安装作者提供的测试或升级包时，选择「手动安装」上传 `.fpk`，手机端也可先从 NAS 目录添加。
+2. 按安装向导设置下载源、服务端口与日志级别。
+3. 安装完成后打开「QwenPaw 控制台」，在 **概览 → 部署版本** 中点击「检查更新」获取最近 10 个版本：
    - 若下载源包含本包携带适配补丁的内核版本，控制台会标记「随包适配补丁」并预选（该标记仅表示补丁匹配，不代表官方认证或稳定性保证）。
    - 也可手动选择其他版本；未携带适配补丁的版本在确认安装前会提示飞牛桌面 Web 入口可能受影响。
    - 点击安装并等待下载依赖、安装内核与启动检查完成，之后即可点击「进入 Web 对话」。
@@ -150,7 +149,9 @@ QwenPaw 2.3.0 的插件依赖安装路径要求 `pip>=26.2.2`。1.6.0 安装器�
 
 ## 开发与验证
 
-在 GitHub 的 **Actions → CI** 中可以分别查看仓库检查、前端、Chromium Gateway、Rust 和运行时回归的结果。静态 lint 归入仓库检查；前端测试只运行一次，独立检查前端构建，生命周期和配置回归在运行时作业复用同一组 release 二进制。同一 PR 或分支的新运行取消过时的 CI，Release 仍按标签排队。五项全部通过后，`candidate` 才构建并审计未签名 FPK。需要在 fnOS 上验收该提交时，可从该次运行的 **Artifacts** 下载 `qwenpaw-candidate-<提交 SHA>`，其中包含 FPK、SHA-256 校验文件和 fnpack 工具记录，保留 14 天。
+在 GitHub 的 **Actions → CI** 中可以分别查看仓库检查、前端、Chromium Gateway、Rust 和运行时回归的结果。静态 lint 归入仓库检查；前端测试只运行一次，独立检查前端构建，生命周期和配置回归在运行时作业复用同一组 release 二进制。同一 PR 或分支的新运行取消过时的 CI。五项全部通过后，`candidate` 只构建并审计无签名 FPK，供本机复验；它不代表上架版本，也不触发发布。
+
+本应用已经在飞牛开发者中心上架。**本仓库是作者的源码与验证工作区，不提供 GitHub Release，不由 Actions 生成上架包。** 新版本由维护者在本机签名、验收后，进入开发者中心对应应用上传并提交审核。
 
 生产管理核心使用 Rust（`supervisor/`），控制台前端使用 Vue 3 + TypeScript（`web/src/`，Vite 构建时预编译为静态单页），fnOS `cmd/*` 仅作生命周期薄入口转发；QwenPaw 本体不在本仓库内。
 
@@ -191,7 +192,23 @@ bash build.sh
 
 每次运行 `build.sh` 都从飞牛开发者文档选取版本号最高的 Linux amd64 正式版 `fnpack`，从官方 CDN 下载并核对固定 SHA-256 与工具自报版本。无法确认最新版或该版本尚未录入摘要白名单时，构建在写入和执行工具前终止。工具版本、下载地址和实测 SHA-256 写入产物旁的 `.fpk.fnpack.json`。当前已核验 Linux amd64 `fnpack 1.3.4`，官方下载件 SHA-256 为 `f1c8579c161b4dea79cbe193343a32a52b238a77312c73ade7672880408a0269`，脚本另行核对此值。后续新版本须先人工核对并加入摘要白名单，不再自动执行未固定摘要的下载件。[官方下载页](https://developer.fnnas.com/docs/cli/fnpack/) · [更新日志](https://developer.fnnas.com/docs/update-log/)
 
-`bash build.sh` 默认使用 `fnpack` 已导入的开发者证书签名，也可用 `FNPACK_KEY` 和 `FNPACK_CERT` 指定私钥与证书文件。Release 从 GitHub Secrets `FNPACK_KEY_PEM` 和 `FNPACK_CERT_PEM` 读取 PEM 内容，两次构建核对相同的工具版本与摘要，对原始签名包做内容审计和整包 SHA-256 比对。本地调试和 CI 候选包使用 `FPK_MODE=debug bash build.sh`，该模式传入 `--nosign` 并对归档做可复现处理，生成 `-debug.fpk`。1.3.3 的调试包曾通过本地双构建和内容审计。1.3.4 已验证真实工具解析、签名命令可用性及完整无签名构建。生命周期薄入口审计已同步既有退出码和属主检查，1.6.1 调试包内容审计与 6 项真实篡改包拒绝检查通过。正式签名包的元数据审计尚未接入，须使用有效开发者签名包核对格式、补齐审计并验证整包可复现性；不能以调试包通过代替正式签名包验收。
+### 作者的签名与发布流程
+
+- **私钥 `developer.key` 只保存在本机，绝不放入仓库、GitHub Secrets、Actions、Issue、聊天、截图或 FPK。** 证书 `developer.crt` 含公钥，可以随签名包公开；私钥泄露后应停止签名并在开发者中心注销、重新签发，不复用原私钥。
+- 私钥放在仓库之外的专用目录并限制为仅当前用户可读写。`bash build.sh` 默认使用 `fnpack` 已导入的开发者证书签名，也可通过本机环境变量 `FNPACK_KEY` 和 `FNPACK_CERT` 指定文件路径；命令只引用路径，不把私钥内容写入命令、日志或仓库。
+- 每次上架版本都在本机构建、签名并完成包内审计、签名有效性核验和真实 fnOS 安装/升级/卸载验收，再由维护者到开发者中心提交审核。**CI 通过、无签名调试包或 GitHub 上存在 FPK 文件，都不能替代这一过程。**
+
+```bash
+# 作者本机签名与内容审计；不要把 FNPACK_* 上传到任何云端
+export FNPACK_KEY=/path/to/private/developer.key
+export FNPACK_CERT=/path/to/developer.crt
+FPK_OUT="$PWD/build/candidates/1.6.3-local-signed" bash build.sh
+
+# 本地调试（不签名、不可上架）
+FPK_MODE=debug bash build.sh
+```
+
+fnpack 连续签名生成的整包 SHA-256 可能变化，不能把“两次正式签名包字节完全一致”作为验收条件；应核对应用内容、签名元数据与签名有效性。正式签名包的审计和真机验收尚未完成，不能以调试包通过代替正式签名包验收。
 
 ## 反馈与许可证
 

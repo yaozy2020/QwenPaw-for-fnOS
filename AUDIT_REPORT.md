@@ -5,7 +5,7 @@
 
 ## 当前版本：v1.6.3
 
-- **生成时间**：2026-12-05 00:57:36 +0800
+- **生成时间**：2026-12-05 01:09:35 +0800
 - **应用名**：qwenpaw
 - **显示名**：QwenPaw
 - **依赖**：nodejs_v24:python312
@@ -20,7 +20,7 @@
 | 向导清单 | 4 个 |
 | 上游 Python 文件 | 0 个，0 行 |
 | 上游 Plugins | 0 个 .py |
-| CI Workflow | 3 个 |
+| CI Workflow | 2 个 |
 
 ## 生命周期脚本清单
 
@@ -72,8 +72,7 @@
 
 | Workflow | 触发 |
 |:---------|:-----|
-| `ci.yml` | PR、main 或手动触发完整门禁；validate/rust 通过后上传未签名候选 FPK |
-| `release.yml` | tag 或手动触发，官方最新版 fnpack 签名双构建并上传 GitHub Release |
+| `ci.yml` | PR、main 或手动触发完整门禁；五项检查通过后上传未签名候选 FPK |
 | `upstream.yml` | 每日或手动核对 PyPI stable；仅为新版创建适配 Issue，不自动修改版本钉或发布 |
 
 ## 最近发布记录

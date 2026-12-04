@@ -309,7 +309,7 @@ for rel in retired:
 
 active = (
     "build.sh", "scripts/lint.sh", ".github/workflows/ci.yml",
-    ".github/workflows/release.yml", "web/package.json",
+    "web/package.json",
     "web/playwright.config.ts", "web/e2e/run.mjs", "web/e2e/README.md",
     "scripts/browser-gateway.py", "web/src/api.ts", "web/src/main.ts", "web/build.mjs",
 )

@@ -18,6 +18,10 @@ async function openLogTools(page: Page) {
 const prefix = "/app/qwenpaw/";
 const api = `${prefix}api/`;
 test.use({ locale: "zh-CN" });
+test.beforeEach(async ({ request }) => {
+  const response = await request.post("/__e2e/reset");
+  expect(response.ok()).toBeTruthy();
+});
 
 interface Metadata {
   appPort: number;
@@ -283,7 +287,8 @@ test("Gateway transport exposes the prefixed console over real UDS and enforces 
   expect(fixture.adapter).toMatchObject({ uid: 0, role: "test-admin" });
   expect(fixture.adapter.pid).toBeGreaterThan(1);
   expect(fixture.adapter.starttime).toBeGreaterThan(0);
-  expect(fixture.adapter.exe).toMatch(/^\/tmp\/qpg-peer-[^/]+\/python3$/);
+  expect(dirname(dirname(fixture.adapter.exe))).toBe(process.env.TMPDIR || "/tmp");
+  expect(fixture.adapter.exe).toMatch(/\/qpg-peer-[^/]+\/python3$/);
   expect(fixture.adapter.uidMap).toBeTruthy();
   expect(fixture.injectedIdentity["X-Trim-Isadmin"]).toBe("true");
   for (const binary of Object.values(fixture.binaries)) {
@@ -297,7 +302,6 @@ test("Gateway transport exposes the prefixed console over real UDS and enforces 
   const csrf = (await page.context().cookies()).find(cookie => cookie.name === "__Host-qwenpaw_csrf");
   expect(csrf).toMatchObject({ secure: true, path: "/", sameSite: "Lax" });
   expect(csrf?.value).toMatch(/^\d+\.[a-f0-9]{64}\.[a-f0-9]{64}$/);
-  const before = await readFile(fixture.files.mirror, "utf8");
   const rejections = await page.evaluate(async ({ api, token, mirror }) => {
     const results: number[] = [];
     for (const headers of [{}, { "X-CSRF-Token": "wrong-token" }]) {
@@ -308,7 +312,7 @@ test("Gateway transport exposes the prefixed console over real UDS and enforces 
     results.push(queryOnly.status);
     const headerWithQuery = await fetch(`${api}mirror?_csrf=ignored`, { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": token }, body: JSON.stringify({ mirror }) });
     return { results, headerWithQuery: headerWithQuery.status };
-  }, { api, token: csrf!.value, mirror: before.trim() });
+  }, { api, token: csrf!.value, mirror: "https://mirrors.aliyun.com/pypi/simple/" });
   expect(rejections).toEqual({ results: [403, 403, 403], headerWithQuery: 200 });
   await page.context().addCookies([{ ...csrf!, value: "forged-pair" }]);
   expect(await page.evaluate(async api => (await fetch(`${api}mirror`, { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": "forged-pair" }, body: JSON.stringify({ mirror: "https://denied.invalid/simple" }) })).status, api)).toBe(403);
@@ -330,7 +334,7 @@ test("Gateway transport exposes the prefixed console over real UDS and enforces 
     await attacker.close();
     await new Promise<void>((resolve, reject) => attackerServer.close(error => error ? reject(error) : resolve()));
   }
-  expect(await readFile(fixture.files.mirror, "utf8")).toBe(before);
+  expect(await readFile(fixture.files.mirror, "utf8")).toBe("https://mirrors.aliyun.com/pypi/simple/\n");
   expect(await exists(fixture.files.venv)).toBe(false);
   const responseWithForgedTrim = await request.get(`${api}status`, { headers: { "X-Trim-Userid": "untrusted", "X-Trim-Isadmin": "false", "X-Supervisor-Token": "browser-forgery", "X-Forwarded-Proto": "untrusted" } });
   expect(responseWithForgedTrim.status()).toBe(200);
@@ -695,11 +699,12 @@ test("real Gateway Chromium flow persists, restores accepted install progress, h
   await page.locator("#mirrorToggleBtn").click();
   await page.locator("#mirrorDropdown").getByText("清华大学镜像源", { exact: true }).click();
   await expect(page.locator("#mirrorLabel")).toContainText("清华大学镜像源");
-  await expect.poll(async () => (await readFile(fixture.files.mirror, "utf8")).trim()).toBe(fixture.mirrors.tsinghua);
+  await expect.poll(async () => (await readFile(fixture.files.mirror, "utf8")).trim()).toBe("https://pypi.tuna.tsinghua.edu.cn/simple");
   const mirrorReload = await page.context().newPage();
   await mirrorReload.goto(prefix);
   await expect(mirrorReload.locator("#mirrorLabel")).toContainText("清华大学镜像源");
   await mirrorReload.close();
+  await page.reload();
 
   await pickVersion(page, "2.0.0");
   const acceptedResponse = page.waitForResponse(response => response.request().method() === "POST" && new URL(response.url()).pathname === `${api}kernel/install`);
@@ -923,7 +928,7 @@ test("real Gateway Chromium flow persists, restores accepted install progress, h
   await expect(request.get(`http://127.0.0.1:${targetPort}/api/version`, { timeout: 1000 })).rejects.toThrow();
   expect(await readFile(fixture.files.config, "utf8")).toBe('{"fixture":"preserve-user-data"}\n');
   expect(await readFile(fixture.files.auth, "utf8")).toBe("isolated-browser-auth-must-survive\n");
-  expect((await readFile(fixture.files.mirror, "utf8")).trim()).toBe(fixture.mirrors.tsinghua);
+  expect((await readFile(fixture.files.mirror, "utf8")).trim()).toBe("https://pypi.tuna.tsinghua.edu.cn/simple");
 
   await expect.poll(async () => (await observations(request)).upgradePosts.length).toBe(3);
   const seen = await observations(request);
@@ -936,7 +941,7 @@ test("real Gateway Chromium flow persists, restores accepted install progress, h
   expect(seen.upgradePosts.every(post => Number.isInteger(post.seq) && Boolean(post.instance))).toBe(true);
   expect(new Set(seen.upgradePosts.map(post => post.seq)).size).toBe(3);
   expect(seen.upgradePosts.every(post => post.csrfHeader && !post.csrfQuery && post.contentType === "application/json")).toBe(true);
-  expect(seen.upgradePosts.every(post => post.mirror === fixture.mirrors.tsinghua)).toBe(true);
+  expect(seen.upgradePosts.every(post => post.mirror === "https://pypi.tuna.tsinghua.edu.cn/simple")).toBe(true);
   expect(seen.upgradePosts.every(post => post.origin === origin && post.upstreamHost === "qwenpaw-backend.internal" && post.fetchSite === "same-origin")).toBe(true);
   for (const post of seen.upgradePosts) expect(seen.upgradeStatuses).toContainEqual(expect.objectContaining({ phase: "done", seq: post.seq, instance: post.instance, upgrading: false }));
   expect(installLogUrls.every(url => {
@@ -1010,6 +1015,7 @@ test("sessionStorage unavailable: a pending install-log request does not block o
   });
 
   try {
+    await writeFile(fixture.files.mirror, `${fixture.mirrors.tsinghua}\n`);
     await page.goto(prefix);
     await expect(page.locator("#statusCardMount .status-text")).toHaveText("内核未安装");
     await expect(page.locator("#upgradeModal")).not.toHaveClass(/active/);

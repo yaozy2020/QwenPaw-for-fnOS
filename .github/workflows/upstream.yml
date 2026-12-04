@@ -56,7 +56,7 @@ jobs:
           gh issue create --title "$title" --body-file - <<EOF
           PyPI stable 已从当前适配基线 ${CURRENT} 前进到 ${LATEST}。
 
-          这只是版本监测，不代表新版已经兼容。请核对对应上游源码提交，更新 patches/verified-version、匹配源码补丁和完整 Console 载荷，并保留旧版升级路径。CI 生成未签名候选 FPK；现有签名 Release 仍需按既定门禁单独触发。
+          这只是版本监测，不代表新版已经兼容。请核对对应上游源码提交，更新 patches/verified-version、匹配源码补丁和完整 Console 载荷，并保留旧版升级路径。CI 生成未签名候选 FPK；上架版本由作者在本机签名、验收后到开发者中心提交，不创建 GitHub Release。
 
           监测记录：${RUN_URL}
           EOF

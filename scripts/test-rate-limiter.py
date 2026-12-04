@@ -49,13 +49,13 @@ class ManagedClientIpTests(unittest.TestCase):
             node for node in tree.body
             if isinstance(node, ast.Import)
             or (isinstance(node, ast.ImportFrom)
-                and node.module in {"ipaddress", "fastapi", "starlette.datastructures", "starlette.requests", "starlette.types", "starlette.websockets"})
+                and node.module == "ipaddress")
             or (isinstance(node, (ast.Assign, ast.AnnAssign))
                 and any(isinstance(target, ast.Name) and target.id in {"_BRACKETED", "_V4_PORT", "_LOOPBACK", "_warned_untrusted_ips", "_MAX_WARN_IPS", "logger"} for target in ast.walk(node)))
             or (isinstance(node, ast.FunctionDef)
                 and node.name in {"_normalize_ip", "_parse_networks", "_ip_in_networks", "_resolve_client_ip", "is_loopback_ip", "is_trusted_proxy"})
         ]
-        cls.auth = {"__name__": "fnos_auth_client_ip_test"}
+        cls.auth = {"__name__": "fnos_auth_client_ip_test", "Request": object, "HTTPConnection": object}
         exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), "exec"), cls.auth)
         cls.auth["_get_config_cached"] = lambda: (SimpleNamespace(security=SimpleNamespace(allow_no_auth_hosts=[])), [])
 

@@ -80,7 +80,7 @@
 9. **初始化密钥缺失时被重建**：`supervisor/src/gateway/web_proxy.rs:174-183` 调 `ensure_init_token`，而 `supervisor/src/entry_login.rs:39-46` 在文件缺失时**生成并写入新值**。若内核带旧 token 运行中而 var 文件被清理，注入值与内核 env 不一致 → 注册恒 403，只能重启自愈。该路径应"缺失即 503，不创建"。新测试预置了合法文件，未覆盖缺失/模式不符/软链接分支。
 10. **新错误码未本地化**：`web_proxy_auth_required`（`supervisor/src/gateway.rs:478`、`settings.rs:257`）未登记进 `web/src/locales/en.ts` / `zh-CN.ts`（只有 `web_proxy_disabled`、`web_proxy_port_changed`），`web/src/i18n.ts:167-171` 未命中即回落原始中文 message → 英文界面显示中文，违背"后端提示本地化"交付契约。
 11. **e2e 把真实 SSE 失败吃掉**：`web/e2e/gateway.spec.ts:962-967` 的豁免按 URL 集合（`:638`/`:664` 以 `response.url()` 为键）而非"同一次请求"，同 URL 的新订阅以 `terminated unexpectedly` 失败会被放过；`:972` 还断言意外失败只允许 1 项。与 AGENTS.md"同 URL 的新订阅建连失败仍须报错"直接冲突。
-12. **CI 失败遮蔽**：`​.github/workflows/ci.yml:184-213` 只有 runtime 作业使用 `!cancelled()`；`.github/workflows/release.yml` 全 30 步无 `if:`（grep 证实）→ 前序步骤失败即跳过其余独立检查。与 AGENTS.md"不得让一个失败遮住其他独立检查"不符。
+12. **历史 CI 失败遮蔽**：当时 `.github/workflows/ci.yml` 只有 runtime 作业使用 `!cancelled()`；旧 Release 工作流全 30 步无 `if:` → 前序步骤失败即跳过其余独立检查。后续 CI 已拆分独立门禁；旧 Release 工作流已移除，GitHub 不再生成上架包。
 
 补充（前端逻辑正确性，非漏洞）：`web/src/installCoordinator.ts:106-112` 仅 `kind === "network"` 才 `progress.attach()`，`non-json`/截断响应直接 `close()` 报失败，而"响应丢失不能猜测成功"的镜像情形（后端已受理）会被误报；`web/test/` 无 installCoordinator 用例。`web/src/statusPanel.ts:108` 的 `String(data.port || 18088)` 把"后端未上报端口"显示成真实端口（SSE 路径 `statusStore.ts:37` 是严格要求）。
 
