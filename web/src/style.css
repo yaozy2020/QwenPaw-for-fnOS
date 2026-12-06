@@ -34,7 +34,7 @@
   --dur-fast: 0.16s;
   --dur-med: 0.25s;
   --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  /* 安装终端保持暗底；日志语义色由浅色日志主题覆盖 */
+  /* 服务日志的默认暗色色板；浅色主题在下方覆盖 */
   --log-info: #a6a6a6;
   --log-warn: #e8b339;
   --log-error: #ff7875;
@@ -1363,6 +1363,12 @@ html[data-theme="light"] .terminal-body { box-shadow: none; }
   line-height: 1.5;
 }
 .upgrade-terminal-body {
+  /* 安装日志始终使用暗底，语义色在此局部覆盖主题色板。 */
+  --log-info: var(--terminal-text);
+  --log-warn: #e8b339;
+  --log-error: #ff7875;
+  --log-success: #6abe39;
+  color-scheme: dark;
   background: var(--terminal-bg) !important;
   border: 1px solid var(--terminal-border);
   border-radius: 10px;

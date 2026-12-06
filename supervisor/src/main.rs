@@ -331,6 +331,30 @@ fn serve() {
         }
     }
 
+    let requested_port = cfg.listen_port;
+    let listener = match rt.block_on(tokio::net::TcpListener::bind(("127.0.0.1", requested_port))) {
+        Ok(listener) => listener,
+        Err(error)
+            if error.kind() == std::io::ErrorKind::AddrInUse
+                && std::env::var_os("SUPERVISOR_PORT").is_none() =>
+        {
+            logf(&format!(
+                "管理端口 {requested_port} 已占用，改用动态回环端口"
+            ));
+            rt.block_on(tokio::net::TcpListener::bind(("127.0.0.1", 0)))
+                .unwrap_or_else(|error| panic!("bind dynamic management port: {error}"))
+        }
+        Err(error) => panic!("bind 127.0.0.1:{requested_port}: {error}"),
+    };
+    let listen_port = listener
+        .local_addr()
+        .unwrap_or_else(|error| panic!("read management listener address: {error}"))
+        .port();
+    let port_path = crate::config::supervisor_port_path(&cfg.var_dir);
+    crate::install::atomic_write_0600(&port_path.to_string_lossy(), &format!("{listen_port}\n"))
+        .unwrap_or_else(|error| panic!("write management port: {error}"));
+    let addr = format!("127.0.0.1:{listen_port}");
+
     let core = ManagementCore {
         kernel: Arc::clone(&kernel),
         install: install.clone(),
@@ -342,7 +366,7 @@ fn serve() {
         ui_config_file: cfg.ui_config_file.clone(),
         kernel_log: cfg.kernel_log.clone(),
         operations: Arc::new(tokio::sync::Mutex::new(())),
-        supervisor_port: cfg.listen_port,
+        supervisor_port: listen_port,
     };
     let mut state = api::AppState {
         core: core.clone(),
@@ -387,10 +411,6 @@ fn serve() {
     std::thread::spawn(move || control::serve(control_listener, control_state, control_runtime));
 
     let operations_for_signal = Arc::clone(&core.operations);
-    let addr = format!("127.0.0.1:{}", cfg.listen_port);
-    let listener = rt
-        .block_on(async { tokio::net::TcpListener::bind(&addr).await })
-        .unwrap_or_else(|e| panic!("bind {addr}: {e}"));
     let rt_handle = rt.handle().clone();
     std::thread::spawn(move || {
         rt_handle.block_on(async {

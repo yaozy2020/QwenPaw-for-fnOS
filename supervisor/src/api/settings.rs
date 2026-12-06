@@ -421,11 +421,9 @@ mod tests {
         let state = dir.state(port);
         let (auth_started_tx, auth_started_rx) = std::sync::mpsc::channel();
         let (release_auth_tx, release_auth_rx) = std::sync::mpsc::channel();
-        let _server = SlowAuthServer::start(
-            crate::api::test_support::release_port_reservation(port),
-            auth_started_tx,
-            release_auth_rx,
-        );
+        let listener = crate::api::test_support::release_port_reservation(port);
+        crate::api::test_support::retain_fixture_listener(port, &listener);
+        let _server = SlowAuthServer::start(listener, auth_started_tx, release_auth_rx);
         let _kernel = KernelGuard(Arc::clone(&state.kernel));
         install_python(&dir, &state, "import time\ntime.sleep(3600)\n");
         state.kernel.spawn().unwrap();

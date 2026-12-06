@@ -58,7 +58,7 @@ async function refreshDashboard() {
       <div class="installer-summary">
         <div>
           <span>{{ t('overview.targetVersion') }}</span>
-          <strong id="overviewInstallVersion">{{ target ? `v${target}${panel.versions.isRecommended() ? ` · ${t('overview.bundledPatch')}` : ''}` : t('overview.selectVersion') }}</strong>
+          <strong id="overviewInstallVersion">{{ target ? `v${target}${panel.versions.isAdapted() ? ` · ${t('overview.bundledPatch')}` : ''}` : t('overview.selectVersion') }}</strong>
         </div>
       </div>
       <div class="installer-actions">

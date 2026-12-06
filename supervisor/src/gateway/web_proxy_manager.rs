@@ -47,7 +47,7 @@ impl WebProxyManager {
         let bound = if same_port_access_change {
             bind_after_close(requested_port, public).await
         } else {
-            bind(requested_port, public).await
+            Self::bind_with_fallback(requested_port, public).await
         };
         let (listener, port) = match bound {
             Ok(bound) => bound,

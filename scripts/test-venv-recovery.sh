@@ -585,6 +585,7 @@ run_crash_test() (
     export SUPERVISOR_PORT="$PORT_SUP"
     export TRIM_SERVICE_PORT="$PORT_KERNEL"
     export TRIM_APPDEST="$test_dir/appdest"
+    export QWENPAW_BASE_PATH_PATCH="$ROOT/patches/qwenpaw-$(<"$ROOT/patches/verified-version")-base-path"
     export SUPERVISOR_AUTOSTART=0
     export QWENPAW_WEB_PROXY_PORT=off
 

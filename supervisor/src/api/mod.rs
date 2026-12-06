@@ -297,6 +297,24 @@ pub(crate) mod test_support {
             .map(|reservation| reservation.id)
     }
 
+    pub(crate) fn is_fixture_port(port: u16) -> bool {
+        port_reservation_id(port).is_some()
+    }
+
+    pub(crate) fn retain_fixture_listener(port: u16, listener: &TcpListener) {
+        let id = port_reservation_id(port).unwrap_or_else(next_port_reservation_id);
+        port_reservations()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(
+                port,
+                PortReservation {
+                    id,
+                    listener: listener.try_clone().unwrap(),
+                },
+            );
+    }
+
     pub(crate) fn free_port() -> u16 {
         loop {
             let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -497,10 +515,13 @@ pub(crate) mod test_support {
     pub(crate) struct TestServer {
         shutdown: Arc<std::sync::atomic::AtomicBool>,
         worker: Option<std::thread::JoinHandle<()>>,
+        port: u16,
     }
 
     impl TestServer {
         pub(crate) fn from_listener(listener: TcpListener) -> Self {
+            let port = listener.local_addr().unwrap().port();
+            retain_fixture_listener(port, &listener);
             listener.set_nonblocking(true).unwrap();
             let shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let thread_shutdown = Arc::clone(&shutdown);
@@ -535,6 +556,7 @@ pub(crate) mod test_support {
             Self {
                 shutdown,
                 worker: Some(worker),
+                port,
             }
         }
     }
@@ -546,6 +568,10 @@ pub(crate) mod test_support {
             if let Some(worker) = self.worker.take() {
                 let _ = worker.join();
             }
+            port_reservations()
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .remove(&self.port);
         }
     }
 

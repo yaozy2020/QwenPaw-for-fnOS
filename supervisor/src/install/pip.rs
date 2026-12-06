@@ -136,15 +136,32 @@ where
         return;
     }
     let mut pending = Vec::new();
+    let mut discarding = false;
     let mut chunk = [0u8; 8192];
     loop {
         match reader.read(&mut chunk) {
             Ok(0) => break,
             Ok(size) => {
-                pending.extend_from_slice(&chunk[..size]);
-                while let Some(index) = pending.iter().position(|byte| *byte == b'\n') {
-                    let line = pending.drain(..=index).collect::<Vec<_>>();
-                    on_line(&line[..line.len() - 1]);
+                for part in chunk[..size].split_inclusive(|byte| *byte == b'\n') {
+                    let complete = part.ends_with(b"\n");
+                    if discarding {
+                        if complete {
+                            on_line(&pending);
+                            pending.clear();
+                            discarding = false;
+                        }
+                        continue;
+                    }
+                    let remaining = LOG_LINE_CAP.saturating_sub(pending.len());
+                    let take = remaining.min(part.len());
+                    pending.extend_from_slice(&part[..take]);
+                    if part.len() > take && !complete {
+                        discarding = true;
+                    }
+                    if complete {
+                        on_line(&pending[..pending.len() - 1]);
+                        pending.clear();
+                    }
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
@@ -205,7 +222,8 @@ impl InstallState {
             .ok_or_else(|| "安装日志路径缺少父目录".to_string())?
             .join(match tool {
                 InstallerTool::PipBootstrap => "pip-cache",
-                InstallerTool::Uv => "uv-cache",
+                // Older installs patched hardlinked cache entries in place.
+                InstallerTool::Uv => "uv-cache-v2",
             });
         let cache_dir = installer_cache_dir(&cache_dir, unsafe { libc::geteuid() })
             .map_err(|error| format!("选择安装缓存目录失败: {error}"))?;
@@ -214,7 +232,10 @@ impl InstallState {
         let mut cmd = Command::new(python);
         match tool {
             InstallerTool::PipBootstrap => {
-                cmd.arg("-m").arg("pip").args(uv_bootstrap_args());
+                let requirements = super::base_path_patch::bootstrap_lock_for(channel)?;
+                cmd.arg("-m")
+                    .arg("pip")
+                    .args(uv_bootstrap_args(&requirements));
                 if !mirror.is_empty() {
                     cmd.env("PIP_INDEX_URL", mirror);
                 }
@@ -229,6 +250,8 @@ impl InstallState {
                 cmd.args(uv_install_args(channel, requirements.as_deref()))
                     .arg("--python")
                     .arg(python)
+                    // Patch files must never share an inode with the installer cache.
+                    .env("UV_LINK_MODE", "copy")
                     .env("UV_DEFAULT_INDEX", mirror);
             }
         }
@@ -454,6 +477,23 @@ mod reader_tests {
         });
 
         assert_eq!(lines, ["queued pip output"]);
+    }
+
+    #[test]
+    fn reader_bounds_unterminated_output_without_losing_the_next_line() {
+        let mut fds = [0; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        let reader = unsafe { File::from_raw_fd(fds[0]) };
+        let mut writer = unsafe { File::from_raw_fd(fds[1]) };
+        writer.write_all(&vec![b'x'; LOG_LINE_CAP * 2]).unwrap();
+        writer.write_all(b"\nnext line\n").unwrap();
+        drop(writer);
+        let stop = AtomicBool::new(true);
+        let mut lines = Vec::new();
+        read_pipe_lines(reader, &stop, |line| lines.push(line.to_vec()));
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].len(), LOG_LINE_CAP);
+        assert_eq!(lines[1], b"next line");
     }
 
     #[test]

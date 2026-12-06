@@ -319,6 +319,7 @@ class Fixture:
         self.env = {
             "PATH": "/usr/bin:/bin", "HOME": str(root / "home"), "TMPDIR": str(root / "tmp"),
             "TRIM_APPNAME": "qwenpaw", "TRIM_APPDEST": str(self.app),
+            "QWENPAW_BASE_PATH_PATCH": str(ROOT / "patches" / f"qwenpaw-{(ROOT / 'patches/verified-version').read_text(encoding='ascii').strip()}-base-path"),
             "TRIM_PKGHOME": str(root / "home"), "TRIM_PKGVAR": str(root / "var"),
             "TRIM_PKGETC": str(root / "etc"), "TRIM_DATA_SHARE_PATHS": str(root / "share"),
             "TRIM_SERVICE_PORT": str(self.port), "SUPERVISOR_PORT": str(self.sup_port),

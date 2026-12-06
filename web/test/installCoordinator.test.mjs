@@ -20,7 +20,7 @@ function coordinatorFixture(kind) {
       selectedVersion: () => "2.3.0.post1",
       currentInstallActionKind: () => "install",
       currentRunningVersion: () => "",
-      isRecommended: () => true,
+      isAdapted: () => true,
       hasVersion: () => true,
       view: { backup: false },
     },

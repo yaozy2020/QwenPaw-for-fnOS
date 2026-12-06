@@ -18,7 +18,7 @@ from urllib.parse import urlencode
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
-from shipping_patch import shipping_patch
+from shipping_patch import shipping_patch, shipping_patches
 
 VERSION, PAYLOAD = shipping_patch()
 PREFIX = '/app/qwenpaw/web'
@@ -87,6 +87,8 @@ def migrate_in_browser(req, gw, old, password, *, recovery=False):
             page = browser.new_page()
             page.add_init_script('delete window.EventSource')
             page.goto(f'http://127.0.0.1:{server.server_port}/app/qwenpaw/#configuration')
+            if not (page.locator('html').get_attribute('lang') or '').startswith('zh'):
+                page.locator('#localeToggleBtn').click()
             if recovery:
                 button = page.get_by_role('button', name='重置 QwenPaw 管理员密码')
                 button.click()
@@ -104,9 +106,14 @@ def migrate_in_browser(req, gw, old, password, *, recovery=False):
                 with page.expect_response(lambda r: r.url.endswith('/api/entry-login/migrate') and r.request.method=='POST') as response:
                     page.get_by_role('button', name='确认迁移').click()
                 assert response.value.status == 200, response.value.status
-                expect(page.get_by_role('button', name='已切换为入口登录')).to_be_disabled()
+                expect(page.locator('#entryLoginState')).to_contain_text('使用飞牛管理员会话')
+                expect(button).to_have_count(0)
             assert page.evaluate("localStorage.getItem('qwenpaw_auth_token') === null")
             browser.close()
+        except Exception:
+            print('Admin page at failure:', page.url)
+            print(page.locator('body').inner_text())
+            raise
         finally:
             server.shutdown(); thread.join()
     print('PASS: packaged Vue admin password recovery' if recovery else 'PASS: packaged Vue gateway desktop binding')
@@ -206,8 +213,12 @@ def run(binary, wheel, panel):
                 switch='/web-proxy/use-native-login'
                 assert admin('/web-proxy/password', {'password':'fixture-value'}) == 404 and not legacy.exists(), 'new installations must not create a shell password'
                 assert admin(switch, {}) == 404
-                assert req(proxy,'GET','/')[0] == 200 and req(proxy,'GET','/api/auth/status')[0] == 200
-                assert req(proxy,'GET','/api/fixture')[0] == 401  # Registration is public; business data is not.
+                expected = 503 if panel else 200
+                assert req(proxy,'GET','/')[0] == expected and req(proxy,'GET','/api/auth/status')[0] == expected
+                # The fixture disables the native loopback allowlist. Only the public
+                # proxy is unavailable altogether before registration; local API auth still applies.
+                api_status = req(proxy,'GET','/api/fixture')[0]
+                assert api_status == (503 if panel else 401), api_status
                 assert admin('/entry-login/migrate',{'token':'invalid-fixture'})==401 and not record.exists()
                 reset = '/kernel/admin-password'
                 assert admin(reset, {'password':'fixture'}) == 409
@@ -268,6 +279,9 @@ def run(binary, wheel, panel):
                 check_native(kernel)
                 assert req(None,'GET',PREFIX+'/api/fixture',headers={**gw,'x-trim-isadmin':'false'})[0]==403
                 assert req(None,'GET',PREFIX+'/api/fixture',headers=gw)[:2]==(200,b'{"user":"owner"}')
+                for route in ('/', '/chat'):
+                    status, html, _ = req(None, 'GET', PREFIX + route, headers=gw)
+                    assert status == 200 and html.count(b'<base href="/app/qwenpaw/web/">') == 1, (route, status)
                 check_native(proxy)
                 assert req(proxy,'GET',PREFIX+'/api/fixture',headers=h)[0]==401
                 assert admin('/kernel/reset-auth',{})==404 and admin(reset,{})==400 and account_digest()==before
@@ -317,4 +331,7 @@ def run(binary, wheel, panel):
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('--binary',type=Path,required=True);p.add_argument('--wheel',type=Path,required=True)
     p.add_argument('--panel-html', type=Path, help='Exercise migration in Chromium or WebKit with the management HTML from the same FPK')
-    a=p.parse_args();run(a.binary.resolve(),a.wheel.resolve(),a.panel_html.resolve() if a.panel_html else None)
+    p.add_argument('--version', choices=dict(shipping_patches()), default=VERSION)
+    a=p.parse_args()
+    VERSION, PAYLOAD = a.version, dict(shipping_patches())[a.version]
+    run(a.binary.resolve(),a.wheel.resolve(),a.panel_html.resolve() if a.panel_html else None)

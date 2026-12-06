@@ -17,6 +17,12 @@ __pycache__/
 !.env.example
 !.env.sample
 
+# 本地签名材料
+*.key
+*.pem
+*.crt
+*.csr
+
 # 本地运行与调试数据
 .runtime/
 var/

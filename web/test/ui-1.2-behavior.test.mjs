@@ -551,6 +551,74 @@ browserTest("mobile install dialog separates task state from recent diagnostic o
   await page.screenshot({ path: join(screenshotDirectory, "install-dialog-mobile-390.png") });
 });
 
+async function assertInstallLogContrast(terminal) {
+  const samples = await terminal.evaluate(element => {
+    const channels = color => color.match(/[\d.]+/g).map(Number);
+    const luminance = rgb => {
+      const linear = rgb.map(channel => {
+        const value = channel / 255;
+        return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+      });
+      return linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722;
+    };
+    const background = channels(getComputedStyle(element).backgroundColor);
+    const backgroundLuminance = luminance(background.slice(0, 3));
+    return [...element.querySelectorAll('.log-info, .log-warn, .log-error, .log-success, .log-empty')].map(line => {
+      const color = getComputedStyle(line).color;
+      const foreground = channels(color);
+      const alpha = foreground[3] ?? 1;
+      const blended = foreground.slice(0, 3).map((channel, index) => channel * alpha + background[index] * (1 - alpha));
+      const foregroundLuminance = luminance(blended);
+      const contrast = (Math.max(foregroundLuminance, backgroundLuminance) + 0.05)
+        / (Math.min(foregroundLuminance, backgroundLuminance) + 0.05);
+      return { kind: line.className, color, contrast };
+    });
+  });
+  assert.ok(samples.length > 0, 'install terminal must render diagnostic text');
+  for (const sample of samples) {
+    assert.ok(sample.contrast >= 4.5, `${sample.kind} ${sample.color} contrast ${sample.contrast.toFixed(2)} must be at least 4.5`);
+  }
+  return samples;
+}
+
+for (const theme of ['light', 'dark']) {
+  for (const uiStyle of ['default', 'miuix']) {
+    browserTest(`install log contrast stays readable in ${theme} ${uiStyle}`, async t => {
+      const { page, state } = await fixture(t, {
+        installLogs: [],
+        initScript: ({ theme, uiStyle }) => {
+          localStorage.setItem('qwenpaw_theme_v2', theme);
+          localStorage.setItem('qwenpaw_ui_style_v1', uiStyle);
+        },
+        initScriptArgs: { theme, uiStyle },
+      });
+      await page.goto(origin + prefix);
+      await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+      await expect(page.locator('html')).toHaveAttribute('data-ui-style', uiStyle);
+      await openInstall(page);
+      const terminal = page.locator('#upTerminal');
+      await expect(terminal.locator('.log-empty')).toContainText('正在安装内核');
+      await assertInstallLogContrast(terminal);
+      state.installLogs = ['Downloaded onnxruntime', 'WARN retrying download', 'ERROR download failed', 'Successfully installed qwenpaw'];
+      await pollNow(page, state);
+      await expect(terminal.locator('.log-success')).toHaveText('Successfully installed qwenpaw');
+      const samples = await assertInstallLogContrast(terminal);
+      assert.deepEqual(samples.map(sample => sample.kind), ['log-info', 'log-warn', 'log-error', 'log-success']);
+      assert.equal(new Set(samples.map(sample => sample.color)).size, 4, 'log levels must remain distinguishable');
+      assert.equal(await terminal.evaluate(element => getComputedStyle(element).colorScheme), 'dark');
+      await page.screenshot({ path: join(screenshotDirectory, `install-log-${theme}-${uiStyle}.png`) });
+      await page.locator('#btnUpMinimize').click();
+      await page.locator('[data-section="logs"]:visible').click();
+      await expect(page.locator('#logTerminal')).toContainText('原始服务日志');
+      const palette = await page.locator('#logTerminal .log-info').evaluate(element => ({
+        local: getComputedStyle(element).getPropertyValue('--log-info').trim(),
+        theme: getComputedStyle(document.documentElement).getPropertyValue('--log-info').trim(),
+      }));
+      assert.equal(palette.local, palette.theme, 'service logs must follow the page theme');
+    });
+  }
+}
+
 browserTest("mobile running overview presents a labelled conversation action and compact metrics", async t => {
   const { page } = await fixture(t, { viewport: { width: 360, height: 800 }, status: runningStatus });
   await page.goto(origin + prefix);
@@ -1144,7 +1212,10 @@ browserTest("about dialog exposes troubleshooting and official links with native
   await expect(dialog).toBeVisible();
   await expect(dialog).toHaveJSProperty("open", true);
   await expect(dialog.locator("#aboutVersion")).toHaveText(/^当前版本 v\d+\.\d+\.\d+(?:-\d+)?$/);
-  await expect(dialog.locator(".faq details")).toHaveCount(7);
+  const patchFaq = dialog.locator(".faq details").filter({ hasText: "哪些内核版本带有飞牛统一网关补丁" });
+  await patchFaq.locator("summary").press("Enter");
+  await expect(patchFaq.locator("p")).toBeVisible();
+  await expect(patchFaq.locator("p")).toContainText(/2\.3\.0\.post1.*2\.3\.1b2.*不推荐、不预选/);
   await expect(dialog.locator(".about-links a").nth(0)).toHaveAttribute("href", "https://github.com/agentscope-ai/QwenPaw");
   await expect(dialog.locator(".about-links a").nth(1)).toHaveAttribute("href", "https://github.com/yaozy2020/QwenPaw-for-fnOS");
   for (const link of await dialog.locator(".about-links a").all()) {
@@ -1950,7 +2021,7 @@ browserTest("previously retired service ports pass validation and submit", async
     await page.locator("#customModal.active #modalConfirmBtn").click();
     await page.locator("#customModal.active #modalTitle").filter({ hasText: "修改服务端口确认" }).waitFor();
     await page.locator("#customModal.active #modalConfirmBtn").click();
-    await expect(page.locator("#toast")).toContainText(`端口已变更为 ${port}`);
+    await expect(page.locator("#toast")).toContainText("端口设置已应用，正在重启并刷新实际端口");
   }
   assert.deepEqual(state.posts.filter(post => post.path === "port").map(post => post.body.port), [19090, 19091]);
 });

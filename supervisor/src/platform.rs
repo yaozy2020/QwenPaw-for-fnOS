@@ -109,7 +109,7 @@ enum Lifecycle {
 fn install_callback(cfg: &Config, existing: bool) -> Result<(), String> {
     let port = env::var("wizard_port").unwrap_or_else(|_| "18088".into());
     let log_level = env::var("wizard_log_level").unwrap_or_default();
-    configure_patch(&port, &log_level, cfg.listen_port)?;
+    configure_patch(&port, &log_level, crate::config::current_listen_port(cfg))?;
     let mirror_seed = env::var("wizard_pypi_mirror").unwrap_or_else(|_| "aliyun".into());
     mirror_seed_if_needed(cfg, &mirror_seed)?;
     service::stop_for_reinstall(cfg)
@@ -574,6 +574,7 @@ fn secure_upgrade_permissions(
     for name in [
         "fnos-init-token",
         "supervisor-token",
+        "supervisor-port",
         "qwenpaw-version",
         "supervisor.lock",
         ".qwenpaw-lifecycle.lock",
@@ -715,6 +716,7 @@ fn secure_tree_node_with_euid(
 fn is_private_var_file(name: &str) -> bool {
     name == "fnos-init-token"
         || name == "supervisor-token"
+        || name == "supervisor-port"
         || name == "qwenpaw-version"
         || name == "supervisor-control.sock"
         || name.ends_with(".lock")
@@ -781,7 +783,7 @@ fn configure_from_environment(cfg: &Config) -> i32 {
 }
 
 fn configure(cfg: &Config, port: &str, log_level: &str) -> i32 {
-    let patch = match configure_patch(port, log_level, cfg.listen_port) {
+    let patch = match configure_patch(port, log_level, crate::config::current_listen_port(cfg)) {
         Ok(Some(patch)) => patch,
         Ok(None) => {
             log_message(cfg, "未提供 wizard_port/wizard_log_level，无需修改", false);
@@ -794,8 +796,12 @@ fn configure(cfg: &Config, port: &str, log_level: &str) -> i32 {
     };
 
     log_message(cfg, "确保监督者在线...", false);
-    if service::run(crate::cli::ServiceAction::Start, cfg) != 0 {
-        log_message(cfg, "ERROR: 监督者启动失败，配置未应用", true);
+    if let Err(error) = service::start_with_diagnostics(cfg) {
+        log_message(
+            cfg,
+            &format!("ERROR: 监督者启动失败 ({error})，配置未应用"),
+            true,
+        );
         return 1;
     }
 
@@ -1094,6 +1100,7 @@ mod tests {
         });
         let private = [
             var.join("supervisor-token"),
+            var.join("supervisor-port"),
             var.join("qwenpaw-version"),
             var.join("settings-transaction.json"),
             var.join("web-proxy-transaction.json"),

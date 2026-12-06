@@ -133,22 +133,48 @@ pub fn compatible(venv: &Path) -> bool {
     }
     let versions = [
         [
-            include_bytes!("../../patches/qwenpaw-2.3.0.post1-base-path/payload/app/fnos_entry.py").as_slice(),
-            include_bytes!("../../patches/qwenpaw-2.3.0.post1-base-path/payload/app/auth.py").as_slice(),
-            include_bytes!("../../patches/qwenpaw-2.3.0.post1-base-path/payload/app/_app.py").as_slice(),
+            include_bytes!("../../patches/qwenpaw-2.3.0.post1-base-path/payload/app/fnos_entry.py")
+                .as_slice(),
+            include_bytes!("../../patches/qwenpaw-2.3.0.post1-base-path/payload/app/auth.py")
+                .as_slice(),
+            include_bytes!("../../patches/qwenpaw-2.3.0.post1-base-path/payload/app/_app.py")
+                .as_slice(),
         ],
         [
-            include_bytes!("../../patches/qwenpaw-2.3.1b2-base-path/payload/app/fnos_entry.py").as_slice(),
-            include_bytes!("../../patches/qwenpaw-2.3.1b2-base-path/payload/app/auth.py").as_slice(),
-            include_bytes!("../../patches/qwenpaw-2.3.1b2-base-path/payload/app/_app.py").as_slice(),
+            include_bytes!("../../patches/qwenpaw-2.3.1b2-base-path/payload/app/fnos_entry.py")
+                .as_slice(),
+            include_bytes!("../../patches/qwenpaw-2.3.1b2-base-path/payload/app/auth.py")
+                .as_slice(),
+            include_bytes!("../../patches/qwenpaw-2.3.1b2-base-path/payload/app/_app.py")
+                .as_slice(),
         ],
     ];
     let files = ["fnos_entry.py", "auth.py", "_app.py"].map(|name| std::fs::read(app.join(name)));
-    versions.iter().any(|expected| {
-        files.iter().zip(expected).all(|(actual, bytes)| {
-            actual.as_ref().is_ok_and(|actual| actual.as_slice() == *bytes)
+    let previous_beta2_entry = files[0].as_ref().is_ok_and(|actual| {
+        ring::digest::digest(&ring::digest::SHA256, actual)
+            .as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+            == "d8d710885d84d0f1ed2361285e9ef280c206f72923fd5e338ef2469d378d72f1"
+    });
+    let previous_beta2 = previous_beta2_entry
+        && files[1..]
+            .iter()
+            .zip(&versions[1][1..])
+            .all(|(actual, bytes)| {
+                actual
+                    .as_ref()
+                    .is_ok_and(|actual| actual.as_slice() == *bytes)
+            });
+    previous_beta2
+        || versions.iter().any(|expected| {
+            files.iter().zip(expected).all(|(actual, bytes)| {
+                actual
+                    .as_ref()
+                    .is_ok_and(|actual| actual.as_slice() == *bytes)
+            })
         })
-    })
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -255,6 +281,40 @@ mod tests {
         )
         .unwrap();
         assert!(!compatible(&dir.0));
+    }
+
+    #[test]
+    fn compatible_accepts_beta2_before_managed_client_scope_fix() {
+        let dir = crate::api::test_support::TestDir::new("entry-login-beta2-before-scope-fix");
+        let app = dir.0.join("lib/python3.12/site-packages/qwenpaw/app");
+        std::fs::create_dir_all(&app).unwrap();
+        let payload = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../patches/qwenpaw-2.3.1b2-base-path/payload/app");
+        for name in ["auth.py", "_app.py"] {
+            std::fs::copy(payload.join(name), app.join(name)).unwrap();
+        }
+        let current = std::fs::read_to_string(payload.join("fnos_entry.py")).unwrap();
+        let previous = current
+            .replace(
+                "def _native_scope(scope):\n    headers = scope.get('headers', ())\n    native = (b'x-fnos-entry-command', b'native') in headers\n    result = dict(scope, fnos_native_proxy=native, fnos_entry=None if native else _PRIVATE)\n    result.pop('fnos_managed_client_ip', None)\n    if native:\n        managed = next((value for name, value in headers if name == b'x-fnos-managed-client-ip'), None)\n        if managed is not None:\n            try:\n                result['fnos_managed_client_ip'] = managed.decode('ascii')\n            except UnicodeDecodeError:\n                pass\n    return result\n\n\n",
+                "",
+            )
+            .replace(
+                "        await app(_native_scope(scope), receive, send)",
+                "        native = (b'x-fnos-entry-command', b'native') in scope.get('headers', ())\n        await app(dict(scope, fnos_native_proxy=native, fnos_entry=None if native else _PRIVATE), receive, send)",
+            );
+        let digest = ring::digest::digest(&ring::digest::SHA256, previous.as_bytes());
+        let digest = digest
+            .as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        assert_eq!(
+            digest,
+            "d8d710885d84d0f1ed2361285e9ef280c206f72923fd5e338ef2469d378d72f1"
+        );
+        std::fs::write(app.join("fnos_entry.py"), previous).unwrap();
+        assert!(compatible(&dir.0));
     }
 
     #[test]

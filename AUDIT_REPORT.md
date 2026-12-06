@@ -5,7 +5,7 @@
 
 ## 当前版本：v1.6.3
 
-- **生成时间**：2026-12-05 01:09:35 +0800
+- **生成时间**：2026-12-06 20:43:48 +0800
 - **应用名**：qwenpaw
 - **显示名**：QwenPaw
 - **依赖**：nodejs_v24:python312
@@ -47,11 +47,17 @@
 
 ## QwenPaw base-path 与预构建 Console 补丁载荷
 
+### QwenPaw 2.3.0.post1
+
+- 上游 PR：`#8719`（临时下游兼容，不表示上游已合并）
+- 后端及预构建 Console 差异文件：1165 个，原始数据 55,071,788 字节
+- manifest SHA256：`25e5e8c1b0b35c5abea0fc72749c4a61feb598c9a8c44ba8c55e62bda90433ae`
+
 ### QwenPaw 2.3.1b2
 
 - 上游 PR：`#8719`（临时下游兼容，不表示上游已合并）
-- 后端及预构建 Console 差异文件：952 个，原始数据 55,122,741 字节
-- manifest SHA256：`8f4090a1d73e77dd2e718ab1a05553c210d6329aaca484bc86de31ba5b8b5cb2`
+- 后端及预构建 Console 差异文件：955 个，原始数据 55,128,478 字节
+- manifest SHA256：`486a498c475732436fd3dd323e8a191e8a57892581dcaad1a92b4cece1fd0cbf`
 
 - FPK 携带后端补丁和完整预构建 Console；安装时不再下载源码或运行 npm/Vite
 

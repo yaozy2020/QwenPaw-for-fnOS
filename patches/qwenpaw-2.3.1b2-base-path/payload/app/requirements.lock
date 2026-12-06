@@ -2180,6 +2180,9 @@ platformdirs==4.14.9 \
     #   -c build/adaptation-1.6.3/constraints.txt
     #   fastmcp-slim
     #   textual
+pip==26.2.2 \
+    --hash=sha256:fd7f4dfa8190e014013b9f08f3e973f4e4c26ffd179a204895533a7254813a70
+    # via -r build/adaptation-1.6.3/requirements.in
 playwright==1.65.3 \
     --hash=sha256:2456d6192714c6ac74157beb1db37e37d760b7da087ccdd9cdd265fda3000542 \
     --hash=sha256:3d74faa13cd55a6021c79ec9c2c8e9dbc42d0189d0da33934b62ecee4c5b9ca1 \
@@ -3377,6 +3380,9 @@ urllib3==2.8.0 \
     #   -c build/adaptation-1.6.3/constraints.txt
     #   darabonba-core
     #   requests
+uv==0.13.12 \
+    --hash=sha256:b474962e22ab0a1ee00921698763df427e944c166e27b0699c7f87db4dc80f7a
+    # via -r build/adaptation-1.6.3/requirements.in
 uvicorn==0.55.0 \
     --hash=sha256:b65ae5f0f30cdcbc26a104b93d7d19723aa5f46fec3915a6c247d5795449331c \
     --hash=sha256:bee604c5af6e15fb0584913c632b222c09db1048c26fc05053203207c4b9e37d

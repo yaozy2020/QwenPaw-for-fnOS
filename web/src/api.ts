@@ -29,6 +29,8 @@ interface VersionListResponse extends ApiMessageResponse {
   versions?: VersionItem[];
   latest_stable?: string;
   recommended_version?: string | null;
+  adapted_version?: string | null;
+  adapted_versions?: string[];
   latest_beta?: string;
 }
 

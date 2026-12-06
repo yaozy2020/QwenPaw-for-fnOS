@@ -43,6 +43,29 @@ test("a version change during list loading invalidates actions for the previous 
   assert.equal(panel.currentInstallActionKind(), "downgrade");
 });
 
+test("beta adaptation is identified without becoming the default recommendation", async () => {
+  const panel = createVersionPanel({
+    currentVersion: () => "", showToast() {}, api: { versionList: async () => ({ ok: true, status: 200, data: {
+      success: true, recommended_version: null, adapted_version: "2.3.1b2",
+      adapted_versions: ["2.3.0.post1", "2.3.1b2"],
+      versions: [
+        { version: "2.3.0.post1", action: "install", is_beta: false },
+        { version: "2.3.1b2", action: "install", is_beta: true },
+      ],
+    } }) },
+  });
+  await panel.fetchVersionList();
+  assert.deepEqual(panel.view.adapted, ["2.3.0.post1", "2.3.1b2"]);
+  assert.equal(panel.view.selected, "");
+  assert.equal(panel.view.error, "");
+  assert.equal(panel.isAdapted(), false);
+  panel.pickVersion("2.3.1b2");
+  assert.equal(panel.view.selected, "2.3.1b2");
+  assert.equal(panel.isAdapted(), true);
+  panel.pickVersion("2.3.0.post1");
+  assert.equal(panel.isAdapted(), true);
+});
+
 test("combined pre, post and dev versions preserve PEP 440 fallback ordering", () => {
   const ordered = [
     "2.3.0.dev1",

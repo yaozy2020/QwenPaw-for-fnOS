@@ -1,3 +1,5 @@
+use std::path::Path;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Phase {
     Idle,
@@ -57,16 +59,17 @@ pub(super) fn is_safe_exact_version(v: &str) -> bool {
         && !v.starts_with('-')
 }
 
-pub fn uv_bootstrap_args() -> Vec<String> {
+pub fn uv_bootstrap_args(requirements: &Path) -> Vec<String> {
     [
-        "install",
-        "--upgrade",
-        "--disable-pip-version-check",
-        "pip>=26.2.2",
-        "uv",
+        "install".into(),
+        "--upgrade".into(),
+        "--disable-pip-version-check".into(),
+        "--require-hashes".into(),
+        "--no-deps".into(),
+        "--requirement".into(),
+        requirements.to_string_lossy().into_owned(),
     ]
-    .iter()
-    .map(|value| (*value).to_string())
+    .into_iter()
     .collect()
 }
 

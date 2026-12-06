@@ -432,6 +432,7 @@ done
 
 BASE_ENV=(
     "TRIM_APPDEST=$PKG"
+    "QWENPAW_BASE_PATH_PATCH=$ROOT/patches/qwenpaw-$(<"$ROOT/patches/verified-version")-base-path"
     "TRIM_PKGVAR=$VAR"
     "TRIM_PKGHOME=$PKGHOME"
     "TRIM_PKGETC=$PKGETC"

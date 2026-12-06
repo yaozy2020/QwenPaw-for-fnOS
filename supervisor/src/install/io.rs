@@ -257,6 +257,7 @@ fn managed_tmp_name(name: &str) -> bool {
         "settings-transaction.json",
         "shutdown-generation.json",
         "supervisor-token",
+        "supervisor-port",
         "supervisor.pid",
         "supervisor.pid.starttime",
         "web-proxy-transaction.json",

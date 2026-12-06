@@ -140,6 +140,25 @@ fn merge_identity(
     processes.entry(identity.pid).or_insert(identity);
 }
 
+fn available_loopback_port(requested: u16) -> Result<u16, String> {
+    #[cfg(test)]
+    if crate::api::test_support::is_fixture_port(requested) {
+        return Ok(requested);
+    }
+    match std::net::TcpListener::bind(("127.0.0.1", requested)) {
+        Ok(_) => Ok(requested),
+        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+            let listener = std::net::TcpListener::bind(("127.0.0.1", 0))
+                .map_err(|error| format!("bind dynamic kernel port: {error}"))?;
+            listener
+                .local_addr()
+                .map(|address| address.port())
+                .map_err(|error| format!("read dynamic kernel port: {error}"))
+        }
+        Err(error) => Err(format!("check kernel port {requested}: {error}")),
+    }
+}
+
 pub struct KernelManager {
     cfg: KernelConfig,
     port: AtomicU16,
@@ -445,7 +464,19 @@ impl KernelManager {
         if !Path::new(&bin).exists() {
             return Err("kernel not installed".into());
         }
-        let port = self.port();
+        let requested_port = self.port();
+        let port = available_loopback_port(requested_port)?;
+        if port != requested_port {
+            let var_dir = Path::new(&self.cfg.pid_file)
+                .parent()
+                .ok_or_else(|| "kernel PID path has no var directory".to_string())?;
+            crate::install::atomic_write_0600(
+                &var_dir.join("service_port").to_string_lossy(),
+                &format!("{port}\n"),
+            )
+            .map_err(|error| format!("write dynamic kernel port: {error}"))?;
+            self.set_port(port);
+        }
         let playwright_host = std::env::var("QWENPAW_PLAYWRIGHT_DOWNLOAD_HOST")
             .ok()
             .filter(|value| !value.trim().is_empty())
@@ -1061,6 +1092,15 @@ impl KernelManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn occupied_kernel_port_uses_an_unreserved_dynamic_port() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let requested = listener.local_addr().unwrap().port();
+        let actual = available_loopback_port(requested).unwrap();
+        assert_ne!(actual, requested);
+        assert!(actual >= 1024);
+    }
 
     #[test]
     fn valid_status_cache_reuses_the_cpu_sample_without_another_sleep() {

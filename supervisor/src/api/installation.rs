@@ -361,6 +361,7 @@ if pathlib.Path(sys.argv[0]).name == 'uv' and sys.argv[1:3] == ['pip', 'install'
         };
         let bootstrap = record("bootstrap.json");
         let uv = record("uv.json");
+        let lock = crate::install::base_path_patch::bootstrap_lock().unwrap();
         assert_eq!(
             bootstrap["argv"],
             json!([
@@ -369,8 +370,10 @@ if pathlib.Path(sys.argv[0]).name == 'uv' and sys.argv[1:3] == ['pip', 'install'
                 "install",
                 "--upgrade",
                 "--disable-pip-version-check",
-                "pip>=26.2.2",
-                "uv"
+                "--require-hashes",
+                "--no-deps",
+                "--requirement",
+                lock.to_str().unwrap()
             ])
         );
         let python = bootstrap["python"].as_str().unwrap();
@@ -388,13 +391,13 @@ if pathlib.Path(sys.argv[0]).name == 'uv' and sys.argv[1:3] == ['pip', 'install'
             json!(["pip", "install", "--upgrade", "qwenpaw", "--python", python])
         );
         assert_eq!(bootstrap["cache"], format!("{}/pip-cache", state.var_dir));
-        assert_eq!(uv["cache"], format!("{}/uv-cache", state.var_dir));
+        assert_eq!(uv["cache"], format!("{}/uv-cache-v2", state.var_dir));
         assert_eq!(uv["index"], index);
         assert!(std::path::Path::new(&state.var_dir)
             .join("pip-cache")
             .is_dir());
         assert!(std::path::Path::new(&state.var_dir)
-            .join("uv-cache")
+            .join("uv-cache-v2")
             .is_dir());
         if !index.is_empty() {
             assert_eq!(bootstrap["custom_index"], true);

@@ -5,6 +5,7 @@
 # 注意：不用 set -e（工程铁律），失败显式计数并 exit 1。
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+export QWENPAW_BASE_PATH_PATCH="$ROOT/patches/qwenpaw-$(<"$ROOT/patches/verified-version")-base-path"
 
 proc_alive_state() {
     local stat rest

@@ -20,6 +20,8 @@ pub struct NotesResponse {
     pub error: String,
 }
 
+const MAX_CACHED_NOTES: usize = 32;
+
 #[derive(Default)]
 pub struct NotesCache {
     entries: Mutex<HashMap<String, UpstreamNote>>,
@@ -40,10 +42,16 @@ impl NotesCache {
         let upstream = match cached {
             Some(note) => Ok(note),
             None => fetch().inspect(|note| {
-                self.entries
+                let mut entries = self
+                    .entries
                     .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .insert(version.to_string(), note.clone());
+                    .unwrap_or_else(|error| error.into_inner());
+                if entries.len() >= MAX_CACHED_NOTES && !entries.contains_key(version) {
+                    if let Some(oldest) = entries.keys().next().cloned() {
+                        entries.remove(&oldest);
+                    }
+                }
+                entries.insert(version.to_string(), note.clone());
             }),
         };
         match upstream {
@@ -343,5 +351,21 @@ mod tests {
         });
         assert!(cached.available);
         assert_eq!(cached.source, "none");
+    }
+
+    #[test]
+    fn cache_evicts_old_entries_instead_of_growing_without_limit() {
+        let cache = NotesCache::default();
+        for index in 0..40 {
+            let version = format!("{index}.0.0");
+            let response = cache.lookup_with(&version, || {
+                Ok(UpstreamNote {
+                    body: version.clone(),
+                    source: "test".into(),
+                })
+            });
+            assert!(response.available);
+        }
+        assert_eq!(cache.entries.lock().unwrap().len(), MAX_CACHED_NOTES);
     }
 }

@@ -51,24 +51,56 @@ class ManagedClientIpTests(unittest.TestCase):
             or (isinstance(node, ast.ImportFrom)
                 and node.module == "ipaddress")
             or (isinstance(node, (ast.Assign, ast.AnnAssign))
-                and any(isinstance(target, ast.Name) and target.id in {"_BRACKETED", "_V4_PORT", "_LOOPBACK", "_warned_untrusted_ips", "_MAX_WARN_IPS", "logger"} for target in ast.walk(node)))
+                and any(isinstance(target, ast.Name) and target.id in {"_BRACKETED", "_V4_PORT", "_LOOPBACK", "_warned_untrusted_ips", "_MAX_WARN_IPS", "logger", "resolve_client_ip"} for target in ast.walk(node)))
             or (isinstance(node, ast.FunctionDef)
                 and node.name in {"_normalize_ip", "_parse_networks", "_ip_in_networks", "_resolve_client_ip", "is_loopback_ip", "is_trusted_proxy"})
         ]
+        middleware = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "AuthMiddleware")
+        skip_auth = next(node for node in middleware.body if isinstance(node, ast.FunctionDef) and node.name == "_should_skip_auth")
+        skip_auth.decorator_list = []
+        nodes.append(skip_auth)
         cls.auth = {"__name__": "fnos_auth_client_ip_test", "Request": object, "HTTPConnection": object}
         exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), "exec"), cls.auth)
-        cls.auth["_get_config_cached"] = lambda: (SimpleNamespace(security=SimpleNamespace(allow_no_auth_hosts=[])), [])
+        cls.auth.update({
+            "_get_config_cached": lambda: (SimpleNamespace(security=SimpleNamespace(allow_no_auth_hosts=["127.0.0.1", "::1"])), []),
+            "is_auth_enabled": lambda: True,
+            "has_registered_users": lambda: True,
+            "get_route_path": lambda scope: scope["path"],
+            "_PUBLIC_PATHS": set(),
+            "_PUBLIC_PREFIXES": (),
+        })
+        entry_source = SOURCE.with_name("fnos_entry.py")
+        entry_tree = ast.parse(entry_source.read_text(encoding="utf-8"))
+        entry_nodes = [node for node in entry_tree.body if isinstance(node, ast.FunctionDef) and node.name == "_native_scope"]
+        cls.entry = {}
+        exec(compile(ast.Module(body=entry_nodes, type_ignores=[]), str(entry_source), "exec"), cls.entry)
+        cls.entry["_PRIVATE"] = object()
 
     def request(self, scope, headers):
-        return SimpleNamespace(scope=scope, headers=headers, client=SimpleNamespace(host="127.0.0.1"))
+        scope.setdefault("path", "/api/auth/login")
+        return SimpleNamespace(scope=scope, headers=headers, client=SimpleNamespace(host="127.0.0.1"), method="POST")
 
     def test_verified_managed_address_is_independent_of_proxy_config(self):
-        request = self.request({"fnos_managed_client_ip": "203.0.113.9"}, {"x-forwarded-for": "192.0.2.1"})
+        scope = self.entry["_native_scope"]({
+            "headers": [
+                (b"x-fnos-entry-command", b"native"),
+                (b"x-fnos-managed-client-ip", b"203.0.113.9"),
+            ],
+        })
+        request = self.request(scope, {"x-forwarded-for": "192.0.2.1"})
         self.assertEqual(self.auth["_resolve_client_ip"](request), "203.0.113.9")
 
     def test_unmanaged_forwarded_header_is_not_trusted(self):
-        request = self.request({}, {"x-forwarded-for": "203.0.113.9"})
+        scope = self.entry["_native_scope"]({
+            "headers": [(b"x-fnos-managed-client-ip", b"203.0.113.9")],
+        })
+        self.assertNotIn("fnos_managed_client_ip", scope)
+        request = self.request(scope, {"x-forwarded-for": "203.0.113.9"})
         self.assertEqual(self.auth["_resolve_client_ip"](request), "127.0.0.1")
+
+    def test_direct_loopback_remains_available_for_cli_access(self):
+        request = self.request({}, {})
+        self.assertTrue(self.auth["_should_skip_auth"](request))
 
 
 if __name__ == "__main__":

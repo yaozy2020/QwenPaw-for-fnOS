@@ -211,7 +211,7 @@ export const zhCN = {
   "settings.savingPort": "正在保存新端口 {port}...",
   "settings.changePortFailed": "修改端口失败：{error}",
   "settings.unknownError": "未知错误",
-  "settings.portChanged": "端口已变更为 {port}，正在重启...",
+  "settings.portChanged": "端口设置已应用，正在重启并刷新实际端口...",
   "settings.proxyUnknownToast": "无法确认反代端口或访问范围，请重试",
   "settings.changeProxyTitle": "修改 Web 反代端口",
   "settings.changeProxyMsg": "输入 0 自动选择空闲端口，或输入 1024~65535 的指定端口。新端口绑定成功后才会切换，失败保留原端口。",
@@ -478,6 +478,9 @@ export const zhCN = {
   "about.faq6.a": "若提示页面安全凭证已刷新或 CSRF/来源校验失败，请重新执行操作或强制刷新控制台，并确认正通过飞牛 Gateway 地址访问管理台。若概览提示「需要恢复」，说明上一次安装或配置事务尚未完成安全收尾，请勿手动删除事务文件或运行目录，先在「日志」导出运行日志并提交 Issue。",
   "about.faq7.q": "手机端上传 .fpk 失败或接入 Ollama 如何填写 API Key",
   "about.faq7.a": "手机端上传 .fpk 受限时，优先使用电脑浏览器上传，或先将 .fpk 放入 NAS 共享目录，再在应用中心选择「从 NAS 添加」。在 QwenPaw 中接入本地或局域网 Ollama 服务时，API Key 填写任意非空字符串（例如 ollama）即可，请勿复用其他真实服务的密钥。",
+
+  "about.kernelPatch.q": "哪些内核版本带有飞牛统一网关补丁？",
+  "about.kernelPatch.a": "本包为 2.3.0.post1 保留完整的统一网关适配，也为 2.3.1b2 提供对应补丁。2.3.1b2 是测试版，不推荐、不预选；「随包适配补丁」只标明补丁覆盖范围。2.3.0 不包含在本包的完整补丁范围内。升级外壳不会自动切换内核版本。",
 
   // Backend API code messages
   "backend.operation_in_progress": "已有管理操作正在进行中，请稍后再试",

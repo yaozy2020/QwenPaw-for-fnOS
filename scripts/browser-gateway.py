@@ -285,6 +285,7 @@ class GatewayFixture:
             "TRIM_PKGETC": str(self.etc),
             "TRIM_DATA_SHARE_PATHS": str(self.share_root),
             "TRIM_APPDEST": str(self.appdest),
+            "QWENPAW_BASE_PATH_PATCH": str(ROOT / "patches" / f"qwenpaw-{(ROOT / 'patches/verified-version').read_text(encoding='ascii').strip()}-base-path"),
             "TRIM_SERVICE_PORT": str(self.app_port),
             "SUPERVISOR_PORT": str(self.supervisor_port),
             "SUPERVISOR_AUTOSTART": "0",

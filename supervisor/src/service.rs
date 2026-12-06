@@ -1,7 +1,7 @@
 use std::{
     ffi::OsString,
     fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     net::{SocketAddr, TcpStream},
     os::unix::{
         ffi::OsStringExt,
@@ -359,7 +359,8 @@ fn inspect_with_probe(
 }
 
 fn listener_ready(cfg: &Config) -> Result<bool, String> {
-    let address = SocketAddr::from(([127, 0, 0, 1], cfg.listen_port));
+    let listen_port = crate::config::current_listen_port(cfg);
+    let address = SocketAddr::from(([127, 0, 0, 1], listen_port));
     let mut stream = match TcpStream::connect_timeout(&address, HTTP_TIMEOUT) {
         Ok(stream) => stream,
         Err(error)
@@ -381,7 +382,7 @@ fn listener_ready(cfg: &Config) -> Result<bool, String> {
     write!(
         stream,
         "GET /status HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
-        cfg.listen_port
+        listen_port
     )
     .map_err(|error| format!("probe supervisor listener: {error}"))?;
     let mut response = Vec::new();
@@ -403,7 +404,8 @@ fn http_status_ready(cfg: &Config) -> Result<bool, String> {
     if token.len() < 32 || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
         return Err("supervisor token is missing or invalid".into());
     }
-    let address = SocketAddr::from(([127, 0, 0, 1], cfg.listen_port));
+    let listen_port = crate::config::current_listen_port(cfg);
+    let address = SocketAddr::from(([127, 0, 0, 1], listen_port));
     let mut stream = match TcpStream::connect_timeout(&address, HTTP_TIMEOUT) {
         Ok(stream) => stream,
         Err(error)
@@ -425,7 +427,7 @@ fn http_status_ready(cfg: &Config) -> Result<bool, String> {
     write!(
         stream,
         "GET /status HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-Supervisor-Token: {}\r\nConnection: close\r\n\r\n",
-        cfg.listen_port, token
+        listen_port, token
     )
     .map_err(|error| format!("request supervisor /status: {error}"))?;
     let mut response = Vec::new();
@@ -505,12 +507,9 @@ fn registered_reinstall_executable(cfg: &Config) -> Result<Option<PathBuf>, Stri
 fn orphan_supervisor(
     cfg: &Config,
 ) -> Result<Option<(crate::procfs::ProcessIdentity, PathBuf)>, String> {
-    let expected_pid = std::env::var("QWENPAW_TEST_REINSTALL_PID")
-        .ok()
-        .and_then(|value| value.parse::<i32>().ok());
     let mut matches = Vec::new();
     for (identity, _) in crate::procfs::scan_processes()? {
-        if identity.pid <= 1 || expected_pid.is_some_and(|pid| pid != identity.pid) {
+        if identity.pid <= 1 {
             continue;
         }
         let Ok(executable) = proc_cmdline_executable(identity.pid) else {
@@ -572,18 +571,13 @@ fn stop_orphan_supervisor(cfg: &Config) -> Result<bool, String> {
 
 pub(crate) fn stop_for_reinstall(cfg: &Config) -> Result<(), String> {
     let executable = registered_reinstall_executable(cfg)?;
-    let has_previous_install = Path::new(&cfg.kernel_venv).exists()
-        || cfg
-            .gateway_socket
-            .as_ref()
-            .is_some_and(|path| path.exists());
     if let Some(executable) = executable {
         if executable_matches(&cfg.supervisor_binary, &executable) {
             return Ok(());
         }
         return stop_locked(cfg, &executable);
     }
-    if has_previous_install && stop_orphan_supervisor(cfg)? {
+    if stop_orphan_supervisor(cfg)? {
         return stop_locked(cfg, &cfg.supervisor_binary);
     }
     Ok(())
@@ -591,6 +585,7 @@ pub(crate) fn stop_for_reinstall(cfg: &Config) -> Result<(), String> {
 
 pub(crate) fn stop_for_uninstall(cfg: &Config, expected_exe: &Path) -> Result<(), String> {
     stop_locked(cfg, expected_exe)?;
+    stop_orphan_supervisor(cfg)?;
     let kernel = crate::kernel::KernelManager::new(
         crate::kernel::KernelConfig {
             venv_dir: cfg.kernel_venv.clone(),
@@ -642,6 +637,10 @@ fn run_status(cfg: &Config) -> i32 {
     }
 }
 
+pub(crate) fn start_with_diagnostics(cfg: &Config) -> Result<(), String> {
+    with_lifecycle_lock(cfg, |expected_exe| start_locked(cfg, expected_exe))?
+}
+
 fn run_mutation(cfg: &Config, operation: fn(&Config, &Path) -> Result<(), String>) -> i32 {
     let _lock = match lifecycle_lock(cfg) {
         Ok(lock) => lock,
@@ -691,6 +690,33 @@ fn ensure_target_executable(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn new_log_output(path: &Path, offset: u64) -> String {
+    const CAP: u64 = 4096;
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(_) => return String::new(),
+    };
+    let Ok(length) = file.metadata().map(|metadata| metadata.len()) else {
+        return String::new();
+    };
+    let start = if length < offset {
+        0
+    } else {
+        offset.max(length.saturating_sub(CAP))
+    };
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return String::new();
+    }
+    let mut bytes = Vec::new();
+    if file.take(CAP).read_to_end(&mut bytes).is_err() {
+        return String::new();
+    }
+    String::from_utf8_lossy(&bytes)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn start_locked(cfg: &Config, expected_exe: &Path) -> Result<(), String> {
     ensure_target_executable(expected_exe)?;
     match inspect(cfg, expected_exe) {
@@ -712,6 +738,10 @@ fn start_locked(cfg: &Config, expected_exe: &Path) -> Result<(), String> {
         .mode(0o600)
         .open(&cfg.supervisor_log)
         .map_err(|error| format!("open supervisor log: {error}"))?;
+    let log_offset = log
+        .metadata()
+        .map_err(|error| format!("read supervisor log metadata: {error}"))?
+        .len();
     let stdout = log
         .try_clone()
         .map_err(|error| format!("duplicate supervisor log handle: {error}"))?;
@@ -745,7 +775,12 @@ fn start_locked(cfg: &Config, expected_exe: &Path) -> Result<(), String> {
             .map_err(|error| format!("check supervisor child: {error}"))?
         {
             cleanup_registration(cfg, pid, starttime)?;
-            return Err(format!("supervisor exited before ready (status {status})"));
+            let output = new_log_output(Path::new(&cfg.supervisor_log), log_offset);
+            return Err(if output.is_empty() {
+                format!("supervisor exited before ready (status {status})")
+            } else {
+                format!("supervisor exited before ready (status {status}): {output}")
+            });
         }
         match read_markers(cfg) {
             Ok(Some((registered_pid, registered_starttime)))

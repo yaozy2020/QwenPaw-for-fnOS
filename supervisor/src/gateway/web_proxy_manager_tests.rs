@@ -180,27 +180,24 @@ async fn manager_reconfigure_accepts_a_specific_free_port() {
 }
 
 #[tokio::test]
-async fn manager_reconfigure_bind_failure_keeps_the_previous_listener_and_config() {
+async fn manager_reconfigure_falls_back_when_the_requested_port_is_occupied() {
     let dir = TestDir::new("web-proxy-manager-bind-failure");
     let state = dir.state(free_port());
     let manager = WebProxyManager::start(state.clone(), 0, false)
         .await
         .unwrap();
     let (previous_port, _) = manager.state().await;
-    let previous_config = persisted_port(&state);
     let (_occupied, occupied_port) = occupied_listener();
 
-    let result = manager.reconfigure(occupied_port, true).await;
+    let actual_port = manager.reconfigure(occupied_port, true).await.unwrap();
 
-    assert!(matches!(
-        result,
-        Err(ref error) if error.kind() == io::ErrorKind::AddrInUse
-    ));
-    assert_eq!(manager.state().await, (previous_port, false));
-    assert_eq!(persisted_port(&state), previous_config);
-    assert_eq!(persisted_public(&state), "0\n");
-    assert!(accepts_connections(previous_port).await);
-    assert!(!accepts_connections_at("127.0.0.2", previous_port).await);
+    assert_ne!(actual_port, occupied_port);
+    assert_eq!(manager.state().await, (actual_port, true));
+    assert_eq!(persisted_port(&state), format!("{actual_port}\n"));
+    assert_eq!(persisted_public(&state), "1\n");
+    assert!(accepts_connections(actual_port).await);
+    assert!(accepts_connections_at("127.0.0.2", actual_port).await);
+    assert!(wait_until_bindable(previous_port).await);
 }
 
 #[tokio::test]
@@ -340,14 +337,14 @@ async fn web_proxy_port_api_reports_disabled_when_no_manager_exists() {
 }
 
 #[tokio::test]
-async fn web_proxy_port_api_rejects_invalid_and_conflicting_ports() {
+async fn web_proxy_port_api_rejects_invalid_and_reserved_ports_but_falls_back_on_external_occupancy(
+) {
     let dir = TestDir::new("web-proxy-api-rejections");
     let state = dir.state(free_port());
     let manager = WebProxyManager::start(state.clone(), 0, false)
         .await
         .unwrap();
     let (previous_port, _) = manager.state().await;
-    let previous_config = persisted_port(&state);
     let mut router_state = state.clone();
     router_state.web_proxy = Some(Arc::new(manager.clone()));
     let upstream = start_auth_status_upstream(&router_state, true, true).await;
@@ -400,11 +397,14 @@ async fn web_proxy_port_api_rejects_invalid_and_conflicting_ports() {
         ),
     )
     .await;
-    assert_eq!(response.status(), StatusCode::CONFLICT);
-    assert_eq!(manager.state().await, (previous_port, false));
-    assert_eq!(persisted_port(&state), previous_config);
-    assert_eq!(persisted_public(&state), "0\n");
-    assert!(accepts_connections(previous_port).await);
+    assert_eq!(response.status(), StatusCode::OK);
+    let actual_port = response_json(response).await["port"].as_u64().unwrap() as u16;
+    assert_ne!(actual_port, occupied_port);
+    assert_eq!(manager.state().await, (actual_port, true));
+    assert_eq!(persisted_port(&state), format!("{actual_port}\n"));
+    assert_eq!(persisted_public(&state), "1\n");
+    assert!(accepts_connections(actual_port).await);
+    assert!(wait_until_bindable(previous_port).await);
     drop(occupied);
     upstream.abort();
 }

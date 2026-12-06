@@ -143,13 +143,15 @@ mod tests {
     #[test]
     fn uv_args_shape() {
         assert_eq!(
-            uv_bootstrap_args(),
+            uv_bootstrap_args(Path::new("requirements.lock")),
             vec![
                 "install",
                 "--upgrade",
                 "--disable-pip-version-check",
-                "pip>=26.2.2",
-                "uv"
+                "--require-hashes",
+                "--no-deps",
+                "--requirement",
+                "requirements.lock"
             ]
         );
         assert_eq!(
@@ -1181,7 +1183,7 @@ mod tests {
         assert!(!dir.join("unexpected-venv").exists());
         assert!(!dir.join("pip.log").exists());
         assert!(!dir.join("pip-cache").exists());
-        assert!(!dir.join("uv-cache").exists());
+        assert!(!dir.join("uv-cache-v2").exists());
         assert!(!dir.join("pin").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1232,10 +1234,10 @@ mod tests {
                     "{}",
                     snapshot.error
                 );
-                assert!(!dir.join("uv-cache").exists());
+                assert!(!dir.join("uv-cache-v2").exists());
             } else {
                 assert!(snapshot.error.contains("os error 2"), "{}", snapshot.error);
-                assert!(dir.join("uv-cache").is_dir());
+                assert!(dir.join("uv-cache-v2").is_dir());
             }
             assert!(dir.join("bootstrap-attempted").exists());
             assert!(!dir.join("unexpected-command").exists());
@@ -1276,6 +1278,7 @@ with (root / 'installer-trace').open('a') as trace:
     trace.write(json.dumps({{'module': module, 'argv': sys.argv[1:], 'program': sys.argv[0],
         'cache': os.environ.get('PIP_CACHE_DIR' if module == 'pip' else 'UV_CACHE_DIR'),
         'index': os.environ.get('PIP_INDEX_URL' if module == 'pip' else 'UV_DEFAULT_INDEX'),
+        'link_mode': os.environ.get('UV_LINK_MODE'),
         'trusted_host': os.environ.get('PIP_TRUSTED_HOST')}}) + '\n')
 if (root / ('fail-' + module)).exists():
     sys.exit(1)
@@ -1288,6 +1291,9 @@ if module == 'pip':
         std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
         let var = dir.join("var");
         std::fs::create_dir(&var).unwrap();
+        std::fs::create_dir(var.join("uv-cache")).unwrap();
+        let legacy_cache = var.join("uv-cache/sentinel");
+        std::fs::write(&legacy_cache, "legacy patched cache").unwrap();
         let log = var.join("pip.log");
         let log = log.to_str().unwrap();
         let mirror = "https://mirrors.aliyun.com/pypi/simple/";
@@ -1295,14 +1301,14 @@ if module == 'pip':
         let channel = InstallChannel::Exact("2.2.2.post1".into());
         state.run_uv(&python, &channel, mirror, log).unwrap();
         std::fs::write(var.join("pip-cache/sentinel"), "pip cache").unwrap();
-        std::fs::write(var.join("uv-cache/sentinel"), "uv cache").unwrap();
+        std::fs::write(var.join("uv-cache-v2/sentinel"), "uv cache").unwrap();
         state.run_uv(&python, &channel, mirror, log).unwrap();
         assert_eq!(
             std::fs::read_to_string(var.join("pip-cache/sentinel")).unwrap(),
             "pip cache"
         );
         assert_eq!(
-            std::fs::read_to_string(var.join("uv-cache/sentinel")).unwrap(),
+            std::fs::read_to_string(var.join("uv-cache-v2/sentinel")).unwrap(),
             "uv cache"
         );
 
@@ -1315,12 +1321,17 @@ if module == 'pip':
         std::fs::write(dir.join("fail-uv"), "").unwrap();
         assert!(state.run_uv(&python, &channel, mirror, log).is_err());
 
+        assert_eq!(
+            std::fs::read_to_string(&legacy_cache).unwrap(),
+            "legacy patched cache"
+        );
         let trace = std::fs::read_to_string(dir.join("installer-trace")).unwrap();
         let calls: Vec<serde_json::Value> = trace
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
         assert_eq!(calls.len(), 9);
+        let bootstrap = super::base_path_patch::bootstrap_lock().unwrap();
         for (index, module) in ["pip", "uv", "pip", "uv", "pip", "uv", "pip", "pip", "uv"]
             .iter()
             .enumerate()
@@ -1339,7 +1350,7 @@ if module == 'pip':
             let cache = if *module == "pip" {
                 "pip-cache"
             } else {
-                "uv-cache"
+                "uv-cache-v2"
             };
             assert_eq!(call["cache"], var.join(cache).to_str().unwrap());
             if *module == "pip" {
@@ -1352,11 +1363,14 @@ if module == 'pip':
                         "install",
                         "--upgrade",
                         "--disable-pip-version-check",
-                        "pip>=26.2.2",
-                        "uv"
+                        "--require-hashes",
+                        "--no-deps",
+                        "--requirement",
+                        bootstrap.to_str().unwrap()
                     ])
                 );
             } else {
+                assert_eq!(call["link_mode"], "copy");
                 assert_eq!(
                     call["program"],
                     python.with_file_name("uv").to_str().unwrap()
@@ -1442,7 +1456,7 @@ if module == 'pip':
         entries.sort();
         assert_eq!(
             entries,
-            ["pin", "pip-cache", "pip.log", "uv-cache", "venv"],
+            ["pin", "pip-cache", "pip.log", "uv-cache-v2", "venv"],
             "暂存与备份目录必须清理，缓存必须保留"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -1508,7 +1522,7 @@ if module == 'pip':
         entries.sort();
         assert_eq!(
             entries,
-            ["pin", "pip-cache", "pip.log", "uv-cache", "venv"],
+            ["pin", "pip-cache", "pip.log", "uv-cache-v2", "venv"],
             "成功后不得残留暂存与备份目录，缓存必须保留"
         );
         let _ = std::fs::remove_dir_all(&dir);

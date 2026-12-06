@@ -76,8 +76,8 @@ def list_workflows() -> list[str]:
 
 def base_path_patch_summaries() -> list[tuple[str, str, int, int, int]]:
     result = []
-    from shipping_patch import shipping_patch
-    for version, root in (shipping_patch(),):
+    from shipping_patch import shipping_patches
+    for version, root in shipping_patches():
         raw = (root / "manifest.json").read_bytes()
         manifest = json.loads(raw)
         size = sum((root / "payload" / entry["path"]).stat().st_size

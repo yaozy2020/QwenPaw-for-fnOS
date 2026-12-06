@@ -66,7 +66,7 @@ export function compareVersion(v1: string, v2: string): number {
 
 export function createVersionPanel({ api, showToast, currentVersion }: VersionPanelOptions) {
   const raw = shallowReactive({
-    list: [] as VersionItem[], backup: false, manual: false, selected: '', recommended: '',
+    list: [] as VersionItem[], backup: false, manual: false, selected: '', recommended: '', adapted: [] as string[],
     errorText: emptyText as () => string, fresh: false, loading: false, actionsFor: '',
   });
   const view = {
@@ -75,6 +75,7 @@ export function createVersionPanel({ api, showToast, currentVersion }: VersionPa
     set backup(value: boolean) { raw.backup = value; },
     get selected() { return raw.selected; },
     get recommended() { return raw.recommended; },
+    get adapted() { return raw.adapted; },
     get current() { return currentVersion(); },
     get error() { return raw.errorText(); },
     get fresh() { return raw.fresh; },
@@ -110,7 +111,7 @@ export function createVersionPanel({ api, showToast, currentVersion }: VersionPa
   async function fetchVersionList(sourceChanged = false): Promise<boolean> {
     const request = ++listRequest;
     const currentAtRequest = currentVersion();
-    if (sourceChanged) Object.assign(raw, { list: [], manual: false, selected: '', recommended: '', errorText: emptyText });
+    if (sourceChanged) Object.assign(raw, { list: [], manual: false, selected: '', recommended: '', adapted: [], errorText: emptyText });
     raw.fresh = false;
     raw.loading = true;
     const manual = raw.manual ? raw.selected : '';
@@ -123,9 +124,11 @@ export function createVersionPanel({ api, showToast, currentVersion }: VersionPa
         raw.actionsFor = data.versions.find(item => item.action === 'reinstall')?.version || currentAtRequest;
         const listed = (value?: string | null) => raw.list.find(v => v.version === value)?.version || "";
         raw.recommended = listed(data.recommended_version);
+        const adapted = data.adapted_versions ?? [data.adapted_version ?? data.recommended_version];
+        raw.adapted = adapted.map(listed).filter(Boolean);
         raw.manual = !!listed(manual);
         raw.selected = raw.manual ? manual : raw.recommended;
-        raw.errorText = raw.recommended
+        raw.errorText = raw.recommended || raw.adapted.length
           ? emptyText
           : raw.list.length
             ? () => t("version.noRecommended")
@@ -151,7 +154,7 @@ export function createVersionPanel({ api, showToast, currentVersion }: VersionPa
   return {
     view, fetchVersionList, checkOnlineVersions, pickVersion, currentInstallActionKind,
     selectedVersion: () => raw.fresh ? raw.selected : '',
-    isRecommended: () => !!raw.selected && raw.selected === raw.recommended,
+    isAdapted: () => !!raw.selected && raw.adapted.includes(raw.selected),
     hasVersion: (value: string) => raw.fresh && raw.list.some(item => item.version === value),
     currentRunningVersion: currentVersion,
   };

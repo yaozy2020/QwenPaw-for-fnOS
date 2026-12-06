@@ -1259,7 +1259,8 @@ touch "$QWENPAW_WORKING_DIR/config.json"
     #[tokio::test(flavor = "multi_thread")]
     async fn private_settings_response_does_not_wait_for_status_snapshot() {
         use crate::api::test_support::{
-            free_port, install_python, release_port_reservation, KernelGuard, TestDir,
+            free_port, install_python, release_port_reservation, retain_fixture_listener,
+            KernelGuard, TestDir,
         };
         use std::{io::Read, sync::mpsc};
 
@@ -1267,6 +1268,7 @@ touch "$QWENPAW_WORKING_DIR/config.json"
         let port = free_port();
         let state = dir.state(port);
         let listener = release_port_reservation(port);
+        retain_fixture_listener(port, &listener);
         let (auth_started_tx, auth_started_rx) = mpsc::channel();
         let (release_auth_tx, release_auth_rx) = mpsc::channel();
         let server = thread::spawn(move || {

@@ -16,7 +16,7 @@ fnOS 生命周期回调由薄入口转发至 Rust supervisor；管理控制台�
 
 进行后续管理层工作前，先阅读 `docs/session-handoff-2026-11-04.md`、`docs/management-contract-inventory.md` 和 `docs/management-refactor-plan.md`，再核对当前工作树与相关源码。基线包含大量前序未提交实现和文档；必须按当前工作树判断，保留已有改动，不能只依据 HEAD。
 
-用户可见文案只描述能核对的事实和操作后果。`recommended_version` 是既有 API 字段，表示下载源中与本包适配补丁匹配的版本；不要将它写成版本推荐、飞牛认证或稳定性保证。镜像可达性、安装耗时和数据恢复结果也不作保证。
+用户可见文案只描述能核对的事实和操作后果。`adapted_versions` 表示返回列表中与本包任一适配载荷匹配的版本，用于「随包适配补丁」标记；保留旧的单版本字段作为兼容值。`recommended_version` 只负责默认选择，预发布版本不得因此成为推荐或预选版本。补丁匹配不代表飞牛认证或稳定性保证。镜像可达性、安装耗时和数据恢复结果也不作保证。
 
 当前开发版本以 `manifest` 为准，展示名称为 `QwenPaw`，沿用 `qwenpaw` 应用标识、安装目录、共享根和 Gateway 前缀。上游 Python 包、CLI 和 `.qwenpaw` 业务数据格式不变。完整签名包与真机验收未完成前不得将新版本记为已上架或放行。
 
@@ -106,13 +106,15 @@ Console 的历史候选以官方 v2.3.0 `0a21644e90d8ba37e20035b3bfb63880872cc2a
 
 历史平台证据保留在 `docs/platform-validation-2026-11-03.md` 和 `docs/unified-gateway-migration-plan.md`。历史文档中的旧 FPK 路径和摘要只用于审计，不表示对应本地产物仍然保留或可在当前源码上复现。
 
-**1.6.3 beta2 适配源码：** `patches/verified-version` 为 `2.3.1b2`，对应官方 `v2.3.1-beta.2` / `6eea07b32efa766570716ac7dbea8dcb8cd2c182`。只为该版本生成配套 Console 和 Python 3.12 依赖哈希锁，不把预发布版标记为稳定版。私有入口校验按完整版本文件集合接受 beta2 或既有 post1，拒绝混合文件；健康旧内核及版本钉不因外壳升级改变。本轮按用户要求不生成 FPK，不代表真机或上架放行。
+**1.6.3 beta2 适配、安全复核与历史单载荷候选：** `patches/verified-version` 为 `2.3.1b2`，对应官方 `v2.3.1-beta.2` / `6eea07b32efa766570716ac7dbea8dcb8cd2c182`。初次仅为该版本生成配套 Console 和 Python 3.12 依赖哈希锁，后来恢复完整 post1（见下段），不把预发布版标记为稳定版。私有入口校验按完整版本文件集合接受 beta2、修复前 beta2 的已知历史 `fnos_entry.py`（SHA256 `d8d710885d84d0f1ed2361285e9ef280c206f72923fd5e338ef2469d378d72f1`，其余文件仍须匹配）或既有 post1，拒绝其他混合文件；健康旧内核及版本钉不因外壳升级改变。安全复核已修复受管客户端地址从头写入私有 scope 的断链，避免独立反代访客共用登录限速桶；pip/uv 引导只从载荷 `bootstrap.lock` 安装精确版本并校验哈希，适配新版上游时随安装器声明重新生成锁，不在 Rust 固定版本。生产代码移除 `QWENPAW_TEST_REINSTALL_PID`，安装输出单行缓冲上限 4096 字节，更新日志缓存最多 32 项。回环免鉴权沿用上游默认，以保留本机 CLI 和正常访问，是用户接受的本地信任边界，不作为本轮漏洞修复。此前修复版签名候选 `build/candidates/1.6.3-local-signed/qwenpaw-1.6.3-x86.fpk`，SHA256 `fc983a3020d57405ce1c3e2626ea2bc62a2457748dba3274191bc2cde5ba48af`，不含后续旧 beta2 历史载荷兼容修复，且 `qwenpaw` 尚未完成开发者中心认领，不得发布。历史无签名调试候选 `build/candidates/1.6.3-local-debug/qwenpaw-1.6.3-x86-debug.fpk`，34,013,096 字节，SHA256 `dfb0ca7bca0d27e1eb4a5fba59a3ac8ea07c375f4b0dc96251f909fa34ea61e2`，包内 supervisor SHA256 `a999d48e0d8866f6ed0b2603ac7711c0f7b19f774ccca7586bcb585b04737d5f`；已通过内容审计并确认无 META-INF 签名，只供本地验证。认领后须基于届时当前源码重新签名和验收；本地验签不代替平台联网核验、真机验收或上架放行。
+
+**当前 1.6.3 安装缓存修复候选** 保留 `2.3.0.post1` 完整网关适配及独立 `2.3.1b2` 预发布适配，已获批准但未合入的 PR #8719 作为参考，发行基线仍是各自官方 wheel。uv 固定采用复制模式并使用 `var/uv-cache-v2`，修复原地补丁写穿旧硬链接缓存后导致 `console/index.html` 校验失败的问题，旧缓存保留。候选 `build/candidates/1.6.3-cache-copy-debug/qwenpaw-1.6.3-x86-debug.fpk`，63,391,880 字节，SHA256 `3625fb21f4372a6a077f13b0c91d19e7b7f2c36a6fa154bdaaeb2e98ea159bda`。Rust 463 项、严格 Clippy/lint、运行环境契约及包内监督者双版本真实 uv 缓存回归、平台回调 59 项通过，双载荷及无签名状态通过 FPK 审计，待真机安装复测。验证范围见交接记录。
 
 ## 协作与工作区边界
 
 - 主会话编写代码、编写回归用例并执行核心测试。子代理只可用于探索、讨论、独立测试及复测，不代写或修改代码。
 - 不在工作区外创建目录。运行测试前确认临时目录、依赖缓存、截图和构建输出的位置；无法隔离的检查不运行，也不报告通过。
-- `patches/verified-version` 定义出货的 Console 适配基线。打包和默认检查必须使用这套载荷；安装页不得将镜像中最新的稳定版当作已验证版本。跟进官方内核时，参见[PR 8719 合入后的内核适配](docs/session-handoff-2026-11-04.md#pr-8719-合入后的内核适配)。
+- `patches/verified-version` 定义当前主要 Console 适配基线；`scripts/shipping_patch.py` 同时选择该基线与需完整保留的 `2.3.0.post1`，构建和 FPK 审计必须覆盖两套载荷。精确 post1 继续使用其完整网关后端和 Console；`2.3.0` 不属于当前完整载荷范围。安装页不得把补丁标记或镜像最新版本当成推荐。跟进官方内核时参见[PR 8719 合入后的内核适配](docs/session-handoff-2026-11-04.md#pr-8719-合入后的内核适配)。
 
 ## 项目专用 skill
 
@@ -241,7 +243,8 @@ python3 scripts/test-supervisor-api.py
 ### 安全与平台兼容
 
 - 外部输入不得拼接进 Shell；pip 等外部命令使用参数数组/argv 和严格白名单。
-- 新下载源配置和安装请求仅接受 HTTPS；旧 HTTP 记录仅可读取和查询版本，安装前必须迁移。当前适配的 2.3.1b2 使用经补丁 manifest 校验的完整依赖锁和 uv `--require-hashes`，其他版本在适配时另行生成锁。打包工具已核验官方 Linux amd64 fnpack 1.3.4，SHA-256 固定于 `tools/resolve-fnpack.py`；未记录固定 SHA-256 的新版 fnpack 不得写入或执行。
+- 内核、内部管理和独立反代端口均须有占用回避；内部管理默认端口冲突时仅在未显式配置 `SUPERVISOR_PORT` 的情况下使用动态回环地址，实际端口须原子落盘并供启动方健康检查读取。卸载/重装不得把可识别的旧监督者残留当成外部端口冲突绕过；只对唯一且路径、参数、PID/starttime 均匹配的旧实例收尾，多实例或身份不明仍失败关闭。
+- 新下载源配置和安装请求仅接受 HTTPS；旧 HTTP 记录仅可读取和查询版本，安装前必须迁移。随包适配的 `2.3.0.post1` 和 `2.3.1b2` 安装时分别使用经各自补丁 manifest 校验的引导锁、完整依赖锁和 uv `--require-hashes`；未适配版本仅复用锁定的引导安装器，运行依赖仍按镜像解析。打包工具已核验官方 Linux amd64 fnpack 1.3.4，SHA-256 固定于 `tools/resolve-fnpack.py`；未记录固定 SHA-256 的新版 fnpack 不得写入或执行。
 - 首次原生注册只接受 fnOS 管理员网关注入的初始化密钥；新密码使用带参数的 scrypt 编码，旧 SHA-256 记录只在密码验证成功后迁移，密码恢复同时支持两种记录形状。
 - 登录保留 IP 限速；受管适配内核只信任 supervisor 从实际 TCP 地址注入的受管客户端 scope，不全局信任 X-Forwarded-For；账号维度采用有界指数退避，不因同一用户名的失败尝试长期锁定正确密码。
 - 普通 HTTP API 不接受 URL 查询 Token；文件预览仅接受限定预览路径的 HttpOnly、SameSite=Strict Cookie，登录、注册、改密、注销及既有 Bearer 会话初始化均可迁移；SSE 和 WebSocket 升级保留兼容例外。

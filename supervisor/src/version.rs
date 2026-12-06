@@ -236,6 +236,9 @@ pub struct VersionListResponse {
     pub latest_stable: String,
     pub latest_beta: String,
     pub recommended_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub adapted_version: Option<String>,
+    pub adapted_versions: Vec<String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub message: String,
 }
@@ -295,7 +298,14 @@ pub fn build_version_list(
 
     parsed.sort_by(|a, b| raw_versions[&b.raw].cmp(&raw_versions[&a.raw]));
     parsed.truncate(10);
-    let recommended = parsed.iter().any(|v| v.raw == verified);
+    let adapted = parsed.iter().any(|v| v.raw == verified);
+    let adapted_versions = parsed
+        .iter()
+        .filter(|candidate| candidate.raw == "2.3.0.post1" || candidate.raw == verified)
+        .map(|candidate| candidate.raw.clone())
+        .collect();
+    let recommended =
+        adapted && !Pep440Version::parse(verified).is_some_and(|version| version.is_beta());
     let items: Vec<VersionItem> = parsed
         .into_iter()
         .map(|v| {
@@ -315,6 +325,8 @@ pub fn build_version_list(
         latest_stable,
         latest_beta,
         recommended_version: recommended.then(|| verified.to_owned()),
+        adapted_version: adapted.then(|| verified.to_owned()),
+        adapted_versions,
         message: String::new(),
     }
 }
@@ -434,16 +446,31 @@ mod tests {
             "2.9.0".into(),
             "2.1.0b2".into(),
             "2.1.0".into(),
+            "2.3.0.post1".into(),
             verified_kernel_version().into(),
         ];
         let res = build_version_list(&index(&list), "2.1.0");
         assert!(res.success);
         assert_eq!(res.latest_stable, "2.10.0");
         assert_eq!(res.latest_beta, "2.3.1b2");
-        assert!(res.versions.iter().find(|v| v.version == verified_kernel_version()).unwrap().is_beta);
+        assert!(
+            res.versions
+                .iter()
+                .find(|v| v.version == verified_kernel_version())
+                .unwrap()
+                .is_beta
+        );
+        assert_eq!(res.recommended_version, None);
         assert_eq!(
-            res.recommended_version.as_deref(),
+            res.adapted_version.as_deref(),
             Some(verified_kernel_version())
+        );
+        assert_eq!(
+            res.adapted_versions,
+            vec![
+                verified_kernel_version().to_string(),
+                "2.3.0.post1".to_string()
+            ]
         );
         assert_eq!(res.versions[0].version, "2.10.0");
         assert_eq!(res.versions[0].action, "upgrade");

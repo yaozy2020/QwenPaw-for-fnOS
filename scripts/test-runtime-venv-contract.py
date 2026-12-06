@@ -296,6 +296,32 @@ def prepare_pip_wheel(wheel_dir):
     return wheel
 
 
+def create_bootstrap_patch(root, uv_wheel, pip_wheel):
+    version = (ROOT / "patches/verified-version").read_text(encoding="ascii").strip()
+    patch = root / "bootstrap-patch"
+    app = patch / "payload/app"
+    app.mkdir(parents=True)
+    bootstrap = app / "bootstrap.lock"
+    bootstrap.write_text(
+        f"pip==26.2.2 \\\n    --hash=sha256:{hashlib.sha256(pip_wheel.read_bytes()).hexdigest()}\n"
+        f"uv==0.0.0 \\\n    --hash=sha256:{hashlib.sha256(uv_wheel.read_bytes()).hexdigest()}\n"
+    )
+    requirements = app / "requirements.lock"
+    shutil.copy2(ROOT / "patches" / f"qwenpaw-{version}-base-path/payload/app/requirements.lock", requirements)
+    manifest = {
+        "schema_version": 1,
+        "base_version": version,
+        "console_complete": False,
+        "files": [
+            {"path": "app/bootstrap.lock", "original_sha256": None, "sha256": hashlib.sha256(bootstrap.read_bytes()).hexdigest()},
+            {"path": "app/requirements.lock", "original_sha256": None, "sha256": hashlib.sha256(requirements.read_bytes()).hexdigest()},
+        ],
+        "delete_files": [],
+    }
+    (patch / "manifest.json").write_text(json.dumps(manifest))
+    return patch
+
+
 class SimpleIndexHandler(BaseHTTPRequestHandler):
     wheel_dir = None
     versions = ()
@@ -375,6 +401,7 @@ def prepare_tls_material(root):
             "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
             "-days", "1", "-subj", "/CN=localhost",
             "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1",
+            "-addext", "basicConstraints=critical,CA:FALSE",
             "-keyout", private_key, "-out", certificate,
         ],
         stdout=subprocess.PIPE,
@@ -578,6 +605,7 @@ def create_trim_fixture(root, system_python, index_url, supervisor_port, kernel_
             "QWENPAW_PYTHON_BIN": str(system_python),
             "QWENPAW_CONTRACT_ROOT": str(root),
             "QWENPAW_CONTRACT_INDEX": index_url,
+            "QWENPAW_BASE_PATH_PATCH": str(ROOT / "patches" / f"qwenpaw-{(ROOT / 'patches/verified-version').read_text(encoding='ascii').strip()}-base-path"),
         }
     )
     return paths, env
@@ -1065,6 +1093,7 @@ def run_contract(root):
         sup_port = free_port()
         kernel_port = free_port((sup_port,))
         paths, supervisor_env = create_trim_fixture(root, system_python, index_url, sup_port, kernel_port)
+        supervisor_env["QWENPAW_BASE_PATH_PATCH"] = str(create_bootstrap_patch(root, uv_wheel, pip_wheel))
         supervisor, supervisor_identity, supervisor_log_file, supervisor_log_path, base = start_supervisor(root, supervisor_env)
         print(f"LOCAL_QWENPAW_INDEX={index_url}/qwenpaw/", flush=True)
         print(f"LOCAL_UV_BOOTSTRAP_INDEX={index_url}/uv/", flush=True)

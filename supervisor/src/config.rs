@@ -53,6 +53,23 @@ fn value_or(value: Option<&str>, fallback: &str) -> String {
 
 const DEFAULT_SUPERVISOR_PORT: u16 = 18091;
 
+pub fn supervisor_port_path(var_dir: &str) -> PathBuf {
+    Path::new(var_dir).join("supervisor-port")
+}
+
+fn read_valid_port(path: &Path) -> Option<u16> {
+    std::fs::read_to_string(path)
+        .ok()?
+        .trim()
+        .parse::<u16>()
+        .ok()
+        .filter(|port| (1024..=65535).contains(port))
+}
+
+pub fn current_listen_port(cfg: &Config) -> u16 {
+    read_valid_port(&supervisor_port_path(&cfg.var_dir)).unwrap_or(cfg.listen_port)
+}
+
 fn parse_port(value: Option<&str>, fallback: u16) -> u16 {
     value
         .and_then(|value| value.trim().parse().ok())
@@ -181,7 +198,10 @@ impl Config {
                 })
                 .or_else(|| Some("0".into())),
             kernel_log_level_file: Some(load_kernel_log_level(&effective_var_dir)),
-            supervisor_port: env::var("SUPERVISOR_PORT").ok(),
+            supervisor_port: env::var("SUPERVISOR_PORT").ok().or_else(|| {
+                read_valid_port(&supervisor_port_path(&effective_var_dir))
+                    .map(|port| port.to_string())
+            }),
             auto_start: env::var("SUPERVISOR_AUTOSTART").ok(),
             app_dest: env::var("TRIM_APPDEST").ok(),
             gateway_socket: env::var_os("QWENPAW_GATEWAY_SOCKET").map(PathBuf::from),

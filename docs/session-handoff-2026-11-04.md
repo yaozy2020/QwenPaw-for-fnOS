@@ -1,16 +1,62 @@
 # 会话交接：QwenPaw-for-fnOS
 
-## 1.6.3 / 2.3.1 beta2 源码适配
+## 安装日志可读性源码修复，待下次打包
 
-当前 `patches/verified-version` 为 `2.3.1b2`，官方 tag 为 `v2.3.1-beta.2`，提交 `6eea07b32efa766570716ac7dbea8dcb8cd2c182`。官方 wheel SHA-256 为 `3c36cfe6f495523d4b597181e4d6cf5020e137a155a24bdc77e8f2cf0bd25746`。该 wheel 尚无原生子路径实现，因此仍需移植现有适配，而非直接替换旧 Console。对应源码补丁、952 文件完整载荷与 Python 3.12 哈希依赖锁均保存在 `patches/`；生成器支持该版本，安装前核验整套载荷。
+2026-12-06 按用户反馈修复安装弹窗黑底深字。`.upgrade-terminal-body` 局部覆盖日志语义色，普通输出和空态提示采用亮灰，警告、错误和成功使用暗底色板，滚动条设置为暗色。服务日志继续从页面主题取得色板。
 
-外壳升级保留旧内核及版本钉；私有入口校验分别接受完整 beta2 与既有 post1 文件集合，混合版本失败关闭。新增 Voice 0.1.2 仅放行其明确的载荷路径，不扩大为任意 ZIP；独立插件、真实语音和 WebSocket 代理不在本次适配承诺内。按用户要求不生成 FPK，不执行真实 NAS 安装、部署或上架。
+新增四种明暗主题与默认/Miuix 风格组合的 Chromium 对比度回归，覆盖普通、警告、错误、成功与空态文字，要求各自对背景至少 4.5∶1，并检查服务日志色板。去掉修复的隔离源码快照在两个浅色组合中按预期失败，默认风格空态对比度为 2.96∶1，Miuix 为 1.05∶1；修复后四项通过。相关浏览器回归共 17 项通过，覆盖安装弹窗滚动、焦点、任务完成、移动布局、主题切换和日志筛选；类型检查与生产前端编译通过，已查看四种组合及 390px 移动端截图。浏览器在一次性容器的工作区路径 tmpfs 中运行，结果在 `build/install-log-contrast-check/`。
 
-本轮已验证：Rust supervisor 按 UID 前置条件分组 457 项、测试运行时 14 项及严格 Clippy；管理台 267 项、类型检查及生产构建；beta2 Console 68 项适配用例、类型检查及生产构建；载荷摘要/压缩/资源引用和 31 项静态路由契约；54 项平台回调（含 beta2 版本钉保留与精确重建）、真实 venv 契约、哈希锁安装、生命周期/配置及七点 SIGKILL 恢复。隔离真实 beta2 wheel 从阿里源完成全量哈希安装、健康及版本钉、首次注册门禁、原生登录、设置深链刷新、Bearer 预览 Cookie 恢复、重启账号保留和损坏载荷拒绝；飞牛私有入口迁移/密码恢复回归通过。证据在 `build/adaptation-1.6.3/`，不代替 fnOS 真机、语音、长稳或最终 FPK 验收。
+按用户要求，本项仅修源码并随下个版本打包。当前缓存修复候选的安装日志样式仍对应其构建时源码，实机显示随下版复测。
+
+## 1.6.3 安装缓存修复调试候选
+
+用户反馈安装时 `console/index.html` 被判定为未知修改。官方 post1 与 beta2 wheel 内该文件均匹配清单的官方摘要，旧 beta2 签名包的补丁摘要则与当前载荷不同。真实 uv 隔离实验确认默认硬链接安装会让原地补丁写穿缓存，新 staging 可再次取得旧补丁内容；`--refresh-package` 与 `--reinstall-package` 对本地 wheel 缓存未恢复原文件。旧监督者经正常安装 API 精确复现截图中的拒绝覆盖错误。尚未取得真机失败文件的摘要。
+
+修复在 Rust 安装器中固定 `UV_LINK_MODE=copy`，并将安装缓存切换到 `var/uv-cache-v2`，沿用按 UID 隔离和属主检查。保留旧 `uv-cache`，新缓存首次使用需要重新下载依赖。补丁预检继续核对官方及已知历史摘要。两套现有载荷内容、依赖锁及版本推荐规则沿用双载荷候选。
+
+当前 FPK 为 `build/candidates/1.6.3-cache-copy-debug/qwenpaw-1.6.3-x86-debug.fpk`，63,391,880 字节，SHA256 `3625fb21f4372a6a077f13b0c91d19e7b7f2c36a6fa154bdaaeb2e98ea159bda`。包内两处 musl supervisor SHA256 为 `1e79723500d430e5985d573af2b8b6d0240c5b3939bb26bbb98edca0445d78f6`，post1 1165 与 beta2 955 个文件及压缩内容通过审计，确认无 META-INF 签名。
+
+本轮 Rust 463 项、严格 Clippy/lint、运行环境契约、版本与审计一致性通过。`test-locked-install.py` 改用哈希核验的真实 uv，针对两版各执行旧缓存污染后的安装、补丁更新后同版本重装、未知缓存内容拒绝并恢复原服务与版本钉，保留业务数据标记，核验新缓存与安装文件 inode 独立；父环境显式指定 hardlink 也由监督者覆盖为 copy。该测试已对 release 和 FPK 内 musl supervisor 通过，包内平台回调 59 项通过。日志在 `build/cache-fix-check/`。测试内核使用小型合成 wheel，pip/uv 使用本地已核验制品，未把结果扩展为真实镜像下载或真机安装结论。真机安装复测仍待完成。
+
+## 1.6.3 双载荷调试候选（历史）
+
+保留官方 `2.3.0.post1` wheel（`ee58cb1a64f2b21e825c525f73dc44bc7941edea`）的现有完整统一网关载荷，以及官方 `2.3.1b2` wheel 的独立预发布适配。上游 PR #8719 已获批准，受上游 CI 与版本冻结阻碍尚未合入；参考已核对的 `e2cda8ff` 改动，不将 PR 分支当作正式发行版或替换已安装版本。`2.3.0` 不随包提供完整载荷。前端 FAQ 与 README 说明这一区别；补丁标记不表示推荐，beta2 不预选。
+
+post1 原网关后端、Console、运行依赖锁、历史摘要与删除清单不变，只补了安装器哈希锁与重建输入。升级可接受这一组完全相同的旧运行载荷指纹，不为安装器元数据重建健康环境；陌生指纹仍受既有核验。两版各用自己的锁，精确安装时缺任一必需载荷不降级。先前受管限速 scope 和移动端 safe area 修复属 beta2，不追溯宣称旧 post1 已具备同一实现。
+
+当前 FPK：`build/candidates/1.6.3-dual-payload-debug/qwenpaw-1.6.3-x86-debug.fpk`，63,392,136 字节，SHA256 `0466a254efeaf289c69a1d2bb7535cd109c5e1bf49c7700480b9578a5fe79199`，包内两处 musl supervisor SHA256 `48fce31de23ac6f66ee66dd6658f02d27ea33ed34421116247502a6e422fc71b`。无签名，post1 1165 / beta2 955 个文件及压缩旁路全部通过包审计，未部署、未发布，不代替 fnOS 真机验收。旧单载荷候选仅作历史记录。
+
+本轮隔离验证：两套官方 wheel 用实际 pip/uv 和包内载荷通过哈希安装、版本钉、健康检查及带前缀的深链请求；为避免镜像下载 uv 超时，使用摘要已验证的本地制品和 UV 缓存，不把结果当作纯镜像网络验收。包内 musl supervisor 与两套官方 wheel 的真实鉴权模块在隔离 Gateway UDS 通过注册、入口绑定、深链请求及密码恢复。Rust supervisor 463 项、平台回调 59 项、管理台 268 项、类型检查、严格 Clippy/lint、审计一致性均通过。日志见 `build/dual-payload-check/`。
+
+## 1.6.3 / 2.3.1 beta2 源码适配（历史）
+
+当前 `patches/verified-version` 为 `2.3.1b2`，官方 tag 为 `v2.3.1-beta.2`，提交 `6eea07b32efa766570716ac7dbea8dcb8cd2c182`。官方 wheel SHA-256 为 `3c36cfe6f495523d4b597181e4d6cf5020e137a155a24bdc77e8f2cf0bd25746`。该 wheel 尚无原生子路径实现，因此仍需移植现有适配，而非直接替换旧 Console。对应源码补丁、955 文件完整载荷与 Python 3.12 哈希依赖锁均保存在 `patches/`；生成器支持该版本，安装前核验整套载荷。
+
+外壳升级保留旧内核及版本钉；私有入口校验分别接受完整 beta2 与既有 post1 文件集合，混合版本失败关闭。新增 Voice 0.1.2 仅放行其明确的载荷路径，不扩大为任意 ZIP；独立插件、真实语音和 WebSocket 代理不在本次适配承诺内。源码适配阶段按用户要求不生成 FPK，不执行真实 NAS 安装、部署或上架；后续本地签名候选见下节。
+
+本轮已验证：Rust supervisor 按 UID 前置条件分组 459 项、测试运行时 15 项及严格 Clippy；管理台 267 项、类型检查及生产构建；beta2 Console 68 项适配用例、类型检查及生产构建；载荷摘要/压缩/资源引用和 31 项静态路由契约；54 项平台回调（含 beta2 版本钉保留与精确重建）、真实 venv 契约、哈希锁安装、生命周期/配置及七点 SIGKILL 恢复。隔离真实 beta2 wheel 从阿里源完成全量哈希安装、健康及版本钉、首次注册门禁、原生登录、设置深链刷新、Bearer 预览 Cookie 恢复、重启账号保留和损坏载荷拒绝；飞牛私有入口迁移/密码恢复回归通过。证据在 `build/adaptation-1.6.3/`，不代替 fnOS 真机、语音、长稳或最终 FPK 验收。
 
 真实 uv 0.13.12 不接受哈希锁之外再传重复的无哈希命令行 requirement；安装现在先校验锁中唯一的 `qwenpaw==目标版本`，再仅以该锁执行 `--require-hashes`。beta2 依赖锁沿用 post1 已核验的传递依赖版本，仅更换内核钉，避免无关依赖追新及镜像同步差异。测试运行时同步识别锁中的版本，避免替身误装默认版。
 
-通用 Gateway Chromium 回归使用 `build/adaptation-1.6.3/gateway-snapshot/` 固定测试快照，避免并行会话修改夹具影响结果：先 11 项通过、1 项条件跳过，再修复快照内镜像文件非原子写导致的显示竞态，剩余安装/进度恢复/回执丢失/卸载用例定向通过，清理报告 `ok=true`。假镜像只读索引使用 HTTP，安装输入仍经生产 HTTPS 校验；未修改生产 TLS 信任。证据为 `gateway-snapshot.log`、`gateway-final-flow.log` 和对应 cleanup JSON。这是固定测试快照的分组结果，不表示当前共享工作树或完整 GitHub CI 全绿；共享夹具及工作流的并行改动不纳入本轮生产适配提交。生成器最终重建的 manifest 与全部 952 个出货载荷逐字节/摘要一致。
+通用 Gateway Chromium 回归使用 `build/adaptation-1.6.3/gateway-snapshot/` 固定测试快照，避免并行会话修改夹具影响结果：先 11 项通过、1 项条件跳过，再修复快照内镜像文件非原子写导致的显示竞态，剩余安装/进度恢复/回执丢失/卸载用例定向通过，清理报告 `ok=true`。假镜像只读索引使用 HTTP，安装输入仍经生产 HTTPS 校验；未修改生产 TLS 信任。证据为 `gateway-snapshot.log`、`gateway-final-flow.log` 和对应 cleanup JSON。这是固定测试快照的分组结果，不表示当前共享工作树或完整 GitHub CI 全绿；共享夹具及工作流的并行改动不纳入本轮生产适配提交。生成器最终重建的 manifest 与全部 955 个出货载荷逐字节/摘要一致。
+
+## 1.6.3 单载荷无签名调试候选（2026-12-06，历史）
+
+`qwenpaw` 尚未完成开发者中心认领，平台手动安装提示安装文件校验失败；继续安装后又发现上一签名候选不接受修复前 beta2 的历史 `fnos_entry.py`，当前源码已增加精确历史集合兼容。应用户决定，先交付无签名调试包，不处理证书或发布。
+
+当前候选为 `build/candidates/1.6.3-local-debug/qwenpaw-1.6.3-x86-debug.fpk`，34,013,096 字节，SHA256 `dfb0ca7bca0d27e1eb4a5fba59a3ac8ea07c375f4b0dc96251f909fa34ea61e2`；包内 musl supervisor SHA256 `a999d48e0d8866f6ed0b2603ac7711c0f7b19f774ccca7586bcb585b04737d5f`。以 `FPK_MODE=debug` 且清除 `FNPACK_KEY/FNPACK_CERT` 构建，未读取签名私钥；确认无 META-INF 签名，内容、执行位、955 个载荷及 SHA256 回读通过。旧 beta2 兼容回归先失败后通过；最终隔离 Rust 全量 461/461、平台回调 59/59、前端 267/267、类型检查和严格 Clippy 通过。真机 101 已定位为默认管理端口 18091 被旧监督者残留占用；卸载/重装现在即使缺 PID、venv 和 Gateway socket，也会只收尾唯一且路径、参数和身份匹配的旧监督者。内核、内部管理及反代启动/修改均有占用回避，实际管理和内核端口原子落盘并供健康检查、状态及后续停止读取；显式内部测试端口仍失败关闭。两类动态端口及丢失登记后的卸载/重装均已在隔离 release 回调中通过。失败安装会清理 `/var/apps/qwenpaw` 及应用日志，且原回调只把汇总错误写入 `TRIM_TEMP_LOGFILE`；当前包已把具体 `service start` 原因接入该平台错误通道。真机随后确认子进程以 101 提前退出，新增回归又证明其输出未进入平台提示；当前包只截取本次启动新增日志末尾最多 4 KiB 一并回传，模拟 101、实际错误文本及历史日志隔离均通过。版本语义已拆分：`adapted_version` 只说明补丁适配范围并驱动标记，`recommended_version` 只负责默认选择；当前 beta2 返回补丁匹配但推荐为 null，新装须由用户明确选择，不再把测试版预选误作稳定推荐。移动端顶部回归另已修复：飞牛默认原生导航栏与根布局顶部安全区重复叠加，现仅在 `FNAppType/` 宿主中取消该顶部内边距，独立全屏页面不变。Console 布局 18 项、生产构建、载荷完整性、源码补丁重放及 Python 3.12 静态契约 31 项通过；真实 beta2 中以 CDP 模拟 48px 顶部安全区后，飞牛根布局实际 padding 为 0，400×800 截图无遮挡。此包只用于本地验证，不可上架；认领后须基于届时当前源码重新签名并重新验收。
+
+## 1.6.3 安全复核修复与本地签名候选（2026-12-06，历史）
+
+外部复核后按实际边界处理：保留上游默认的回环免鉴权白名单，避免破坏本机 CLI 与正常访问；这是用户明确接受的本地信任边界，不作为漏洞修复。独立反代登录限速的断链已修复：只有核验 supervisor PID/UID 的私有 Unix 通道才把 `x-fnos-managed-client-ip` 转为 `fnos_managed_client_ip` scope，直接 TCP 伪造头不进入 scope；限速回归 6 项通过。pip/uv 引导安装只读取随包 `bootstrap.lock` 的唯一条目并启用 `--require-hashes --no-deps`，当前锁为 pip 26.2.2、uv 0.13.12；后续适配按上游 `qwenpaw/utils/runtime_environment.py` 声明重新生成，Rust 不维护固定版本。真实隔离 venv 已核验这两个引导工具及双阶段哈希锁安装。`requirements.in`、`constraints.txt` 和 `bootstrap.lock` 已纳入载荷与生成器。
+
+生产代码中的 `QWENPAW_TEST_REINSTALL_PID` 已删除并加入 FPK 拒绝标记；安装器输出的单行待处理缓冲限制为 4096 字节，更新日志缓存最多 32 项；`.gitignore` 已排除常见签名材料扩展名。真机手动安装发现修复前 beta2 的 `fnos_entry.py` 与当前逐字节白名单不一致，导致已迁移入口的内核被拒绝启动；已按旧文件 SHA256 `d8d710885d84d0f1ed2361285e9ef280c206f72923fd5e338ef2469d378d72f1` 增加历史集合兼容，其余两个文件仍须匹配当前 beta2，混合文件继续拒绝。该用例先在原实现失败、修复后通过。CSP 内联构建、同源 iframe、旧 HTTP 索引查询与公网端口分配等其余记录按原设计或未确认项保留，不把本候选描述为已消除全部审查风险。
+
+最终 FPK 为 `build/candidates/1.6.3-local-signed/qwenpaw-1.6.3-x86.fpk`，34,263,015 字节，SHA256 `fc983a3020d57405ce1c3e2626ea2bc62a2457748dba3274191bc2cde5ba48af`；包内 musl supervisor SHA256 `35f1e0d43191d70300f1bed87e8c2150896756ff3d235bdad5138776cc03ba07`。使用 fnpack 1.3.4 和本机有效开发者证书签名；包内证书与签发原件逐字节一致，SHA256 校验和回读通过。
+
+本轮新增 `META-INF/checksums.json`、`developer.crt`、`signature.json` 的白名单、完整文件摘要及 `FNPACK-SIGNATURE-V1` 编码 RSA-SHA256 验签；构建只清理本次临时目录的默认 ACL 并归一权限，不放宽组/其他用户可写拒绝。审计自测覆盖有效签名、文件/签名篡改、元数据缺失及 owner-only 生成文件。
+
+实际通过：Rust 459 项、严格 Clippy/lint、前端 267 项、类型检查、生产构建、955 个载荷摘要、Python 3.12 Console 静态 31 项、平台回调 54 项、真实 venv、哈希锁安装、Supervisor API、生命周期/配置、七点 SIGKILL 恢复、root Gateway 断连专项及 Chromium Gateway 12 通过、1 项既有条件跳过；浏览器和进程清理核验通过。原生注册/登录/迁移/密码恢复隔离回归全流程通过，覆盖包内 Vue 桌面绑定与密码恢复、重启后账号和加密记录保留、旧密码及旧会话拒绝，以及直连与独立反代登录进入 Console；测试夹具仅同步当前公网未注册失败关闭、跟随系统语言和迁移后静态状态契约，证据为 `build/security-fixes-1.6.3/entry-migration.log`。未执行真实 fnOS 安装/升级/卸载、证书注销状态/账号归属联网校验、真实语音或长稳验收；本地签名候选不是上架放行。
 
 ## PR 8719 合入后的内核适配
 

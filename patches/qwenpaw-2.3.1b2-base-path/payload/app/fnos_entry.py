@@ -146,6 +146,21 @@ async def intercept(request, call_next):
     return await call_next(request)
 
 
+def _native_scope(scope):
+    headers = scope.get('headers', ())
+    native = (b'x-fnos-entry-command', b'native') in headers
+    result = dict(scope, fnos_native_proxy=native, fnos_entry=None if native else _PRIVATE)
+    result.pop('fnos_managed_client_ip', None)
+    if native:
+        managed = next((value for name, value in headers if name == b'x-fnos-managed-client-ip'), None)
+        if managed is not None:
+            try:
+                result['fnos_managed_client_ip'] = managed.decode('ascii')
+            except UnicodeDecodeError:
+                pass
+    return result
+
+
 @asynccontextmanager
 async def private_listener(app):
     if record_path() is None:
@@ -163,8 +178,7 @@ async def private_listener(app):
         if os.getppid() != parent:
             await JSONResponse({}, status_code=503)(scope, receive, send)
             return
-        native = (b'x-fnos-entry-command', b'native') in scope.get('headers', ())
-        await app(dict(scope, fnos_native_proxy=native, fnos_entry=None if native else _PRIVATE), receive, send)
+        await app(_native_scope(scope), receive, send)
 
     config = Config(private_app, interface='asgi3', lifespan='off', ws='none', proxy_headers=False, access_log=False, log_config=None)
     config.load()

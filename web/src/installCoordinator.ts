@@ -47,7 +47,7 @@ export function createInstallCoordinator({
     const requestedMirror = currentMirror();
     const backup = versionPanel.view.backup;
     const action = versionPanel.currentInstallActionKind();
-    const compatibilityNote = (backup ? t("install.backupNote") : "") + (versionPanel.isRecommended() ? "" : t("install.unpatchedNote"));
+    const compatibilityNote = (backup ? t("install.backupNote") : "") + (versionPanel.isAdapted() ? "" : t("install.unpatchedNote"));
     const ok = await showModal({
       title: t(`install.confirm.${action}Title`),
       message: t(`install.confirm.${action}Msg`, {

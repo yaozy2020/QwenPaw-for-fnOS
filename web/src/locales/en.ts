@@ -213,7 +213,7 @@ export const en: Record<MessageKey, string> = {
   "settings.savingPort": "Saving new port {port}…",
   "settings.changePortFailed": "Failed to change port: {error}",
   "settings.unknownError": "Unknown error",
-  "settings.portChanged": "Port changed to {port}, restarting…",
+  "settings.portChanged": "Port settings applied; restarting and refreshing the actual port…",
   "settings.proxyUnknownToast": "Unable to confirm proxy port or scope. Please retry.",
   "settings.changeProxyTitle": "Change Web Proxy Port",
   "settings.changeProxyMsg": "Enter 0 to auto-assign a free port, or specify 1024–65535. The port switches only after binding succeeds; failures keep the previous port.",
@@ -480,6 +480,9 @@ export const en: Record<MessageKey, string> = {
   "about.faq6.a": "If prompted that security credentials refreshed or CSRF/origin verification failed, retry the action or hard-refresh the console, and confirm you are accessing the console via the fnOS Gateway URL. If Overview shows “Recovery Needed”, the previous install or config transaction did not finish cleanly—do not manually delete transaction files or runtime folders; export runtime logs in Logs and report an issue.",
   "about.faq7.q": "Mobile .fpk upload fails or what API Key to use for Ollama",
   "about.faq7.a": "If uploading .fpk from a mobile browser fails, upload from a desktop browser or place the .fpk file in a NAS shared folder and choose Add from NAS in App Center. When connecting QwenPaw to a local or LAN Ollama service, enter any non-empty string (such as ollama) as the API Key and do not reuse real keys from other services.",
+
+  "about.kernelPatch.q": "Which kernel versions have bundled fnOS Gateway patches?",
+  "about.kernelPatch.a": "This package keeps full fnOS Gateway support for 2.3.0.post1 and includes a separate patch for 2.3.1b2. The beta is neither recommended nor selected by default. “Bundled patch” only indicates patch coverage. 2.3.0 does not have a complete patch in this package. Upgrading the wrapper does not switch kernel versions automatically.",
 
   // Backend API code messages
   "backend.operation_in_progress": "Another management operation is already in progress. Please try again shortly.",

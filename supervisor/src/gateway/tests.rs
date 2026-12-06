@@ -3829,7 +3829,14 @@ fn shutdown_timeout_stops_kernel_even_while_an_operation_is_unsettled() {
     chown_fixture_to_package(&dir.0);
     let mut child_command = if unsafe { libc::geteuid() } == 0 {
         let mut command = Command::new("setpriv");
-        command.args(["--reuid", "1000", "--regid", "1000", "--clear-groups", &binary.to_string_lossy()]);
+        command.args([
+            "--reuid",
+            "1000",
+            "--regid",
+            "1000",
+            "--clear-groups",
+            &binary.to_string_lossy(),
+        ]);
         command
     } else {
         Command::new(&binary)
@@ -4047,7 +4054,14 @@ fn assert_web_proxy_startup(
     chown_fixture_to_package(&dir.0);
     let mut command = if unsafe { libc::geteuid() } == 0 {
         let mut command = Command::new("setpriv");
-        command.args(["--reuid", "1000", "--regid", "1000", "--clear-groups", &binary.to_string_lossy()]);
+        command.args([
+            "--reuid",
+            "1000",
+            "--regid",
+            "1000",
+            "--clear-groups",
+            &binary.to_string_lossy(),
+        ]);
         command
     } else {
         Command::new(&binary)

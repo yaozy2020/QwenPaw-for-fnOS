@@ -47,16 +47,16 @@ fn run() -> io::Result<()> {
         return run_code_probe(&args[1], control.as_deref());
     }
     if args.len() >= 2 && args[0] == OsStr::new("-m") && args[1] == OsStr::new("pip") {
-        if args.len() == 7
-            && args[2] == OsStr::new("install")
-            && args[3] == OsStr::new("--upgrade")
-            && args[4] == OsStr::new("--disable-pip-version-check")
-            && args[5] == OsStr::new("pip>=26.2.2")
-            && args[6] == OsStr::new("uv")
+        if args.get(2).is_some_and(|arg| arg == "install")
+            && args.iter().any(|arg| arg == "--require-hashes")
+            && args.iter().any(|arg| arg == "--no-deps")
+            && !args.iter().any(|arg| arg == "--python")
         {
             let python = env::current_exe()?;
             fs::copy(&python, python.with_file_name("uv"))?;
-            println!("Successfully installed uv");
+            println!(
+                "Successfully installed pip and uv from the hash-locked bootstrap requirements"
+            );
             return Ok(());
         }
         return install_package(&args[2..]);
@@ -361,16 +361,30 @@ fn print_installed_version() -> io::Result<()> {
 
 fn requested_version(args: &[OsString]) -> io::Result<Option<String>> {
     if let Some(version) = args.iter().find_map(|arg| {
-        arg.to_str().and_then(|arg| arg.strip_prefix("qwenpaw==")).map(str::to_owned)
+        arg.to_str()
+            .and_then(|arg| arg.strip_prefix("qwenpaw=="))
+            .map(str::to_owned)
     }) {
         return Ok(Some(version));
     }
-    if let Some(pair) = args.windows(2).find(|pair| pair[0] == OsStr::new("--requirement")) {
-        let text = fs::read_to_string(&pair[1])?;
-        let version = text.lines().map(str::trim).find_map(|line| {
-            line.strip_prefix("qwenpaw==").and_then(|value| value.split_ascii_whitespace().next()).map(str::to_owned)
-        });
-        return version.map(Some).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "requirements lock has no qwenpaw pin"));
+    if args.iter().any(|arg| arg == "--python") {
+        if let Some(pair) = args
+            .windows(2)
+            .find(|pair| pair[0] == OsStr::new("--requirement"))
+        {
+            let text = fs::read_to_string(&pair[1])?;
+            let version = text.lines().map(str::trim).find_map(|line| {
+                line.strip_prefix("qwenpaw==")
+                    .and_then(|value| value.split_ascii_whitespace().next())
+                    .map(str::to_owned)
+            });
+            return version.map(Some).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "requirements lock has no qwenpaw pin",
+                )
+            });
+        }
     }
     Ok(None)
 }
@@ -633,8 +647,30 @@ mod tests {
     fn requested_version_reads_a_hash_locked_requirements_file() {
         let lock = env::temp_dir().join(format!("qwenpaw-test-lock-{}", process::id()));
         fs::write(&lock, "qwenpaw==2.3.1b2 \\\n    --hash=sha256:fixture\n").unwrap();
-        let args = [OsString::from("--require-hashes"), OsString::from("--requirement"), lock.as_os_str().to_owned()];
-        assert_eq!(requested_version(&args).unwrap().as_deref(), Some("2.3.1b2"));
+        let args = [
+            OsString::from("--require-hashes"),
+            OsString::from("--requirement"),
+            lock.as_os_str().to_owned(),
+            OsString::from("--python"),
+            OsString::from("/venv/bin/python3"),
+        ];
+        assert_eq!(
+            requested_version(&args).unwrap().as_deref(),
+            Some("2.3.1b2")
+        );
+        fs::remove_file(lock).unwrap();
+    }
+
+    #[test]
+    fn bootstrap_requirements_are_not_mistaken_for_the_kernel_pin() {
+        let lock = env::temp_dir().join(format!("qwenpaw-bootstrap-lock-{}", process::id()));
+        fs::write(&lock, "pip==26.2.2\nuv==0.13.12\n").unwrap();
+        let args = [
+            OsString::from("--no-deps"),
+            OsString::from("--requirement"),
+            lock.as_os_str().to_owned(),
+        ];
+        assert_eq!(requested_version(&args).unwrap(), None);
         fs::remove_file(lock).unwrap();
     }
 

@@ -6,6 +6,9 @@
   "source_patch_sha256": "08d37f679900813103355933a1bf03a14e735cfec188b593a2d6560dfc8d7612",
   "official_wheel_sha256": "dffb8d4cd548eeea0e91fe9abaf761b8162bb94c95556659b4b91688409727ac",
   "console_complete": true,
+  "equivalent_runtime_fingerprints": [
+    "55899edb6e04bb6534642c95bf2dc38b71d9affd9e5f27a299c5a1cf21559daf"
+  ],
   "files": [
     {
       "path": "agents/memory/proactive/proactive_responder.py",
@@ -60,6 +63,21 @@
         "d4a4091d8a9832b6cb09ab3985c69b0927c5817570dbf31ba79638e7513687f1",
         "ff2dc9d34739ecd65af682decbe3306fb5e642e6a7cd99211db54d3f663bb2f9"
       ]
+    },
+    {
+      "path": "app/bootstrap.lock",
+      "original_sha256": null,
+      "sha256": "571153b2ab7627b4db861146390af9c535f27d1e058aba5a53d27c47f0ad05ce"
+    },
+    {
+      "path": "app/requirements.in",
+      "original_sha256": null,
+      "sha256": "dc209c0493cc8f17677043b2d060521949a6ae1430e873a0fb6fd198e8910748"
+    },
+    {
+      "path": "app/constraints.txt",
+      "original_sha256": null,
+      "sha256": "729d1c93caf911ba7c4a741b4890f7f8df483a62d2a4463db7577b5cf4c3b518"
     },
     {
       "path": "app/channels/ingress.py",

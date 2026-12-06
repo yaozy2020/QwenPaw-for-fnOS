@@ -32,6 +32,26 @@ CASE_FILTER = ""
 CASE_COUNT = 0
 
 
+def install_bootstrap_fixture(app):
+    version = (ROOT / "patches/verified-version").read_text(encoding="ascii").strip()
+    source = ROOT / "patches" / f"qwenpaw-{version}-base-path"
+    target = app / "www/patches" / source.name
+    appdir = target / "payload/app"
+    appdir.mkdir(parents=True)
+    entries = []
+    for name in ("requirements.lock", "bootstrap.lock"):
+        shutil.copy2(source / "payload/app" / name, appdir / name)
+        entries.append({"path": f"app/{name}", "original_sha256": None, "sha256": sha256(appdir / name)})
+    console = target / "payload/console/index.html"
+    console.parent.mkdir(parents=True)
+    console.write_bytes(b"isolated bootstrap console\n")
+    entries.append({"path": "console/index.html", "original_sha256": None, "sha256": sha256(console)})
+    target.joinpath("manifest.json").write_text(json.dumps({
+        "schema_version": 1, "base_version": version, "console_complete": True,
+        "files": entries, "delete_files": [],
+    }))
+
+
 def require(condition, message):
     if not condition:
         raise AssertionError(message)
@@ -164,12 +184,13 @@ class Fixture:
         self.share = self.root / "share"
         self.user_data = self.share / ".qwenpaw"
         self.user_secret = self.share / ".qwenpaw.secret"
-        self.app = self.root / "target"
+        self.app = volume / "@appcenter/qwenpaw" if fnos_layout else self.root / "target"
         self.binary = self.app / "bin/qwenpaw-supervisor"
         self.runtime_source = self.root / "qwenpaw-test-runtime"
         for path in (self.home, self.var, self.etc, self.user_data, self.user_secret,
                      self.app / "bin", self.app / "ui"):
             path.mkdir(parents=True, exist_ok=True)
+        install_bootstrap_fixture(self.app)
         # Match the package-owned var on an installed fnOS system. Unsafe legacy
         # permissions are exercised explicitly before invoking the callback.
         self.var.chmod(0o750)
@@ -461,8 +482,9 @@ class Fixture:
                     return None
             if not any(identity_matches(item, expected) for item in self.runtime_identities):
                 self.runtime_identities.append(info)
+            actual_port = int((self.var / "service_port").read_text().strip())
             with urllib.request.urlopen(
-                    f"http://127.0.0.1:{self.service_port}/api/version", timeout=1) as response:
+                    f"http://127.0.0.1:{actual_port}/api/version", timeout=1) as response:
                 payload = json.loads(response.read())
             require(payload.get("version") == (self.venv / "installed").read_text().strip(),
                     f"test runtime health returned an unexpected version: {payload}")
@@ -916,6 +938,28 @@ def case_start_fails_closed_without_target_binary(parent, hashes):
         require(not (fixture.var / "supervisor.pid").exists(),
                 "service start registered a manager when target/bin was missing")
         require(not fixture.helper.exists(), "service start staged or launched a callback helper")
+        code, output = fixture.command([str(installed_helper), "platform", "configure"])
+        require(code != 0, f"platform configure accepted a missing target binary: {output}")
+        platform_log = (fixture.root / "platform.log").read_text(errors="replace")
+        require("target supervisor binary is unavailable" in platform_log,
+                f"platform error hid the service start cause: {platform_log}")
+
+
+def case_early_supervisor_exit_reports_new_log_output(parent, hashes):
+    with Fixture(parent, "target-early-exit-diagnostics", hashes) as fixture:
+        installed_helper = fixture.stage_installed_helper()
+        fixture.binary.write_text("#!/bin/sh\nprintf 'panic: isolated-startup-marker\\n' >&2\nexit 101\n")
+        os.chmod(fixture.binary, 0o755)
+        (fixture.var / "supervisor.log").write_text("historical-log-must-not-be-reported\n")
+        code, _ = fixture.command([str(installed_helper), "platform", "configure"])
+        require(code != 0, "platform configure accepted an early supervisor exit")
+        platform_log = (fixture.root / "platform.log").read_text(errors="replace")
+        require("status exit status: 101" in platform_log,
+                f"early exit status missing: {platform_log}")
+        require("panic: isolated-startup-marker" in platform_log,
+                f"early supervisor output missing: {platform_log}")
+        require("historical-log-must-not-be-reported" not in platform_log,
+                "early exit diagnostics included pre-existing log content")
 
 
 def case_stop_running_target_without_execute_bit(parent, hashes):
@@ -1157,6 +1201,53 @@ def case_existing_data_skips_init(parent, hashes, marker):
                 "existing-data recovery did not honor the exact pin")
 
 
+def case_supervisor_port_conflict_uses_actual_dynamic_port(parent, hashes):
+    with Fixture(parent, "supervisor-port-conflict", hashes) as fixture:
+        fixture.env.pop("SUPERVISOR_PORT", None)
+        with socket.socket() as occupied:
+            occupied.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            occupied.bind(("127.0.0.1", 18091))
+            occupied.listen()
+            fixture.start_manager()
+            actual = int((fixture.var / "supervisor-port").read_text().strip())
+            require(actual != 18091, "supervisor retained an occupied default port")
+            with socket.create_connection(("127.0.0.1", actual), timeout=1):
+                pass
+            fixture.stop_manager()
+
+
+def case_kernel_port_conflict_uses_actual_dynamic_port(parent, hashes):
+    with Fixture(parent, "kernel-port-conflict", hashes) as fixture:
+        fixture.create_runtime("2.3.1b2")
+        fixture.pin.write_text("2.3.1b2\n")
+        with socket.socket() as occupied:
+            occupied.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            occupied.bind(("127.0.0.1", fixture.service_port))
+            occupied.listen()
+            fixture.start_manager(expect_kernel=True)
+            actual = int((fixture.var / "service_port").read_text().strip())
+            require(actual != fixture.service_port, "kernel retained an occupied port")
+            require(fixture.runtime_health()["port"] == actual,
+                    "kernel status did not use the dynamically assigned port")
+
+
+def case_orphaned_supervisor_without_registration(parent, hashes, action):
+    with Fixture(parent, f"orphaned-supervisor-{action}", hashes, fnos_layout=True) as fixture:
+        fixture.env["SUPERVISOR_AUTOSTART"] = "0"
+        fixture.stage_installed_helper()
+        fixture.start_manager()
+        orphan = fixture.manager_identity()
+        (fixture.var / "supervisor.pid").unlink()
+        (fixture.var / "supervisor.pid.starttime").unlink()
+        (fixture.app / "app.sock").unlink()
+        require(not fixture.venv.exists(), "test precondition: no venv history")
+        code, output = fixture.callback(action)
+        require(code == 0, f"{action} with an unregistered orphan failed: {output}")
+        require(not alive(orphan), f"{action} left the old supervisor running")
+        if action == "install":
+            fixture.manager_identity()
+
+
 def case_uninstall_reaps_orphaned_kernel_after_manager_sigkill(parent, hashes):
     with Fixture(parent, "uninstall-orphaned-kernel", hashes) as fixture:
         fixture.create_runtime("2.2.0")
@@ -1346,9 +1437,9 @@ NATIVE_RUNTIME_RECORDS = frozenset({".qwenpaw-test-runtime.pid", ".qwenpaw-test-
 # Explicit supervisor/installer artifacts only: user *.log/*.lock and local files stay checked.
 UPGRADE_VAR_RUNTIME = frozenset({
     "supervisor-token", "qwenpaw-version", "supervisor.lock", ".qwenpaw-lifecycle.lock",
-    "supervisor-control.sock", "supervisor.pid", "supervisor.pid.starttime", "kernel.pid",
+    "supervisor-control.sock", "supervisor.pid", "supervisor.pid.starttime", "supervisor-port", "kernel.pid",
     "install.pid", "shutdown-generation.json", "qwenpaw-config.log", "supervisor.log",
-    "qwenpaw.log", "qwenpaw-upgrade.log", "qwenpaw-upgrade.log.pip", "pip-cache", "uv-cache",
+    "qwenpaw.log", "qwenpaw-upgrade.log", "qwenpaw-upgrade.log.pip", "pip-cache", "uv-cache", "uv-cache-v2",
     "fnos-init-token", "pip-mirror", "settings-transaction.json", "web-proxy-transaction.json",
     "auth-reset.json", "kernel-uninstall.json",
 })
@@ -1475,6 +1566,12 @@ def stage_upgrade_patch(fixture, *, corrupt=False, version="2.3.0"):
     if lock.exists():
         files.append({"path": "app/requirements.lock", "original_sha256": None,
                       "sha256": hashlib.sha256(lock.read_bytes()).hexdigest()})
+    bootstrap = root / "payload/app/bootstrap.lock"
+    if version == "2.3.0.post1" and not bootstrap.exists():
+        shutil.copyfile(ROOT / "patches/qwenpaw-2.3.0.post1-base-path/payload/app/bootstrap.lock", bootstrap)
+    if bootstrap.exists():
+        files.append({"path": "app/bootstrap.lock", "original_sha256": None,
+                      "sha256": hashlib.sha256(bootstrap.read_bytes()).hexdigest()})
     manifest = {"schema_version": 1, "base_version": version, "console_complete": True,
                 "files": files}
     raw = (json.dumps(manifest, sort_keys=True) + "\n").encode()
@@ -1607,6 +1704,9 @@ def case_legacy_upgrade_keep(parent, hashes, sample):
         if sample[1] in {"2.3.0", "2.2.2.post1"}:
             stage_upgrade_patch(fixture, version="2.3.0.post1")
         seed_legacy_runtime(fixture, sample)
+        if sample[0] == "beta2":
+            current_manifest = fixture.app / "www/patches/qwenpaw-2.3.1b2-base-path/manifest.json"
+            (fixture.venv / BASE_PATH_MARKER).write_text(sha256(current_manifest) + "\n")
         seed_legacy_user_data(fixture, sample[3])
         before = upgrade_data_snapshot(fixture)
         runtime = file_set_snapshot(fixture.venv)
@@ -1793,6 +1893,12 @@ def main():
                  lambda: case_start_fails_closed_without_executable_target(parent, hashes), failures)
         run_case("outer helper refuses to start when target/bin is missing",
                  lambda: case_start_fails_closed_without_target_binary(parent, hashes), failures)
+        run_case("platform configure reports output from a supervisor that exits before readiness",
+                 lambda: case_early_supervisor_exit_reports_new_log_output(parent, hashes), failures)
+        run_case("occupied default supervisor port uses and reports a dynamic loopback port",
+                 lambda: case_supervisor_port_conflict_uses_actual_dynamic_port(parent, hashes), failures)
+        run_case("occupied kernel port uses and reports a dynamic loopback port",
+                 lambda: case_kernel_port_conflict_uses_actual_dynamic_port(parent, hashes), failures)
         run_case("outer helper stops a verified running target after its execute bit is removed",
                  lambda: case_stop_running_target_without_execute_bit(parent, hashes), failures)
         run_case("healthy upgrade preserves version, init count and pip count",
@@ -1812,6 +1918,9 @@ def main():
         for marker in ("config", "workspaces"):
             run_case(f"existing {marker} prevents reinitialization",
                      lambda marker=marker: case_existing_data_skips_init(parent, hashes, marker), failures)
+        for action in ("install", "uninstall"):
+            run_case(f"{action} stops a matching supervisor after registration and runtime history are absent",
+                     lambda action=action: case_orphaned_supervisor_without_registration(parent, hashes, action), failures)
         run_case("uninstall after manager SIGKILL reaps the orphaned kernel before deletion",
                  lambda: case_uninstall_reaps_orphaned_kernel_after_manager_sigkill(parent, hashes), failures)
         for choice in ("keep", "remove", "unknown"):

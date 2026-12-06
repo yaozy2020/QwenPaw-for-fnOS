@@ -7,6 +7,7 @@ const appVersion = __APP_VERSION__;
 const dialog = useTemplateRef<HTMLDialogElement>('dialog');
 const faqItems: readonly { q: MessageKey; a: MessageKey }[] = [
   { q: 'about.faq1.q', a: 'about.faq1.a' },
+  { q: 'about.kernelPatch.q', a: 'about.kernelPatch.a' },
   { q: 'about.faq2.q', a: 'about.faq2.a' },
   { q: 'about.faq3.q', a: 'about.faq3.a' },
   { q: 'about.faq4.q', a: 'about.faq4.a' },

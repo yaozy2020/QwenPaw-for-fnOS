@@ -12,6 +12,7 @@ fi
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 exec python3 - "$FPK" "$ROOT" <<'PY'
 import base64
+import datetime
 import hashlib
 import io
 import json
@@ -22,6 +23,7 @@ import struct
 import subprocess
 import sys
 import tarfile
+import tempfile
 import zlib
 
 fpk_path, root = sys.argv[1:]
@@ -63,14 +65,13 @@ app_files = {
 }
 app_dirs = {"bin", "config", "ui", "ui/images", "www"}
 sys.path.insert(0, os.path.join(root, "scripts"))
-from shipping_patch import shipping_patch
-for base_version, directory in (shipping_patch(),):
-    patch_name = directory.name
-    patch_root = f"www/patches/{patch_name}"
-    patch_source_root = f"patches/{patch_name}"
-    with open(os.path.join(root, patch_source_root, "manifest.json"), "rb") as source:
-        patch_manifest_bytes = source.read()
+from shipping_patch import shipping_patches
+patches = []
+for base_version, directory in shipping_patches():
+    patch_root = f"www/patches/{directory.name}"
+    patch_manifest_bytes = (directory / "manifest.json").read_bytes()
     patch_manifest = json.loads(patch_manifest_bytes)
+    patches.append((base_version, patch_root, patch_manifest_bytes, patch_manifest))
     if patch_manifest.get("schema_version") != 1 or patch_manifest.get("base_version") != base_version:
         raise ValueError("unsupported base-path patch manifest")
     validate_patch_counts(patch_manifest.get("files"), patch_manifest.get("delete_files", []))
@@ -111,7 +112,7 @@ for base_version, directory in (shipping_patch(),):
     app_dirs.update({patch_root, os.path.dirname(patch_root)})
 
 
-def safe_members(archive, expected_files, expected_dirs, label, executable_files=()):
+def safe_members(archive, expected_files, expected_dirs, label, executable_files=(), generated_files=()):
     files = {}
     dirs = set()
     seen = set()
@@ -149,6 +150,8 @@ def safe_members(archive, expected_files, expected_dirs, label, executable_files
         if name in executable_files:
             if mode != 0o755:
                 raise ValueError(f"{label}: executable entry must be mode 0755: {name!r} ({mode:04o})")
+        elif name in generated_files and mode in {0o600, 0o644, 0o700}:
+            pass
         elif mode & 0o111:
             raise ValueError(f"{label}: ordinary file must not have execute bits: {name!r} ({mode:04o})")
         elif mode not in (0o600, 0o644):
@@ -182,11 +185,12 @@ def test_safe_members_modes():
         ("rejects group-write", {"data": 0o0664}, "group/other writable"),
         ("rejects other-write", {"data": 0o0646}, "group/other writable"),
         ("requires entries to be exactly 0755", {"entry": 0o0744}, "must be mode 0755"),
+        ("accepts owner-only generated files", {"data": 0o700}, None, "data"),
         ("rejects executable ordinary files", {"data": 0o0744}, "must not have execute bits"),
         ("rejects unreasonable directory permissions", {"dir": 0o0500}, "directory mode must be 0700 or 0755"),
     ]
     failed = 0
-    for label, overrides, expected_error in cases:
+    for label, overrides, expected_error, *generated in cases:
         modes = {"dir": 0o700, "entry": 0o755, "data": 0o600}
         modes.update(overrides)
         error_text = ""
@@ -206,7 +210,7 @@ def test_safe_members_modes():
                 with tarfile.open(archive_path, "r:gz") as test_archive:
                     safe_members(
                         test_archive, {"entry", "data"}, {"dir"},
-                        "self-test", executable_files={"entry"},
+                        "self-test", executable_files={"entry"}, generated_files=set(generated),
                     )
         except Exception as error:
             error_text = str(error)
@@ -467,7 +471,7 @@ def brotli_errors(pairs):
     return json.loads(result.stdout)
 
 
-def patch_console_compression_errors(payloads, manifest_paths):
+def patch_console_compression_errors(payloads, patch_root, manifest_paths):
     errors = []
     brotli_pairs = []
     for relative in manifest_paths:
@@ -498,6 +502,7 @@ def test_patch_console_compression():
     import gzip
     from unittest.mock import patch
 
+    patch_root = "www/patches/test"
     relative = "console/assets/app.js"
     name = f"{patch_root}/payload/{relative}"
     original = b"console fixture\n\x00\xff"
@@ -507,7 +512,7 @@ def test_patch_console_compression():
         name + ".br": bytes.fromhex("8b0880636f6e736f6c6520666978747572650a00ff03"),
     }
     paths = [relative, relative + ".gz", relative + ".br"]
-    assert not patch_console_compression_errors(payloads, paths), "valid binary sidecars"
+    assert not patch_console_compression_errors(payloads, patch_root, paths), "valid binary sidecars"
     print("    [ OK ] compression self-test: accepts matching gzip and Brotli binary sidecars")
     for suffix in (".gz", ".br"):
         sidecar = name + suffix
@@ -518,22 +523,226 @@ def test_patch_console_compression():
             ("missing original", {sidecar: payloads[sidecar]}),
         )
         for label, contents in cases:
-            errors = patch_console_compression_errors(contents, [relative + suffix])
+            errors = patch_console_compression_errors(contents, patch_root, [relative + suffix])
             assert any(sidecar in error for error in errors), f"{suffix} {label}: {errors}"
             print(f"    [ OK ] compression self-test: rejects {suffix} {label}")
-    errors = patch_console_compression_errors({**payloads, name: b"different bytes"}, paths)
+    errors = patch_console_compression_errors({**payloads, name: b"different bytes"}, patch_root, paths)
     assert len(errors) == 2 and all(
         any(name + suffix in error for error in errors) for suffix in (".gz", ".br")
     ), f"gzip and Brotli failures must aggregate: {errors}"
     print("    [ OK ] compression self-test: aggregates gzip and Brotli failures")
     with patch.object(shutil, "which", return_value=None), patch.object(os, "access", return_value=False):
-        errors = patch_console_compression_errors(payloads, [relative + ".br"])
+        errors = patch_console_compression_errors(payloads, patch_root, [relative + ".br"])
     assert any("requires Node.js" in error for error in errors), "missing Node must fail closed"
     print("    [ OK ] compression self-test: missing Node fails closed")
     print("audit: compression SELF-TEST PASSED (binary positive, 8 sidecar negatives, aggregation, missing Node)")
 
 
+SIGNATURE_FILES = {
+    "META-INF/checksums.json",
+    "META-INF/developer.crt",
+    "META-INF/signature.json",
+}
+
+
+def verify_signature_metadata(payloads):
+    present = set(payloads) & SIGNATURE_FILES
+    if not present:
+        return False, None
+    if present != SIGNATURE_FILES:
+        raise ValueError(f"incomplete META-INF signature files: {sorted(present)!r}")
+    try:
+        checksums = json.loads(payloads["META-INF/checksums.json"])
+        signature = json.loads(payloads["META-INF/signature.json"])
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"invalid signature metadata JSON: {error}") from error
+    if (not isinstance(checksums, dict) or set(checksums) != {"version", "hash", "files"}
+            or checksums.get("version") != 1 or checksums.get("hash") != "sha256"
+            or not isinstance(checksums.get("files"), list)):
+        raise ValueError("unsupported checksums.json schema")
+    if (not isinstance(signature, dict)
+            or set(signature) != {"version", "algorithm", "certificate_sha256", "signature"}
+            or signature.get("version") != 1 or signature.get("algorithm") != "RSA-SHA256"
+            or not isinstance(signature.get("certificate_sha256"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", signature["certificate_sha256"])
+            or not isinstance(signature.get("signature"), str)):
+        raise ValueError("unsupported signature.json schema")
+    entries = checksums["files"]
+    paths = []
+    for entry in entries:
+        if (not isinstance(entry, dict) or set(entry) != {"path", "sha256"}
+                or not isinstance(entry.get("path"), str)
+                or not isinstance(entry.get("sha256"), str)
+                or not re.fullmatch(r"[0-9a-f]{64}", entry["sha256"])):
+            raise ValueError("invalid checksums.json file entry")
+        path = entry["path"]
+        parts = path.split("/")
+        if (not path or path.startswith("/") or "\\" in path
+                or any(part in {"", ".", ".."} for part in parts)):
+            raise ValueError(f"unsafe signed path: {path!r}")
+        paths.append(path)
+    expected_paths = set(payloads) - SIGNATURE_FILES
+    if len(paths) != len(entries) or set(paths) != expected_paths or len(paths) != len(expected_paths):
+        raise ValueError("checksums.json must cover every non-META-INF file exactly once")
+    for entry in entries:
+        actual = hashlib.sha256(payloads[entry["path"]]).hexdigest()
+        if actual != entry["sha256"]:
+            raise ValueError(f"signed file SHA256 mismatch: {entry['path']}")
+    try:
+        signature_bytes = base64.b64decode(signature["signature"], validate=True)
+    except ValueError as error:
+        raise ValueError("invalid signature base64") from error
+    openssl = shutil.which("openssl")
+    if openssl is None:
+        raise ValueError("signed FPK verification requires openssl")
+    with tempfile.TemporaryDirectory(prefix="qwenpaw-fpk-signature-") as tempdir:
+        certificate = os.path.join(tempdir, "developer.crt")
+        signing_input_file = os.path.join(tempdir, "signing-input.bin")
+        signature_file = os.path.join(tempdir, "signature.bin")
+        with open(certificate, "wb") as target:
+            target.write(payloads["META-INF/developer.crt"])
+        with open(signing_input_file, "wb") as target:
+            target.write(
+                b"FNPACK-SIGNATURE-V1\n"
+                + signature["certificate_sha256"].encode("ascii")
+                + b"\n"
+                + payloads["META-INF/checksums.json"]
+            )
+        with open(signature_file, "wb") as target:
+            target.write(signature_bytes)
+        try:
+            certificate_der = subprocess.check_output(
+                [openssl, "x509", "-in", certificate, "-outform", "DER"],
+                stderr=subprocess.PIPE, timeout=10,
+            )
+            issuer = subprocess.check_output(
+                [openssl, "x509", "-in", certificate, "-noout", "-issuer", "-nameopt", "RFC2253"],
+                text=True, stderr=subprocess.PIPE, timeout=10,
+            ).strip()
+            dates = subprocess.check_output(
+                [openssl, "x509", "-in", certificate, "-noout", "-startdate", "-enddate", "-dateopt", "iso_8601"],
+                text=True, stderr=subprocess.PIPE, timeout=10,
+            )
+            public_key = subprocess.check_output(
+                [openssl, "x509", "-in", certificate, "-pubkey", "-noout"],
+                stderr=subprocess.PIPE, timeout=10,
+            )
+        except subprocess.SubprocessError as error:
+            raise ValueError("invalid developer certificate") from error
+        if issuer != "issuer=CN=fnOS App Center CA,O=fnOS":
+            raise ValueError(f"unexpected developer certificate issuer: {issuer}")
+        try:
+            date_values = dict(line.split("=", 1) for line in dates.splitlines())
+            not_before = datetime.datetime.fromisoformat(date_values["notBefore"])
+            not_after = datetime.datetime.fromisoformat(date_values["notAfter"])
+        except (KeyError, TypeError, ValueError) as error:
+            raise ValueError("invalid developer certificate dates") from error
+        now = datetime.datetime.now(datetime.timezone.utc)
+        if not_before > now or not_after < now:
+            raise ValueError("developer certificate is not currently valid")
+        certificate_digest = hashlib.sha256(certificate_der).hexdigest()
+        if certificate_digest != signature["certificate_sha256"]:
+            raise ValueError("signature certificate_sha256 does not match META-INF/developer.crt")
+        public_key_file = os.path.join(tempdir, "public.pem")
+        with open(public_key_file, "wb") as target:
+            target.write(public_key)
+        verified = subprocess.run(
+            [openssl, "dgst", "-sha256", "-verify", public_key_file,
+             "-signature", signature_file, signing_input_file],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10, check=False,
+        )
+        if verified.returncode != 0:
+            raise ValueError("RSA-SHA256 signature verification failed")
+    return True, certificate_digest
+
+
+def test_signature_metadata():
+    import tempfile
+
+    openssl = shutil.which("openssl")
+    if openssl is None:
+        raise RuntimeError("signature self-test requires openssl")
+    with tempfile.TemporaryDirectory() as tempdir:
+        key = os.path.join(tempdir, "test.key")
+        certificate = os.path.join(tempdir, "test.crt")
+        checksums = os.path.join(tempdir, "checksums.json")
+        signature = os.path.join(tempdir, "signature.bin")
+        signing_input = os.path.join(tempdir, "signing-input.bin")
+        subprocess.run(
+            [openssl, "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", key],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
+        )
+        subprocess.run(
+            [openssl, "req", "-new", "-x509", "-key", key, "-out", certificate,
+             "-subj", "/O=fnOS/CN=fnOS App Center CA", "-days", "1"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
+        )
+        certificate_bytes = open(certificate, "rb").read()
+        certificate_der = subprocess.check_output(
+            [openssl, "x509", "-in", certificate, "-outform", "DER"],
+            stderr=subprocess.DEVNULL,
+        )
+        certificate_digest = hashlib.sha256(certificate_der).hexdigest()
+        checksum_bytes = json.dumps({
+            "version": 1,
+            "hash": "sha256",
+            "files": [
+                {"path": "app.tgz", "sha256": hashlib.sha256(b"app").hexdigest()},
+                {"path": "manifest", "sha256": hashlib.sha256(b"manifest").hexdigest()},
+            ],
+        }).encode()
+        with open(signing_input, "wb") as target:
+            target.write(
+                b"FNPACK-SIGNATURE-V1\n" + certificate_digest.encode("ascii") + b"\n" + checksum_bytes
+            )
+        subprocess.run(
+            [openssl, "dgst", "-sha256", "-sign", key, "-out", signature, signing_input],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
+        )
+        signature_bytes = open(signature, "rb").read()
+        signature_json = json.dumps({
+            "version": 1,
+            "algorithm": "RSA-SHA256",
+            "certificate_sha256": certificate_digest,
+            "signature": base64.b64encode(signature_bytes).decode("ascii"),
+        }).encode()
+        payloads = {
+            "app.tgz": b"app",
+            "manifest": b"manifest",
+            "META-INF/checksums.json": checksum_bytes,
+            "META-INF/developer.crt": certificate_bytes,
+            "META-INF/signature.json": signature_json,
+        }
+        assert verify_signature_metadata(payloads) == (True, certificate_digest)
+        print("    [ OK ] signature self-test: valid RSA-SHA256 metadata and file hashes accepted")
+        cases = []
+        changed = dict(payloads)
+        changed["app.tgz"] = b"tampered"
+        cases.append(("file hash", changed, "SHA256"))
+        changed = dict(payloads)
+        changed["META-INF/signature.json"] = json.dumps({
+            "version": 1,
+            "algorithm": "RSA-SHA256",
+            "certificate_sha256": certificate_digest,
+            "signature": base64.b64encode(signature_bytes[:-1] + bytes([signature_bytes[-1] ^ 1])).decode("ascii"),
+        }).encode()
+        cases.append(("signature", changed, "signature"))
+        changed = dict(payloads)
+        del changed["META-INF/developer.crt"]
+        cases.append(("incomplete metadata", changed, "META-INF"))
+        for label, changed, expected_error in cases:
+            try:
+                verify_signature_metadata(changed)
+            except ValueError as error:
+                assert expected_error in str(error), (label, error)
+            else:
+                raise AssertionError(f"invalid signature metadata accepted: {label}")
+            print(f"    [ OK ] signature self-test: rejects {label}")
+        print("audit: signature SELF-TEST PASSED (valid metadata, tampered file/signature, incomplete metadata)")
+
+
 if fpk_path == "--self-test":
+    test_signature_metadata()
     validate_patch_counts([None] * 2048, [None] * 8192)
     for files, deletes in (([], []), ([None] * 2049, []), ([None], [None] * 8193), ([None], None)):
         try:
@@ -552,8 +761,14 @@ if fpk_path == "--self-test":
 
 try:
     with tarfile.open(fpk_path, "r:gz") as outer:
+        has_signature_metadata = any(
+            name == "META-INF" or name.startswith("META-INF/") for name in outer.getnames()
+        )
+        expected_outer_files = outer_files | SIGNATURE_FILES if has_signature_metadata else outer_files
+        expected_outer_dirs = outer_dirs | {"META-INF"} if has_signature_metadata else outer_dirs
         outer_members = safe_members(
-            outer, outer_files, outer_dirs, "FPK",
+            outer, expected_outer_files, expected_outer_dirs, "FPK",
+            generated_files={"app.tgz", "manifest"} | SIGNATURE_FILES,
             executable_files={
                 "cmd/main", "cmd/install_init", "cmd/install_callback",
                 "cmd/upgrade_init", "cmd/upgrade_callback", "cmd/uninstall_init",
@@ -562,7 +777,7 @@ try:
             },
         )
         outer_payloads = {
-            name: payload(outer, outer_members, name) for name in outer_files
+            name: payload(outer, outer_members, name) for name in expected_outer_files
         }
     app_data = outer_payloads["app.tgz"]
     with tarfile.open(fileobj=io.BytesIO(app_data), mode="r:gz") as app:
@@ -577,6 +792,25 @@ except Exception as error:
 
 print("audit: FPK archive and inventory")
 report(True, "外层与 app.tgz 成员、类型、权限和路径均符合白名单", "")
+
+print("audit: fnpack signature metadata")
+signature_error = None
+try:
+    signed, certificate_digest = verify_signature_metadata(outer_payloads)
+except ValueError as error:
+    signed = has_signature_metadata
+    certificate_digest = None
+    signature_error = str(error)
+report(signature_error is None, "签名元数据、文件清单和 RSA-SHA256 验签通过" if signed else "无签名包按调试格式审计",
+       f"签名元数据或验签失败: {signature_error}")
+fpk_mode = os.environ.get("FPK_MODE")
+if fpk_mode == "signed":
+    report(signed, "正式构建包含签名", "正式构建缺少 META-INF 签名")
+elif fpk_mode == "debug":
+    report(not signed, "调试构建未包含签名", "调试构建不应包含签名")
+if signed and signature_error is None:
+    print(f"    [ OK ] developer certificate SHA256 {certificate_digest}")
+    print("    [ OK ] 本地验签不代替平台对证书注销状态、账号和应用归属的联网校验")
 
 try:
     manifest = outer_payloads["manifest"].decode("utf-8")
@@ -690,6 +924,7 @@ for name, (binary, mode) in packaged_binaries.items():
         b"QWENPAW_ENABLE_CRASH_POINT",
         b"QWENPAW_CRASH_POINT",
         b"QWENPAW_TEST_GATEWAY_PEER_EXE",
+        b"QWENPAW_TEST_REINSTALL_PID",
     ):
         report(marker not in binary,
                f"{name} 不包含测试开关 {marker.decode()}",
@@ -735,31 +970,31 @@ except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
 report(brotli_valid, "index.html.br 解压后与 index.html 字节一致",
        f"index.html.br 无效: {brotli_detail}")
 
-print("audit: base-path backend and prebuilt Console payload")
-report(app_payloads[f"{patch_root}/manifest.json"] == patch_manifest_bytes,
-       "包内 base-path 补丁清单与构建源一致", "包内 base-path 补丁清单发生漂移")
-manifest_paths = [entry["path"] for entry in patch_manifest["files"]]
-report(all(path.startswith(("app/", "browser/", "cli/", "console/", "pawapp/")) or path in {"agents/tools/agent_management.py", "utils/startup_display.py", "agents/memory/proactive/proactive_responder.py", "envs/store.py", "tauri/entry.py", "utils/runtime_api.py", "channel_protocol/models.py", "official_channels/voice-0.1.0.zip", "official_channels/voice-0.1.2.zip"} for path in manifest_paths)
-       and any(path.startswith("console/") for path in manifest_paths),
-       "补丁包含后端与完整预构建 Console", "补丁清单缺少 Console 或包含未知路径")
-patch_bytes = 0
-for entry in patch_manifest["files"]:
-    name = f"{patch_root}/payload/{entry['path']}"
-    patch_bytes += len(app_payloads[name])
-    actual = hashlib.sha256(app_payloads[name]).hexdigest()
-    if actual != entry["sha256"]:
-        failures.append(f"base-path 补丁哈希不匹配: {entry['path']}")
-report(not any("base-path 补丁哈希不匹配" in failure for failure in failures),
-       f"全部 {len(manifest_paths)} 个补丁文件 SHA256 与清单一致",
-       "base-path 补丁文件哈希校验失败")
-report(patch_bytes <= 64 * 1024 * 1024,
-       f"完整补丁载荷不超过 64 MiB（实际 {patch_bytes} 字节）",
-       f"完整补丁载荷超过 64 MiB: {patch_bytes}")
-compression_errors = patch_console_compression_errors(app_payloads, manifest_paths)
-failures.extend(compression_errors)
-report(not compression_errors,
-       "补丁 Console 清单中的 .gz/.br 解压后均与原始兄弟文件字节一致",
-       f"补丁 Console 压缩载荷校验失败: {'; '.join(compression_errors)}")
+for version, patch_root, manifest_bytes, manifest in patches:
+    print(f"audit: {version} base-path backend and prebuilt Console payload")
+    report(app_payloads[f"{patch_root}/manifest.json"] == manifest_bytes,
+           "包内 base-path 补丁清单与构建源一致", f"{version} 包内补丁清单发生漂移")
+    paths = {entry["path"] for entry in manifest["files"]}
+    required = {"app/_app.py", "app/fnos_entry.py", "app/auth.py", "console/index.html",
+                "app/requirements.lock", "app/bootstrap.lock", "app/requirements.in", "app/constraints.txt"}
+    report(required <= paths, "补丁包含网关后端、预构建 Console 与锁文件",
+           f"{version} 缺少必需载荷: {sorted(required - paths)}")
+    patch_bytes = 0
+    mismatches = []
+    for entry in manifest["files"]:
+        name = f"{patch_root}/payload/{entry['path']}"
+        patch_bytes += len(app_payloads[name])
+        if hashlib.sha256(app_payloads[name]).hexdigest() != entry["sha256"]:
+            mismatches.append(entry['path'])
+    report(not mismatches, f"全部 {len(paths)} 个补丁文件 SHA256 与清单一致",
+           f"{version} base-path 补丁哈希不匹配: {mismatches}")
+    report(patch_bytes <= 64 * 1024 * 1024,
+           f"完整补丁载荷不超过 64 MiB（实际 {patch_bytes} 字节）",
+           f"{version} 完整补丁载荷超过 64 MiB: {patch_bytes}")
+    compression_errors = patch_console_compression_errors(app_payloads, patch_root, sorted(paths))
+    report(not compression_errors,
+           "补丁 Console 清单中的 .gz/.br 解压后均与原始兄弟文件字节一致",
+           f"{version} 补丁 Console 压缩载荷校验失败: {'; '.join(compression_errors)}")
 
 with open(fpk_path, "rb") as fpk_file:
     fpk_sha256 = hashlib.sha256(fpk_file.read()).hexdigest()

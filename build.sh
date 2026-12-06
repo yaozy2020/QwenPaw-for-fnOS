@@ -51,6 +51,11 @@ PACK_WORK="$(mktemp -d "$FPK_OUT/.fnpack.XXXXXXXX")" || exit 1
 trap 'rm -rf -- "$PACK_WORK"' EXIT
 STAGE="$PACK_WORK/staging"
 mkdir -p "$STAGE" "$PACK_WORK/tmp" || exit 1
+# fnpack 的临时归档会继承 NAS 目录默认 ACL；只清除本次临时树的 ACL，避免把可写掩码带入 FPK。
+if command -v setfacl >/dev/null 2>&1; then
+  setfacl -b "$PACK_WORK" "$PACK_WORK/tmp" || exit 1
+fi
+chmod 0700 "$PACK_WORK" "$PACK_WORK/tmp" || exit 1
 resolver=(python3 "$PROJ_DIR/tools/resolve-fnpack.py" "$PACK_WORK")
 if [ -n "${FNPACK_EXPECTED:-}" ]; then resolver+=("$FNPACK_EXPECTED"); fi
 "${resolver[@]}" || exit 1
@@ -203,15 +208,13 @@ elif command -v gzip >/dev/null 2>&1; then
 fi
 
 # 携带后端兼容补丁和完整预构建 Console；安装时不再下载源码或运行 npm/Vite。
-PATCH_NAME="$(python3 "$PROJ_DIR/scripts/shipping_patch.py")" || exit 1
-if [ ! -f "$PROJ_DIR/patches/$PATCH_NAME/manifest.json" ]; then
-  echo -e "${RED}ERROR: base-path 后端补丁清单缺失: $PATCH_NAME${NC}"
-  exit 1
-fi
-PATCH_STAGE="$STAGE/app/www/patches/$PATCH_NAME"
-mkdir -p "$STAGE/app/www/patches"
-cp -R "$PROJ_DIR/patches/$PATCH_NAME" "$PATCH_STAGE" || { echo "ERROR: 复制兼容补丁载荷失败"; exit 1; }
-find "$PATCH_STAGE" -type f -exec chmod 0644 {} + || exit 1
+PATCH_NAMES="$(python3 "$PROJ_DIR/scripts/shipping_patch.py")" || exit 1
+mkdir -p "$STAGE/app/www/patches" || exit 1
+while IFS= read -r patch_name; do
+  PATCH_STAGE="$STAGE/app/www/patches/$patch_name"
+  cp -R "$PROJ_DIR/patches/$patch_name" "$PATCH_STAGE" || { echo "ERROR: 复制兼容补丁载荷失败: $patch_name"; exit 1; }
+  find "$PATCH_STAGE" -type f -exec chmod 0644 {} + || exit 1
+done <<< "$PATCH_NAMES"
 
 # 统一所有目录为 0755 (P1-3 权限归一化)
 find "$STAGE" -type d -exec chmod 0755 {} + || exit 1
@@ -230,8 +233,8 @@ else
   mv "$PACK_WORK/qwenpaw.fpk" "$PACK_WORK/$FPK_NAME" || exit 1
 fi
 
-echo "[3b/4] FPK 内容审计 ..."
-bash "$PROJ_DIR/scripts/audit-fpk.sh" "$PACK_WORK/$FPK_NAME" || exit 1
+echo "[3b/4] FPK 内容与签名审计 ..."
+FPK_MODE="${FPK_MODE:-signed}" bash "$PROJ_DIR/scripts/audit-fpk.sh" "$PACK_WORK/$FPK_NAME" || exit 1
 
 echo "[4/4] 生成 SHA256 与打包工具记录 ..."
 (cd "$PACK_WORK" && sha256sum "$FPK_NAME" > "$FPK_NAME.sha256") || exit 1

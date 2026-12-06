@@ -390,7 +390,12 @@ fn requires_upstream_auth(path: &str, method: &Method) -> bool {
             !(read_only
                 && (matches!(
                     path,
-                    "" | "/" | "/login" | "/online.svg" | "/qwenpaw.png" | "/logo-dark.svg" | "/logo-light.svg"
+                    "" | "/"
+                        | "/login"
+                        | "/online.svg"
+                        | "/qwenpaw.png"
+                        | "/logo-dark.svg"
+                        | "/logo-light.svg"
                 ) || path.starts_with("/assets/")
                     || path == "/api/config/theme"
                     || path == "/api/settings/language"
@@ -1166,7 +1171,10 @@ mod tests {
     #[test]
     fn managed_client_ip_is_replaced_not_forwarded_from_the_browser() {
         let mut headers = HeaderMap::new();
-        headers.insert("x-fnos-managed-client-ip", HeaderValue::from_static("192.0.2.1"));
+        headers.insert(
+            "x-fnos-managed-client-ip",
+            HeaderValue::from_static("192.0.2.1"),
+        );
         headers.insert("x-forwarded-for", HeaderValue::from_static("192.0.2.1"));
         let headers = request_headers(
             &headers,
@@ -1178,8 +1186,14 @@ mod tests {
         .unwrap();
         assert_eq!(headers["x-forwarded-for"], "203.0.113.9");
         assert!(!headers.contains_key("x-fnos-managed-client-ip"));
-        assert!(request_headers(&HeaderMap::new(), false, "nas.example.test", WEB_PREFIX, Some("invalid"))
-            .is_err());
+        assert!(request_headers(
+            &HeaderMap::new(),
+            false,
+            "nas.example.test",
+            WEB_PREFIX,
+            Some("invalid")
+        )
+        .is_err());
     }
 
     #[test]
