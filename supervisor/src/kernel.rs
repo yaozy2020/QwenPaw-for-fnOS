@@ -145,18 +145,18 @@ fn available_loopback_port(requested: u16) -> Result<u16, String> {
     if crate::api::test_support::is_fixture_port(requested) {
         return Ok(requested);
     }
-    match std::net::TcpListener::bind(("127.0.0.1", requested)) {
-        Ok(_) => Ok(requested),
+    let listener = match std::net::TcpListener::bind(("127.0.0.1", requested)) {
+        Ok(listener) => listener,
         Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
-            let listener = std::net::TcpListener::bind(("127.0.0.1", 0))
-                .map_err(|error| format!("bind dynamic kernel port: {error}"))?;
-            listener
-                .local_addr()
-                .map(|address| address.port())
-                .map_err(|error| format!("read dynamic kernel port: {error}"))
+            std::net::TcpListener::bind(("127.0.0.1", 0))
+                .map_err(|error| format!("bind dynamic kernel port: {error}"))?
         }
-        Err(error) => Err(format!("check kernel port {requested}: {error}")),
-    }
+        Err(error) => return Err(format!("check kernel port {requested}: {error}")),
+    };
+    listener
+        .local_addr()
+        .map(|address| address.port())
+        .map_err(|error| format!("read dynamic kernel port: {error}"))
 }
 
 pub struct KernelManager {
@@ -517,8 +517,11 @@ impl KernelManager {
             .append(true)
             .open(&self.cfg.log_file)
             .map_err(|e| format!("open kernel log: {e}"))?;
-        if crate::install::base_path_patch::active(Path::new(&self.cfg.venv_dir)) {
-            cmd.env("QWENPAW_BASE_PATH", "/app/qwenpaw/web");
+        let base_path = self.base_path();
+        if base_path.is_empty() {
+            cmd.env_remove("QWENPAW_BASE_PATH");
+        } else {
+            cmd.env("QWENPAW_BASE_PATH", base_path);
         }
         cmd.env("QWENPAW_FNOS_ENTRY_RECORD", self.entry_record());
         cmd.env("QWENPAW_FNOS_ENTRY_PARENT", std::process::id().to_string());
@@ -571,11 +574,7 @@ impl KernelManager {
     }
 
     pub(crate) fn base_path(&self) -> &'static str {
-        if crate::install::base_path_patch::active(Path::new(&self.cfg.venv_dir)) {
-            "/app/qwenpaw/web"
-        } else {
-            ""
-        }
+        crate::runtime::web_base_path(Path::new(&self.cfg.venv_dir))
     }
 
     /// 启动后健康检查:进程存活且 /api/version 在总期限内返回当前版本。
@@ -1094,6 +1093,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn automatic_kernel_port_is_an_actual_free_loopback_port() {
+        let actual = available_loopback_port(0).unwrap();
+        assert_ne!(actual, 0);
+        assert!(actual >= 1024);
+        let listener = std::net::TcpListener::bind(("127.0.0.1", actual)).unwrap();
+        assert_eq!(listener.local_addr().unwrap().port(), actual);
+    }
+
+    #[test]
     fn occupied_kernel_port_uses_an_unreserved_dynamic_port() {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let requested = listener.local_addr().unwrap().port();
@@ -1409,7 +1417,17 @@ mod lifecycle_tests {
             std::env::temp_dir().join(format!("qwenpaw-runtime-loglevel-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("bin")).unwrap();
         let python = dir.join("bin/python3");
-        std::fs::write(&python, "#!/bin/bash\nprintf '%s\\n' \"$@\" > argv\nprintf '%s' \"$QWENPAW_LOG_LEVEL\" > level\nprintf '%s' \"$QWENPAW_FNOS_INIT_TOKEN\" > init-token\n").unwrap();
+        std::fs::write(
+            &python,
+            r#"#!/bin/bash
+printf '%s\n' "$@" > argv
+printf '%s' "$QWENPAW_LOG_LEVEL" > level
+printf '%s' "$QWENPAW_FNOS_INIT_TOKEN" > init-token
+printf '%s' "${QWENPAW_BASE_PATH-unset}" > base-path.tmp
+mv base-path.tmp base-path
+"#,
+        )
+        .unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
         let kernel = KernelManager::new(
@@ -1427,13 +1445,26 @@ mod lifecycle_tests {
         kernel.set_log_level("debug").unwrap();
         assert!(kernel.set_log_level("verbose").is_err());
         assert_eq!(kernel.log_level(), "debug");
-        kernel.spawn().unwrap();
-        for _ in 0..100 {
-            if dir.join("level").exists() {
-                break;
+        let check_mount = |expected: &str| {
+            let path = dir.join("base-path");
+            kernel.spawn().unwrap();
+            for _ in 0..100 {
+                if path.exists() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
             }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+            kernel.stop_sync();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+            std::fs::remove_file(path).unwrap();
+        };
+        let marker = dir.join(".qwenpaw-base-path-patch");
+        check_mount("unset");
+        std::fs::write(&marker, "fixture\n").unwrap();
+        check_mount("/app/qwenpaw/web");
+        std::fs::remove_file(&marker).unwrap();
+        std::os::unix::fs::symlink(dir.join("level"), &marker).unwrap();
+        check_mount("unset");
         assert_eq!(std::fs::read_to_string(dir.join("level")).unwrap(), "debug");
         assert_eq!(
             std::fs::read_to_string(dir.join("init-token")).unwrap(),
@@ -1450,7 +1481,6 @@ mod lifecycle_tests {
         let argv = std::fs::read_to_string(dir.join("argv")).unwrap();
         assert!(argv.contains("--host\n127.0.0.1\n"));
         assert!(argv.ends_with("--log-level\ndebug\n"));
-        kernel.stop_sync();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -265,7 +265,7 @@ async fn start_auth_status_upstream(
     state: &AppState,
     enabled: bool,
     has_users: bool,
-) -> tokio::task::JoinHandle<()> {
+) -> impl std::future::Future<Output = ()> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
         .unwrap();
@@ -279,9 +279,23 @@ async fn start_auth_status_upstream(
             axum::Json(json!({"enabled": enabled, "has_users": has_users}))
         }),
     );
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    })
+    // Aborting the accept loop alone leaves established keep-alive connections serving.
+    let (shutdown, stopped) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                let _ = stopped.await;
+            })
+            .await
+            .unwrap();
+    });
+    async move {
+        shutdown.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), server)
+            .await
+            .unwrap()
+            .unwrap();
+    }
 }
 
 #[tokio::test]
@@ -406,7 +420,7 @@ async fn web_proxy_port_api_rejects_invalid_and_reserved_ports_but_falls_back_on
     assert!(accepts_connections(actual_port).await);
     assert!(wait_until_bindable(previous_port).await);
     drop(occupied);
-    upstream.abort();
+    upstream.await;
 }
 
 #[tokio::test]
@@ -439,7 +453,7 @@ async fn web_proxy_port_api_rejects_uninitialized_or_disabled_auth_without_chang
         assert_eq!(manager.state().await, (previous_port, false));
         assert_eq!(persisted_public(&state), "0\n");
         assert!(accepts_connections(previous_port).await);
-        upstream.abort();
+        upstream.await;
         let unknown = call_api(
             router,
             api_request(
@@ -449,8 +463,13 @@ async fn web_proxy_port_api_rejects_uninitialized_or_disabled_auth_without_chang
             ),
         )
         .await;
-        assert_eq!(unknown.status(), StatusCode::CONFLICT);
+        assert_eq!(unknown.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            response_json(unknown).await["code"],
+            "web_proxy_auth_unavailable"
+        );
         assert_eq!(manager.state().await, (previous_port, false));
+        assert_eq!(persisted_port(&state), format!("{previous_port}\n"));
         assert_eq!(persisted_public(&state), "0\n");
     }
 }
@@ -509,5 +528,5 @@ async fn web_proxy_port_api_changes_access_and_preserves_it_when_omitted() {
         assert!(wait_until_bindable(previous_port).await);
         previous_port = new_port;
     }
-    upstream.abort();
+    upstream.await;
 }

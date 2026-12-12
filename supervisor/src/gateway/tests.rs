@@ -773,7 +773,22 @@ async fn csrf_origin_policy_rejects_cross_site_and_malformed_forwarded_context()
     );
     let mut malformed_referer = base.clone();
     malformed_referer.insert(header::REFERER, HeaderValue::from_static("not-a-url"));
+    let mut different_origin = same_origin.clone();
+    different_origin.insert("sec-fetch-site", HeaderValue::from_static("same-site"));
+    let mut duplicate_site = same_origin.clone();
+    duplicate_site.append("sec-fetch-site", HeaderValue::from_static("same-origin"));
+    duplicate_site.append("sec-fetch-site", HeaderValue::from_static("cross-site"));
     let mut cases = vec![
+        (
+            "same-site mutation",
+            different_origin,
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "duplicate fetch metadata",
+            duplicate_site,
+            StatusCode::FORBIDDEN,
+        ),
         (
             "same-origin Origin and Referer with rewritten Host",
             same_origin.clone(),
@@ -1596,6 +1611,16 @@ async fn capture_web_upstream(
             ))
             .unwrap();
     }
+    if uri == "/api/auth/preview-session" {
+        return Response::builder()
+            .status(StatusCode::NO_CONTENT)
+            .header(
+                header::SET_COOKIE,
+                "qwenpaw_preview=fixture; Path=/api/files/preview/; HttpOnly; SameSite=Strict",
+            )
+            .body(Body::empty())
+            .unwrap();
+    }
     if uri.starts_with("/api/auth/login") {
         return Response::builder()
             .status(StatusCode::UNAUTHORIZED)
@@ -1929,6 +1954,12 @@ async fn start_config_auth_upstream(
                 StatusCode::FOUND
             } else if has_session("unavailable") {
                 StatusCode::SERVICE_UNAVAILABLE
+            } else if has_session("overloaded") {
+                StatusCode::TOO_MANY_REQUESTS
+            } else if has_session("forbidden") {
+                StatusCode::FORBIDDEN
+            } else if has_session("server-error") {
+                StatusCode::INTERNAL_SERVER_ERROR
             } else {
                 StatusCode::UNAUTHORIZED
             };
@@ -2052,6 +2083,203 @@ async fn tcp_config_denies_before_reading_or_forwarding_a_pending_body() {
     assert!(captured.try_recv().is_err(), "denied body reached config");
     drop(sender);
     server.abort();
+    upstream.abort();
+}
+
+#[tokio::test]
+async fn tcp_console_trailing_slash_only_normalizes_known_page_reads() {
+    let (_dir, state, _) = fixture("tcp-page-slash");
+    let (mut captured, upstream) = start_web_upstream(&state).await;
+    let (addr, server) = start_tcp_web_proxy(state).await;
+    for (path, expected) in [
+        ("/models/?tab=provider", "/models?tab=provider"),
+        ("/app/qwenpaw/web/apps/test/", "/app/qwenpaw/web/apps/test"),
+        ("/hub/admin/", "/hub/admin"),
+    ] {
+        let response =
+            tcp_web_request(addr, Method::GET, path, HeaderMap::new(), Body::empty()).await;
+        assert_eq!(response.status(), StatusCode::ACCEPTED, "{path}");
+        assert_eq!(captured.recv().await.unwrap().uri, expected);
+    }
+    for (method, path) in [
+        (Method::POST, "/models/"),
+        (Method::GET, "/api/config/theme/"),
+        (Method::GET, "/apps/test/private/"),
+        (Method::GET, "/unknown/"),
+        (Method::GET, "/online.svg/"),
+    ] {
+        let response = tcp_web_request(addr, method, path, HeaderMap::new(), Body::empty()).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
+        assert_eq!(captured.recv().await.unwrap().uri, "/api/auth/verify");
+        assert!(captured.try_recv().is_err());
+    }
+    server.abort();
+    upstream.abort();
+}
+
+#[tokio::test]
+async fn preview_preserves_head_and_range_even_for_console_like_extensions() {
+    let (_dir, state, router) = fixture("preview-range");
+    let (mut captured, upstream) = start_web_upstream(&state).await;
+    for name in ["report.html", "source.js", "theme.css"] {
+        let mut headers = root_auth_headers();
+        headers.insert(header::RANGE, HeaderValue::from_static("bytes=0-3"));
+        headers.insert(header::IF_RANGE, HeaderValue::from_static("\"fixture\""));
+        let response = router
+            .clone()
+            .oneshot(request(
+                "HEAD",
+                &format!("/app/qwenpaw/web/api/files/preview/{name}"),
+                headers,
+                Body::empty(),
+                Some(peer()),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        let actual = captured.recv().await.unwrap();
+        assert_eq!(actual.method, Method::HEAD, "{name}");
+        assert_eq!(actual.headers[header::RANGE], "bytes=0-3");
+        assert_eq!(actual.headers[header::IF_RANGE], "\"fixture\"");
+    }
+    upstream.abort();
+}
+
+#[tokio::test]
+async fn preview_forwards_encoded_filename_symbols_without_decoding_the_request() {
+    let (_dir, state, router) = fixture("preview-symbols");
+    let (mut captured, upstream) = start_web_upstream(&state).await;
+    for name in ["%E6%8A%A5%E5%91%8A%20%231.txt", "100%25.txt"] {
+        let path = format!("/api/files/preview/{name}");
+        let response = router
+            .clone()
+            .oneshot(request(
+                "GET",
+                &format!("/app/qwenpaw/web{path}"),
+                root_auth_headers(),
+                Body::empty(),
+                Some(peer()),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED, "{name}");
+        assert_eq!(captured.recv().await.unwrap().uri, path);
+    }
+    for name in [
+        "bad%",
+        "oops%ZZ",
+        "%252e%252e/file",
+        "a%255cb",
+        "a%2500b",
+        "a//b",
+    ] {
+        let response = router
+            .clone()
+            .oneshot(request(
+                "GET",
+                &format!("/app/qwenpaw/web/api/files/preview/{name}"),
+                root_auth_headers(),
+                Body::empty(),
+                Some(peer()),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{name}");
+        assert!(captured.try_recv().is_err());
+    }
+    upstream.abort();
+}
+
+#[tokio::test]
+async fn tcp_login_theme_get_is_public_but_config_writes_still_require_a_session() {
+    let (_dir, state, _) = fixture("tcp-login-theme");
+    let (mut captured, upstream) = start_web_upstream(&state).await;
+    let (addr, server) = start_tcp_web_proxy(state).await;
+    for path in ["/api/config/theme", "/app/qwenpaw/web/api/config/theme"] {
+        let read = tcp_web_request(addr, Method::GET, path, HeaderMap::new(), Body::empty()).await;
+        assert_eq!(read.status(), StatusCode::ACCEPTED);
+        assert_eq!(captured.recv().await.unwrap().uri, path);
+        let write = tcp_web_request(addr, Method::PUT, path, HeaderMap::new(), Body::empty()).await;
+        assert_eq!(write.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(captured.recv().await.unwrap().uri, "/api/auth/verify");
+        assert!(captured.try_recv().is_err());
+    }
+    server.abort();
+    upstream.abort();
+}
+
+#[tokio::test]
+async fn tcp_preview_cookie_follows_validated_browser_scheme_not_forwarded_headers() {
+    let (_dir, state, _) = fixture("tcp-preview-scheme");
+    let (_captured, upstream) = start_web_upstream(&state).await;
+    let (addr, server) = start_tcp_web_proxy(state).await;
+    for (origin, forwarded, secure) in [
+        ("https://nas.example:8443", "http", true),
+        ("http://nas.example:8443", "https", false),
+    ] {
+        let mut headers = root_auth_headers();
+        headers.insert(header::HOST, HeaderValue::from_static("nas.example:8443"));
+        headers.insert(header::ORIGIN, HeaderValue::from_static(origin));
+        headers.insert("x-forwarded-proto", HeaderValue::from_static(forwarded));
+        let response = tcp_web_request(
+            addr,
+            Method::POST,
+            "/api/auth/preview-session",
+            headers,
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
+        assert!(cookie.starts_with(
+            "qwenpaw_preview=fixture; Path=/api/files/preview/; HttpOnly; SameSite=Strict"
+        ));
+        assert_eq!(
+            cookie
+                .split(';')
+                .any(|attr| attr.trim().eq_ignore_ascii_case("secure")),
+            secure
+        );
+    }
+    server.abort();
+    upstream.abort();
+}
+
+#[tokio::test]
+async fn web_proxy_rejects_same_site_mutation_without_forwarded_host() {
+    let (_dir, state, router) = fixture("web-mutation-site");
+    let (mut captured, upstream) = start_web_upstream(&state).await;
+    for (site, expected) in [
+        ("same-origin", StatusCode::ACCEPTED),
+        ("same-site", StatusCode::FORBIDDEN),
+    ] {
+        let mut headers = admin_headers();
+        headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://nas.example.test"),
+        );
+        headers.insert(
+            header::REFERER,
+            HeaderValue::from_static("https://nas.example.test/app/qwenpaw/web/"),
+        );
+        headers.insert("sec-fetch-site", HeaderValue::from_static(site));
+        let response = router
+            .clone()
+            .oneshot(request(
+                "POST",
+                "/app/qwenpaw/web/api/fixture",
+                headers,
+                Body::empty(),
+                Some(peer()),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+        if expected.is_success() {
+            assert_eq!(captured.recv().await.unwrap().uri, "/api/fixture");
+        }
+        assert!(captured.try_recv().is_err());
+    }
     upstream.abort();
 }
 
@@ -2471,6 +2699,92 @@ async fn tcp_auth_disabled_blocks_public_config_before_forwarding() {
 }
 
 #[tokio::test]
+async fn tcp_public_auth_gate_distinguishes_unknown_and_rechecks_without_cache() {
+    let (_dir, state, _) = fixture("tcp-public-auth-probe-states");
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    state.kernel.set_port(listener.local_addr().unwrap().port());
+    let mode = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let forwarded = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let probe_mode = mode.clone();
+    let forwarded_count = forwarded.clone();
+    let app = Router::new()
+        .route(
+            "/api/auth/status",
+            axum::routing::get(move || {
+                let mode = probe_mode.load(std::sync::atomic::Ordering::SeqCst);
+                async move {
+                    match mode {
+                        0 => (StatusCode::OK, "not JSON"),
+                        1 => (StatusCode::OK, r#"{"enabled":false,"has_users":true}"#),
+                        2 => {
+                            tokio::time::sleep(Duration::from_millis(500)).await;
+                            (StatusCode::OK, r#"{"enabled":true,"has_users":true}"#)
+                        }
+                        3 => (StatusCode::OK, r#"{"enabled":true,"has_users":false}"#),
+                        _ => (StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+                    }
+                }
+            }),
+        )
+        .route(
+            "/api/version",
+            axum::routing::get(move || {
+                forwarded_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async { "fixture-version" }
+            }),
+        );
+    let upstream = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let manager = WebProxyManager::start(state.clone(), 0, true)
+        .await
+        .unwrap();
+    let (port, _) = manager.state().await;
+    // A successful gate result must never permit the next unknown auth state.
+    for (value, expected, retry) in [
+        (2, None, false),
+        (0, Some("web_proxy_auth_unavailable"), true),
+        (1, Some("web_proxy_auth_required"), false),
+        (3, Some("web_proxy_auth_required"), false),
+        (4, Some("web_proxy_auth_unavailable"), true),
+        (2, None, false),
+    ] {
+        mode.store(value, std::sync::atomic::Ordering::SeqCst);
+        let before = forwarded.load(std::sync::atomic::Ordering::SeqCst);
+        let response = tcp_web_request(
+            ([127, 0, 0, 1], port).into(),
+            Method::GET,
+            "/api/version",
+            HeaderMap::new(),
+            Body::empty(),
+        )
+        .await;
+        if let Some(code) = expected {
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert!(response.headers()[header::CACHE_CONTROL]
+                .to_str()
+                .unwrap()
+                .contains("no-store"));
+            assert_eq!(response.headers().get(header::RETRY_AFTER).is_some(), retry);
+            let body = axum::body::to_bytes(Body::new(response.into_body()), 4096)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["code"], code);
+            assert_eq!(forwarded.load(std::sync::atomic::Ordering::SeqCst), before);
+        } else {
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                forwarded.load(std::sync::atomic::Ordering::SeqCst),
+                before + 1
+            );
+        }
+    }
+    drop(manager);
+    upstream.abort();
+}
+
+#[tokio::test]
 async fn tcp_uninitialized_auth_blocks_public_registration_before_forwarding() {
     let (_dir, state, _) = fixture("tcp-public-auth-uninitialized");
     fs::write(
@@ -2514,8 +2828,11 @@ async fn tcp_config_rejects_non_success_and_broken_or_oversized_verify_responses
         ("not-json", StatusCode::BAD_GATEWAY),
         ("valid-201", StatusCode::BAD_GATEWAY),
         ("valid-204", StatusCode::BAD_GATEWAY),
-        ("redirect", StatusCode::UNAUTHORIZED),
-        ("unavailable", StatusCode::UNAUTHORIZED),
+        ("redirect", StatusCode::BAD_GATEWAY),
+        ("unavailable", StatusCode::SERVICE_UNAVAILABLE),
+        ("overloaded", StatusCode::SERVICE_UNAVAILABLE),
+        ("forbidden", StatusCode::FORBIDDEN),
+        ("server-error", StatusCode::BAD_GATEWAY),
         ("large-response", StatusCode::BAD_GATEWAY),
         ("broken-response", StatusCode::BAD_GATEWAY),
     ] {
@@ -2530,6 +2847,83 @@ async fn tcp_config_rejects_non_success_and_broken_or_oversized_verify_responses
         assert_eq!(response.status(), expected, "{session}");
         assert_eq!(captured.recv().await.unwrap().uri, "/api/auth/verify");
         assert!(captured.try_recv().is_err(), "{session} reached config");
+    }
+    server.abort();
+    upstream.abort();
+}
+
+#[tokio::test]
+async fn tcp_config_verifier_recovers_with_the_same_bearer_without_forwarding_failures() {
+    let (_dir, state, _) = fixture("verify-recovery");
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    state.kernel.set_port(listener.local_addr().unwrap().port());
+    let mode = Arc::new(std::sync::atomic::AtomicU16::new(200));
+    let verify_mode = mode.clone();
+    let forwarded = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let forwarded_count = forwarded.clone();
+    let app = Router::new()
+        .route(
+            "/api/auth/verify",
+            axum::routing::get(move |headers: HeaderMap| {
+                let code = verify_mode.load(std::sync::atomic::Ordering::SeqCst);
+                async move {
+                    assert_eq!(headers[header::AUTHORIZATION], "Bearer retained-token");
+                    (
+                        StatusCode::from_u16(code).unwrap(),
+                        Json(json!({"valid": true, "username": "owner"})),
+                    )
+                }
+            }),
+        )
+        .route(
+            "/api/config/channels",
+            axum::routing::get(move |headers: HeaderMap| {
+                forwarded_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async move {
+                    assert_eq!(headers[header::AUTHORIZATION], "Bearer retained-token");
+                    "private configuration"
+                }
+            }),
+        );
+    let upstream = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (addr, server) = start_tcp_web_proxy(state).await;
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::AUTHORIZATION,
+        HeaderValue::from_static("Bearer retained-token"),
+    );
+    for (code, expected) in [
+        (200, 200),
+        (503, 503),
+        (500, 502),
+        (429, 503),
+        (302, 502),
+        (200, 200),
+        (401, 401),
+        (403, 403),
+    ] {
+        mode.store(code, std::sync::atomic::Ordering::SeqCst);
+        let before = forwarded.load(std::sync::atomic::Ordering::SeqCst);
+        let response = tcp_web_request(
+            addr,
+            Method::GET,
+            "/api/config/channels",
+            headers.clone(),
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(response.status().as_u16(), expected);
+        assert!(!response.headers().contains_key(header::SET_COOKIE));
+        assert!(response.headers()[header::CACHE_CONTROL]
+            .to_str()
+            .unwrap()
+            .contains("no-store"));
+        assert_eq!(
+            forwarded.load(std::sync::atomic::Ordering::SeqCst),
+            before + usize::from(expected == 200)
+        );
     }
     server.abort();
     upstream.abort();

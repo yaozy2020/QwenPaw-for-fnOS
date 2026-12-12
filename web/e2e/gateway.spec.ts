@@ -145,7 +145,7 @@ test('monitor shows cold status before slow metadata, streams live process metri
   console.log(`monitor frame intervals: ${(b-a).toFixed(0)}, ${(c-b).toFixed(0)} ms`);
   for (const gap of [b-a,c-b]) { expect(gap).toBeGreaterThan(500); expect(gap).toBeLessThan(1600); }
   await expect(clock).not.toHaveText(initial);
-  await expect(page.locator('#statusUptime')).toContainText(await clock.innerText());
+  await expect(clock).toBeVisible();
   await expect(page.locator('#statusCardMount')).toContainText(/\d+\.\d%/);
   expect(statusReads).toBe(before);
   const manual = page.waitForResponse(r => new URL(r.url()).pathname === `${api}status`);
@@ -162,12 +162,13 @@ test('monitor shows cold status before slow metadata, streams live process metri
   for (const [elapsed, text] of [[86399, '23:59:59'], [86400, '1天 00:00'], [86459, '1天 00:00'], [86460, '1天 00:01']] as const) {
     await page.clock.setFixedTime((snapshot.startAt + elapsed) * 1000);
     await expect(clock).toHaveText(text);
-    await expect(page.locator('#statusUptime')).toHaveText(`已运行 ${text}`);
+    await expect(clock).toHaveAttribute('title', `已运行 ${text}`);
   }
   expect(statusReads).toBe(before + 1);
   await control('stop', '停止服务', '已停止');
   expect(await exists(`/proc/${shownPid}/stat`)).toBe(false);
-  await expect(page.locator('#statusUptime')).toBeEmpty();
+  await expect(clock).toHaveText('—');
+  await expect(clock).not.toHaveAttribute('title');
   await page.locator('#btnUninstallKernel').click();
   await page.locator('#modalConfirmBtn').click();
   await expect(state).toHaveText('内核未安装');
@@ -576,7 +577,7 @@ test("lost acceptance attaches without replay, polls identified logs and times o
   expect(installPosts).toBe(1);
 });
 
-test("real Gateway Web proxy port UI reads, rejects conflict and switches listeners", async ({ page, request }) => {
+test("real Gateway Web proxy port UI switches listeners on conflict and automatic selection", async ({ page, request }) => {
   test.skip(process.env.QWENPAW_E2E_WEB_PROXY_PORT !== "0", "requires an enabled automatic Web proxy fixture");
   const fixture = await metadata(request);
   const previousPort = Number((await readFile(fixture.files.webProxyPort, "utf8")).trim());
@@ -586,50 +587,52 @@ test("real Gateway Web proxy port UI reads, rejects conflict and switches listen
   await page.goto(prefix + "#configuration");
   expect((await initialRead).status()).toBe(200);
   await expect(page.locator("#valWebProxyPort")).toHaveText(String(previousPort));
-  expect((await request.get(`http://127.0.0.1:${previousPort}/api/status`)).status()).toBe(401);
-  const waiting = await request.get(`http://127.0.0.1:${previousPort}/`, { headers: { Accept: 'text/html' } });
-  expect(waiting.status()).toBe(503);
-  expect(await waiting.text()).toContain('重新检查');
+  async function expectOfflineProxy(port: number) {
+    const origin = `http://127.0.0.1:${port}`;
+    // An unreachable kernel cannot reject credentials. A spurious 401 here
+    // would cause the Console to discard the user's session during a restart.
+    expect((await request.get(`${origin}/api/status`)).status()).toBe(502);
+    expect((await request.get(`${origin}/api/version`)).status()).toBe(503);
+    const waiting = await request.get(`${origin}/`, { headers: { Accept: 'text/html' } });
+    expect(waiting.status()).toBe(503);
+    expect(await waiting.text()).toContain('重新检查');
+  }
+  await expectOfflineProxy(previousPort);
 
   const allocated = await request.get("/__e2e/allocate-port");
   const { port: occupiedPort } = await allocated.json() as { port: number };
   const button = page.getByRole("button", { name: "修改反代端口" });
-  await button.click();
-  await page.locator("#modalInput").fill(String(occupiedPort));
-  await page.locator("#modalConfirmBtn").click();
-  const conflict = page.waitForResponse(response =>
-    response.request().method() === "POST" && new URL(response.url()).pathname === `${api}web-proxy/port`);
-  await page.locator("#modalConfirmBtn").click();
-  expect((await conflict).status()).toBe(409);
-  await expect(page.locator("#valWebProxyPort")).toHaveText(String(previousPort));
-  expect(Number((await readFile(fixture.files.webProxyPort, "utf8")).trim())).toBe(previousPort);
-
-  await button.click();
-  await page.locator("#modalInput").fill("0");
-  await page.locator("#modalConfirmBtn").click();
-  const switched = page.waitForResponse(response =>
-    response.request().method() === "POST" && new URL(response.url()).pathname === `${api}web-proxy/port`);
-  await page.locator("#modalConfirmBtn").click();
-  const switchedResponse = await switched;
-  expect(switchedResponse.status()).toBe(200);
-  const { port: newPort } = await switchedResponse.json() as { port: number };
-  expect(newPort).toBeGreaterThan(0);
-  expect(newPort).not.toBe(previousPort);
-  await expect(page.locator("#valWebProxyPort")).toHaveText(String(newPort));
-  expect(Number((await readFile(fixture.files.webProxyPort, "utf8")).trim())).toBe(newPort);
-  expect((await request.get(`http://127.0.0.1:${newPort}/api/status`)).status()).toBe(401);
-  expect((await request.get(`http://127.0.0.1:${newPort}/api/version`)).status()).toBe(503);
+  let activePort = previousPort;
+  for (const requestedPort of [occupiedPort, 0]) {
+    await button.click();
+    await page.locator("#modalInput").fill(String(requestedPort));
+    await page.locator("#modalConfirmBtn").click();
+    const switched = page.waitForResponse(response =>
+      response.request().method() === "POST" && new URL(response.url()).pathname === `${api}web-proxy/port`);
+    await page.locator("#modalConfirmBtn").click();
+    const response = await switched;
+    expect(response.request().postDataJSON().port).toBe(requestedPort);
+    expect(response.status()).toBe(200);
+    const { port: newPort } = await response.json() as { port: number };
+    expect(newPort).toBeGreaterThan(0);
+    expect(newPort).not.toBe(occupiedPort);
+    expect(newPort).not.toBe(activePort);
+    await expect(page.locator("#valWebProxyPort")).toHaveText(String(newPort));
+    expect(Number((await readFile(fixture.files.webProxyPort, "utf8")).trim())).toBe(newPort);
+    await expectOfflineProxy(newPort);
+    await expect.poll(async () => {
+      try {
+        await request.get(`http://127.0.0.1:${activePort}/api/status`, { timeout: 1000 });
+        return 'still listening';
+      } catch (error) {
+        return String(error);
+      }
+    }).toContain('ECONNREFUSED');
+    activePort = newPort;
+  }
   await expect(page.locator('#proxyPasswordState')).toHaveText('QwenPaw 原生账号');
   await expect(page.getByRole('button', {name:/设置反代密码|切换为原生登录/})).toHaveCount(0);
   // TLS legacy-password upgrade coverage lives in scripts/test-entry-migration.py with a real native account.
-  await expect.poll(async () => {
-    try {
-      await request.get(`http://127.0.0.1:${previousPort}/api/status`, { timeout: 1000 });
-      return true;
-    } catch {
-      return false;
-    }
-  }).toBe(false);
 });
 
 test("real Gateway Chromium flow persists, restores accepted install progress, handles lost acceptance and uninstalls", async ({ page, request }, testInfo) => {

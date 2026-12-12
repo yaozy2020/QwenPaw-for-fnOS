@@ -117,16 +117,15 @@ fn parse_config(values: ConfigValues) -> (Config, Option<String>) {
         .service_port_file
         .as_deref()
         .and_then(|value| value.trim().parse::<u16>().ok())
-        .filter(|value| (1024..=65535).contains(value));
+        .filter(|value| *value == 0 || (1024..=65535).contains(value));
     let configured_kernel_port =
-        file_port.unwrap_or_else(|| parse_port(values.service_port.as_deref(), 18088));
+        file_port.unwrap_or_else(|| parse_port(values.service_port.as_deref(), 0));
     let listen_port = parse_port(values.supervisor_port.as_deref(), DEFAULT_SUPERVISOR_PORT);
     let (kernel_port, warning) = if configured_kernel_port == listen_port {
-        let fallback = if listen_port == 18088 { 18089 } else { 18088 };
         (
-            fallback,
+            0,
             Some(format!(
-                "[Supervisor] service_port({configured_kernel_port}) 与监督者监听端口冲突,忽略该文件值,回退到 {fallback}"
+                "[Supervisor] service_port({configured_kernel_port}) 与监督者监听端口冲突，启动内核时自动分配"
             )),
         )
     } else {
@@ -284,12 +283,30 @@ mod tests {
             supervisor_port: Some("18088".into()),
             ..ConfigValues::default()
         });
-        assert_eq!(conflicting.kernel_port, 18089);
-        assert!(warning.unwrap().contains("回退到 18089"));
+        assert_eq!(conflicting.kernel_port, 0);
+        assert!(warning.unwrap().contains("自动分配"));
         assert_eq!(
             conflicting.supervisor_binary,
             PathBuf::from("/var/apps/qwenpaw/target/bin/qwenpaw-supervisor")
         );
+    }
+
+    #[test]
+    fn kernel_port_defaults_to_auto_and_preserves_fixed_choices() {
+        assert_eq!(parse_config(ConfigValues::default()).0.kernel_port, 0);
+        for (configured, expected) in [("0", 0), ("18088", 18088), ("19090", 19090)] {
+            let (config, _) = parse_config(ConfigValues {
+                service_port: Some(configured.into()),
+                ..ConfigValues::default()
+            });
+            assert_eq!(config.kernel_port, expected);
+        }
+        let (config, _) = parse_config(ConfigValues {
+            service_port: Some("19090".into()),
+            service_port_file: Some("0\n".into()),
+            ..ConfigValues::default()
+        });
+        assert_eq!(config.kernel_port, 0);
     }
 
     #[test]
@@ -303,7 +320,7 @@ mod tests {
                 ..ConfigValues::default()
             });
             assert_eq!(config.listen_port, allowed);
-            assert_eq!(config.kernel_port, 18088);
+            assert_eq!(config.kernel_port, 0);
             assert_eq!(config.web_proxy_port, Some(allowed));
         }
         assert_eq!(parse_config(ConfigValues::default()).0.listen_port, 18091);

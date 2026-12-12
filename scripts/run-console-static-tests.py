@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the unchanged 31 Console static regressions in an external, isolated venv.
+"""Run the 34 Console static/auth regressions in an external, isolated venv.
 
     python3 scripts/run-console-static-tests.py
     python3 scripts/run-console-static-tests.py --work-dir /tmp/console-static-ci
@@ -34,20 +34,19 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 # The suite re-enters this script under python -I, without the script directory on sys.path.
 sys.path.insert(0, str(ROOT / "scripts"))
-from shipping_patch import shipping_patch
+from shipping_patch import SOURCE_COMMITS, shipping_patch
 
 _, PATCH_ROOT = shipping_patch()
 REQUIREMENTS = ROOT / "scripts" / "requirements-console-static.txt"
-UPSTREAM_COMMIT = "0a21644e90d8ba37e20035b3bfb63880872cc2a2"
-UPSTREAM_COMMITS = {UPSTREAM_COMMIT, "ee58cb1a64f2b21e825c525f73dc44bc7941edea", "6eea07b32efa766570716ac7dbea8dcb8cd2c182"}
+UPSTREAM_COMMIT = SOURCE_COMMITS["2.3.0"]
 HUB_SHA256 = "5ab63571200b202323b8164a473ce87fe3f4cca11edc8c4e6193f1a99df10d3c"
 HUB_FIXTURE = ROOT / "scripts" / "testdata" / "console-static" / "hub" / "static_files.py"
 HUB_SOURCE_URL = (
     "https://github.com/agentscope-ai/QwenPaw/blob/"
     f"{UPSTREAM_COMMIT}/src/qwenpaw/hub/static_files.py"
 )
-APP_MODULES = ("app/console_static.py", "app/base_path.py", "app/_app.py")
-EXPECTED_TESTS = 31
+APP_MODULES = ("app/console_static.py", "app/base_path.py", "app/_app.py", "app/auth.py")
+EXPECTED_TESTS = 34
 
 
 def checked_bytes(path: Path, digest: str) -> bytes:
@@ -78,7 +77,7 @@ def locked_versions() -> dict[str, str]:
 def prepare_package(work: Path, hub_source: Path, patch_root: Path = PATCH_ROOT) -> Path:
     manifest = json.loads((patch_root / "manifest.json").read_text(encoding="utf-8"))
     upstream_commit = manifest.get("upstream_commit")
-    if upstream_commit not in UPSTREAM_COMMITS:
+    if not upstream_commit or SOURCE_COMMITS.get(manifest.get('base_version')) != upstream_commit:
         raise ValueError("payload upstream_commit is not a supported Console source")
     files = manifest["files"]
     app_sources = {}
@@ -153,7 +152,7 @@ def run_suite(package: Path) -> int:
         raise ValueError(f"expected {EXPECTED_TESTS} Console static cases, got {suite.countTestCases()}")
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     if result.testsRun != EXPECTED_TESTS or result.skipped or not result.wasSuccessful():
-        print("Console static gate requires all 31 cases to pass with no skips", file=sys.stderr)
+        print(f"Console static gate requires all {EXPECTED_TESTS} cases to pass with no skips", file=sys.stderr)
         return 1
     return 0
 

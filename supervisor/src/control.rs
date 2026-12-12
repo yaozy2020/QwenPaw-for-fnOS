@@ -1163,7 +1163,10 @@ touch "$QWENPAW_WORKING_DIR/config.json"
                 &state.etc_dir,
                 state.kernel.log_level(),
             ),
-            state.kernel.port(),
+            {
+                let kernel = Arc::clone(&state.kernel);
+                move || kernel.port()
+            },
             crate::install::InstallChannel::Latest,
             String::new(),
             format!("{}/pip.log", state.var_dir),

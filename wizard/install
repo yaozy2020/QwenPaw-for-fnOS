@@ -60,20 +60,20 @@
         "items": [
             {
                 "type": "tips",
-                "helpText": "设置 QwenPaw 内核的本机监听端口。默认端口为 18088；若端口已被占用，启动时自动选择空闲回环端口并显示实际值。"
+                "helpText": "QwenPaw 内核仅监听本机回环地址。0 表示启动时自动选择空闲端口，也可输入 1024~65535 指定端口；实际端口以控制台显示为准。"
             },
             {
                 "type": "text",
                 "field": "wizard_port",
                 "label": "服务端口",
-                "initValue": "18088",
+                "initValue": "0",
                 "rules": [
                     {
                         "required": true,
                         "message": "请输入服务端口"
                     }
                 ],
-                "helpText": "QwenPaw 内核本机监听端口（默认 18088）。"
+                "helpText": "0 表示自动分配；指定端口被占用时也会自动选择其他空闲回环端口。"
             }
         ]
     },

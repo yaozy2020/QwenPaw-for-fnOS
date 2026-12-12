@@ -50,7 +50,7 @@ impl InstallChannel {
 /// (后者会被 pip 当作选项)。长度上限 64。凭此拒绝 requirement 语法、URL、
 /// 本地路径、git+https、附加参数与一切 Shell 元字符 —— 不依赖 pip 解析报错,
 /// 也不自行实现不完整的 PEP 440 语义校验。
-pub(super) fn is_safe_exact_version(v: &str) -> bool {
+pub(crate) fn is_safe_exact_version(v: &str) -> bool {
     !v.is_empty()
         && v.len() <= 64
         && v.bytes()

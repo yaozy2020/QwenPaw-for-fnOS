@@ -438,6 +438,7 @@ browserTest("DSH overview keeps service and deployment cards together in four ex
     if (width > 768) {
       assert.ok(rail.x + rail.width <= service.x && Math.abs(service.y - version.y) <= 1);
       assert.ok(version.x >= service.x + service.width);
+      assert.ok(Math.abs(version.height - service.height) <= 1);
     } else {
       assert.equal(rail.x, 0);
       assert.equal(rail.width, width);
@@ -708,6 +709,34 @@ browserTest('stop waits for confirmation from the service, prevents duplicate cl
   await expect(page.locator('#statusCardMount .status-text')).toHaveText('已停止', { timeout: 1000 });
 });
 
+browserTest("overview keeps metric positions while connecting and expands the snapshot without a request", async t => {
+  let release;
+  const { page, state } = await fixture(t, {
+    viewport: { width: 390, height: 844 }, status: runningStatus, initScript: installStatusEventHost,
+    statusHeld: new Promise(resolve => { release = resolve; }),
+  });
+  await page.goto(origin + prefix);
+  const metrics = page.locator("#statusCardMount .stat");
+  const positions = () => metrics.evaluateAll(items => items.map(item => [item.offsetLeft, item.offsetTop]));
+  let initial;
+  try {
+    await expect(metrics.locator(".stat-value")).toHaveText(["—", "—", "—", "—"]);
+    await expect(page.locator(".service-details")).toBeHidden();
+    initial = await positions();
+  } finally { release(); }
+  await expect(page.locator("#overviewPid")).toHaveText("421");
+  assert.deepEqual(await positions(), initial);
+  const summary = page.locator(".service-details summary");
+  const requests = state.requestPaths.slice();
+  await summary.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".overview-details")).toBeVisible();
+  await expect(page.locator(".overview-details dd")).toHaveText(["2.0.0", "18088", "已开启（需要密码）"]);
+  await page.keyboard.press("Space");
+  await expect(page.locator(".overview-details")).toBeHidden();
+  assert.deepEqual(state.requestPaths, requests);
+});
+
 browserTest("running uptime ticks locally without another status request", async t => {
   const { page, state } = await fixture(t, {
     status: { ...runningStatus, startAt: Math.floor(Date.now() / 1000) - 3665 },
@@ -715,12 +744,12 @@ browserTest("running uptime ticks locally without another status request", async
   });
   await page.goto(origin + prefix);
   const uptime = page.locator("#statusUptime");
-  await expect(uptime).toContainText("已运行");
+  await expect(uptime).toBeVisible();
   const metric = page.locator('#statusCardMount .stat').filter({hasText:'运行时间'}).locator('.stat-value');
   const initial = await metric.innerText();
   const requests = state.statusRequests;
   await expect.poll(() => metric.innerText(), { timeout: 3000 }).not.toBe(initial);
-  await expect(uptime).toContainText(await metric.innerText());
+  assert.equal(await uptime.evaluate(el => el.title === `已运行 ${el.innerText}`), true);
   assert.equal(state.statusRequests, requests, "local ticking must not add a network request");
 });
 
@@ -1090,7 +1119,7 @@ browserTest("theme: uiStyle switches between default and Miuix across light/dark
   await page.emulateMedia({ colorScheme: 'light' });
   await page.goto(origin + prefix + '#configuration');
   await expect(page.locator('html')).toHaveAttribute('data-ui-style', 'default');
-  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#f2f1ed');
+  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#f6f7f9');
   await expect(page.locator('#uiStyleGroup [data-ui-style-option="default"]')).toHaveAttribute('aria-pressed', 'true');
 
   await page.locator('#uiStyleGroup [data-ui-style-option="miuix"]').click();
@@ -1109,7 +1138,7 @@ browserTest("theme: uiStyle switches between default and Miuix across light/dark
   await other.goto(origin + prefix);
   await other.evaluate(() => localStorage.removeItem('qwenpaw_ui_style_v1'));
   await expect(page.locator('html')).toHaveAttribute('data-ui-style', 'default');
-  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#141414');
+  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#141518');
 });
 
 browserTest("i18n: follows browser English locale, toggles languages live, and syncs across tabs", async t => {
@@ -1215,7 +1244,7 @@ browserTest("about dialog exposes troubleshooting and official links with native
   const patchFaq = dialog.locator(".faq details").filter({ hasText: "哪些内核版本带有飞牛统一网关补丁" });
   await patchFaq.locator("summary").press("Enter");
   await expect(patchFaq.locator("p")).toBeVisible();
-  await expect(patchFaq.locator("p")).toContainText(/2\.3\.0\.post1.*2\.3\.1b2.*不推荐、不预选/);
+  await expect(patchFaq.locator("p")).toContainText(/正式版.*2\.3\.0\.post1.*2\.3\.1b2.*2\.3\.1b3.*预适配.*不推荐、不预选/);
   await expect(dialog.locator(".about-links a").nth(0)).toHaveAttribute("href", "https://github.com/agentscope-ai/QwenPaw");
   await expect(dialog.locator(".about-links a").nth(1)).toHaveAttribute("href", "https://github.com/yaozy2020/QwenPaw-for-fnOS");
   for (const link of await dialog.locator(".about-links a").all()) {
@@ -1232,6 +1261,64 @@ browserTest("about dialog exposes troubleshooting and official links with native
   await page.keyboard.press("Escape");
   await expect(dialog).not.toBeVisible();
   await expect(trigger).toBeFocused();
+});
+
+browserTest('FAQ copies only the feedback QQ group number and keeps focus', async t => {
+  const {page} = await fixture(t, {viewport: desktop});
+  await page.goto(origin + prefix);
+  await page.evaluate(() => {
+    window.copies = [];
+    Object.defineProperty(navigator, 'clipboard', {configurable: true, value: {
+      writeText: async value => { window.copies.push(value); },
+    }});
+  });
+  await page.locator('#aboutButton').click();
+  const faq = page.locator('#aboutDialog .faq');
+  await expect(faq.getByText('464279226', {exact:true})).toBeVisible();
+  const button = faq.getByRole('button', {name:'复制群号'});
+  const icon = await button.boundingBox();
+  assert.ok(icon.width <= 32 && icon.height <= 32, `copy control: ${icon.width}×${icon.height}`);
+  const firstQuestion = faq.locator('summary').first();
+  const before = await firstQuestion.boundingBox();
+  await page.screenshot({path:join(screenshotDirectory, 'feedback-idle.png')});
+  await button.press('Enter');
+  await expect(faq.getByRole('status')).toHaveText('群号已复制');
+  assert.deepEqual(await firstQuestion.boundingBox(), before, 'copy must not move the FAQ');
+  assert.deepEqual(await page.evaluate(() => window.copies), ['464279226']);
+  await expect(button).toBeFocused();
+  await page.screenshot({path:join(screenshotDirectory, 'feedback-desktop.png')});
+  await page.keyboard.press('Escape');
+  await page.locator('#aboutButton').click();
+  await expect(faq.getByRole('status')).toBeEmpty();
+});
+
+browserTest('FAQ on LAN HTTP copies inside the mobile dialog or offers manual copying', async t => {
+  const {page} = await fixture(t, {viewport:{width:360,height:780}});
+  await page.goto(origin + prefix);
+  await page.locator('#localeToggleBtn').click();
+  await page.locator('#aboutButton').click();
+  const faq = page.locator('#aboutDialog .faq');
+  const button = faq.getByRole('button', {name:'Copy group number'});
+  const number = await faq.getByText('464279226', {exact:true}).boundingBox();
+  const copy = await button.boundingBox();
+  assert.ok(copy.width <= 32 && copy.height <= 32, `mobile copy control: ${copy.width}×${copy.height}`);
+  assert.ok(copy.x >= number.x + number.width && copy.x <= number.x + number.width + 8);
+  assert.ok(Math.abs((copy.y + copy.height / 2) - (number.y + number.height / 2)) < 2);
+  await page.evaluate(() => {
+    Object.defineProperty(navigator,'clipboard',{value:undefined});
+    document.addEventListener('copy', () => {
+      window.selectedGroup = document.getSelection().toString();
+    }, {once:true});
+  });
+  await button.click();
+  await expect(faq.getByRole('status')).toHaveText('Group number copied');
+  assert.equal(await page.evaluate(() => window.selectedGroup), '464279226');
+  await page.evaluate(() => { document.execCommand = () => false; });
+  await button.click();
+  await expect(faq.getByRole('status')).toContainText('copy the number manually');
+  await expect(faq.getByText('464279226',{exact:true})).toBeVisible();
+  assert.equal(await page.locator('#aboutDialog').evaluate(el=>el.scrollWidth <= el.clientWidth),true);
+  await page.screenshot({path:join(screenshotDirectory, 'feedback-mobile.png')});
 });
 
 browserTest("mobile header keeps visible actions within a compact, non-overlapping layout", async t => {
@@ -1462,6 +1549,7 @@ browserTest("uninstalled overview provides the first-run guide and homepage inst
   await expect(page.locator("#btnWebConsole")).toHaveAttribute("aria-label", "安装并开始使用");
   await expect(page.locator("#statusCheckedAt")).toContainText("最近同步");
   await expect(page.locator("#overviewAuth")).toHaveText("无法确认");
+  await expect(page.locator(".stat-grid")).toBeHidden();
   await expect(page.locator("#overviewGuide")).toBeVisible();
   await expect(page.locator("#overviewGuide li")).toHaveCount(3);
   await expect(page.locator("#overviewLogPreview")).toHaveCount(0);
@@ -1836,6 +1924,15 @@ browserTest("mobile directory open reports host appMessage when platform config 
   ]);
 });
 
+browserTest("mobile section anchors leave the header in view on first load", async t => {
+  for (const hash of ['', '#configuration']) {
+    const { page } = await fixture(t, { viewport: { width: 360, height: 720 }, status: runningStatus });
+    await page.goto(origin + prefix + hash);
+    await expect(page.locator(hash || '#overview')).toBeVisible();
+    assert.ok((await box(page.locator('header'))).y >= 0, `clipped header on ${hash || 'overview'}`);
+  }
+});
+
 browserTest("legacy version deep links open deployment inside overview", async t => {
   const { page } = await fixture(t, { viewport: { width: 375, height: 812 } });
   await page.goto(origin + prefix + "#version");
@@ -2026,6 +2123,29 @@ browserTest("previously retired service ports pass validation and submit", async
   assert.deepEqual(state.posts.filter(post => post.path === "port").map(post => post.body.port), [19090, 19091]);
 });
 
+browserTest("kernel port supports automatic assignment and custom fixed values", async t => {
+  const { page, state } = await fixture(t, { status: { ...runningStatus, port: 0 } });
+  await page.goto(origin + prefix + "#configuration");
+  await expect(page.locator("#valPort")).toHaveText("自动分配");
+  await page.locator("#btnChangeServicePort").click();
+  await expect(page.locator("#modalInput")).toHaveValue("0");
+  await page.locator("#modalInput").fill("19090");
+  await page.locator("#modalConfirmBtn").click();
+  await page.locator("#modalConfirmBtn").click();
+  await expect(page.locator("#toast")).toContainText("端口设置已应用");
+
+  state.status = { ...runningStatus };
+  await page.evaluate(() => window.fetchStatus());
+  await expect(page.locator("#valPort")).toHaveText("18088");
+  await page.locator("#btnChangeServicePort").click();
+  await page.locator("#modalInput").fill("0");
+  await page.locator("#modalConfirmBtn").click();
+  await expect(page.locator("#modalMessage")).toContainText("自动选择");
+  await page.locator("#modalConfirmBtn").click();
+  await expect.poll(() => state.posts.filter(post => post.path === "port").length).toBe(2);
+  assert.deepEqual(state.posts.filter(post => post.path === "port").map(post => post.body.port), [19090, 0]);
+});
+
 browserTest("unreachable status clears stale overview values until a fresh snapshot arrives", async t => {
   const { page, state } = await fixture(t, { viewport: desktop, status: runningStatus });
   await page.goto(origin + prefix);
@@ -2102,6 +2222,35 @@ browserTest("unknown proxy scope cannot be silently sent as private when changin
   await expect.poll(() => state.posts.length).toBe(1);
   assert.deepEqual(state.posts[0].body, { port: 43127, public: true });
   assert.equal(state.posts[0].csrf, "test-token");
+});
+
+browserTest("temporary auth probe failure preserves proxy settings and localizes the recovery hint", async t => {
+  const { page, state } = await fixture(t);
+  let attempts = 0;
+  await page.route(`**${prefix}api/web-proxy/port`, async route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    attempts++;
+    assert.deepEqual(route.request().postDataJSON(), { port: 43126, public: true });
+    return route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({
+      success: false, code: 'web_proxy_auth_unavailable', message: 'backend fallback',
+    }) });
+  });
+  await page.goto(origin + prefix + '#configuration');
+  for (const english of [false, true]) {
+    if (english) await page.locator('#localeToggleBtn').click();
+    await expect(page.locator('#webProxyPublic')).toBeEnabled();
+    await page.locator('#webProxyPublic').check();
+    await page.locator('#modalConfirmBtn').click();
+    await expect(page.locator('#toast')).toContainText(english
+      ? 'authentication status is temporarily unavailable'
+      : '暂时无法确认 QwenPaw 鉴权状态');
+    await expect(page.locator('#toast')).not.toContainText('backend fallback');
+    await expect(page.locator('#webProxyPublic')).not.toBeChecked();
+    await expect(page.locator('#webProxyPublic')).toBeEnabled();
+    await expect(page.locator('#valWebProxyPort')).toHaveText('43126');
+  }
+  assert.equal(attempts, 2, 'failed settings must not be automatically replayed');
+  assert.equal(state.proxy.public, false);
 });
 
 browserTest("unknown proxy port disables scope changes instead of requesting automatic reassignment", async t => {
@@ -2749,6 +2898,7 @@ browserTest("configuration distinguishes the fnOS desktop entry from standalone 
   await page.goto(origin + prefix + "#configuration");
   await expect(page.getByText("内核回环端口", { exact: true })).toBeVisible();
   await expect(page.getByText("独立反代登录方式", { exact: true })).toBeVisible();
+  await expect(page.locator('#webProxyPublic')).toHaveAccessibleDescription(/内网.*HTTP.*HTTPS.*TLS 证书/);
   await expect(page.locator("#entryLoginState")).toContainText("飞牛桌面入口");
   await expect(page.locator("#entryLoginState")).toContainText("使用飞牛管理员会话");
   await expect(page.locator("#entryLoginDescription")).toHaveText("飞牛桌面入口使用飞牛管理员身份；独立 Web 反代使用 QwenPaw 原生账号。");
@@ -2764,6 +2914,7 @@ browserTest("configuration distinguishes the fnOS desktop entry from standalone 
   await page.locator('#localeModeGroup [data-locale-option="en"]').click();
   await expect(page.getByText("Kernel Loopback Port", { exact: true })).toBeVisible();
   await expect(page.getByText("Standalone Proxy Login", { exact: true })).toBeVisible();
+  await expect(page.locator('#webProxyPublic')).toHaveAccessibleDescription(/LAN.*HTTP only.*HTTPS.*TLS certificate/);
   await expect(page.locator("#entryLoginState")).toContainText("fnOS Desktop Entry");
   await expect(page.locator("#entryLoginDescription")).toContainText("standalone Web proxy uses your QwenPaw native account");
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);

@@ -107,7 +107,7 @@ enum Lifecycle {
 }
 
 fn install_callback(cfg: &Config, existing: bool) -> Result<(), String> {
-    let port = env::var("wizard_port").unwrap_or_else(|_| "18088".into());
+    let port = env::var("wizard_port").unwrap_or_else(|_| "0".into());
     let log_level = env::var("wizard_log_level").unwrap_or_default();
     configure_patch(&port, &log_level, crate::config::current_listen_port(cfg))?;
     let mirror_seed = env::var("wizard_pypi_mirror").unwrap_or_else(|_| "aliyun".into());
@@ -833,11 +833,11 @@ fn configure_patch(
         if port.len() > 5
             || !port.bytes().all(|byte| byte.is_ascii_digit())
             || port.parse::<u16>().map_or(true, |value| {
-                !(1024..=65535).contains(&value) || value == supervisor_port
+                value != 0 && (!(1024..=65535).contains(&value) || value == supervisor_port)
             })
         {
             return Err(format!(
-                "ERROR: 端口无效（有效范围 1024-65535，不可使用当前管理端口 {supervisor_port}）"
+                "ERROR: 端口无效（0=自动，或 1024-65535，不可使用当前管理端口 {supervisor_port}）"
             ));
         }
         Some(port.parse::<u16>().expect("validated ASCII port"))
@@ -885,7 +885,7 @@ fn config_init(var_dir: &str) -> (String, Vec<String>) {
     let var = Path::new(var_dir);
     let port = first_line_without_ascii_whitespace(&var.join("service_port"))
         .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| "18088".into());
+        .unwrap_or_else(|| "0".into());
     let mut diagnostics = Vec::new();
     let level = match first_line_without_ascii_whitespace(&var.join("qwenpaw-log-level"))
         .unwrap_or_default()
@@ -1173,6 +1173,10 @@ mod tests {
     #[test]
     fn validates_legacy_configure_input_without_normalizing_values() {
         assert!(configure_patch("", "", 18091).unwrap().is_none());
+        assert_eq!(
+            configure_patch("0", "", 18091).unwrap().unwrap().port,
+            Some(0)
+        );
         let patch = configure_patch("01024", "trace", 18091).unwrap().unwrap();
         assert_eq!(patch.port, Some(1024));
         assert_eq!(patch.log_level.as_deref(), Some("trace"));
@@ -1255,13 +1259,13 @@ mod tests {
     }
 
     #[test]
-    fn config_init_uses_legacy_defaults_for_missing_empty_and_unknown_values() {
+    fn config_init_uses_auto_port_and_legacy_defaults_for_missing_empty_and_unknown_values() {
         let var = temp_var("config-defaults");
         fs::create_dir_all(&var).unwrap();
         let (output, diagnostics) = config_init(var.to_str().unwrap());
         assert_eq!(
             output,
-            "wizard_port=18088\nservice_port=18088\nwizard_log_level=info\n"
+            "wizard_port=0\nservice_port=0\nwizard_log_level=info\n"
         );
         assert!(diagnostics.is_empty());
 
@@ -1270,7 +1274,7 @@ mod tests {
         let (output, diagnostics) = config_init(var.to_str().unwrap());
         assert_eq!(
             output,
-            "wizard_port=18088\nservice_port=18088\nwizard_log_level=info\n"
+            "wizard_port=0\nservice_port=0\nwizard_log_level=info\n"
         );
         assert_eq!(diagnostics.len(), 1);
         assert!(diagnostics[0].contains("verbose"));

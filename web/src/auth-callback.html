@@ -4,37 +4,37 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" content="#f2f1ed">
+  <meta name="theme-color" content="#f6f7f9">
   <title>飞牛目录授权</title>
   <style>
     :root { color-scheme: light dark; font: 15px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",sans-serif; }
-    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #f2f1ed; color: rgba(20, 20, 19, 0.90); }
-    main { width: min(440px, calc(100vw - 40px)); padding: 28px; box-sizing: border-box; background: #faf9f6; border: 1px solid rgba(20, 20, 19, 0.08); border-radius: 14px; box-shadow: 0 2px 10px rgba(20, 20, 19, 0.04); }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #f6f7f9; color: rgba(20, 20, 19, 0.90); }
+    main { width: min(440px, calc(100vw - 40px)); padding: 28px; box-sizing: border-box; background: #fff; border: 1px solid rgba(20, 20, 19, 0.08); border-radius: 14px; box-shadow: 0 2px 10px rgba(20, 20, 19, 0.04); }
     h1 { margin: 0 0 12px; font-size: 20px; font-weight: 600; }
     p { margin: 0; color: rgba(20, 20, 19, 0.62); }
-    .path { margin-top: 16px; padding: 10px 12px; border-radius: 10px; background: #f1f0eb; overflow-wrap: anywhere; font-family: ui-monospace,monospace; font-size: 12px; }
-    button { margin-top: 22px; min-height: 40px; padding: 6px 18px; border: 0; border-radius: 10px; background: #ff7f16; color: #fff; font-weight: 500; cursor: pointer; }
-    html[data-theme="dark"] body { background: #141414; color: rgba(255, 255, 255, 0.90); }
-    html[data-theme="dark"] main { background: #1f1f1f; border-color: rgba(255, 255, 255, 0.11); }
+    .path { margin-top: 16px; padding: 10px 12px; border-radius: 10px; background: #f7f8fa; overflow-wrap: anywhere; font-family: ui-monospace,monospace; font-size: 12px; }
+    button { margin-top: 22px; min-height: 44px; padding: 6px 18px; border: 0; border-radius: 10px; background: #c44908; color: #fff; font-weight: 500; cursor: pointer; }
+    html[data-theme="dark"] body { background: #141518; color: rgba(255, 255, 255, 0.90); }
+    html[data-theme="dark"] main { background: #1e2024; border-color: rgba(255, 255, 255, 0.11); }
     html[data-theme="dark"] p { color: rgba(255, 255, 255, 0.66); }
-    html[data-theme="dark"] .path { background: #262626; }
-    html[data-theme="dark"] button { background: #ff8c2e; }
+    html[data-theme="dark"] .path { background: #272a30; }
+    html[data-theme="dark"] button { background: #ff974c; color: #281608; }
     html[data-ui-style="miuix"] body { background: #f4f3f0; color: rgba(38, 34, 30, 0.86); }
     html[data-ui-style="miuix"] main { background: #fcfbf9; border-color: transparent; border-radius: 22px; box-shadow: 0 2px 12px rgba(38, 34, 30, 0.03); }
     html[data-ui-style="miuix"] p { color: rgba(38, 34, 30, 0.56); }
     html[data-ui-style="miuix"] .path { background: #f0eee9; border-radius: 14px; }
-    html[data-ui-style="miuix"] button { background: #e47b34; color: #ffffff; border-radius: 999px; }
+    html[data-ui-style="miuix"] button { background: #e47b34; color: #291505; border-radius: 999px; }
     html[data-ui-style="miuix"][data-theme="dark"] body { background: #131315; color: rgba(242, 239, 235, 0.86); }
     html[data-ui-style="miuix"][data-theme="dark"] main { background: #1e1e21; border-color: transparent; box-shadow: none; }
     html[data-ui-style="miuix"][data-theme="dark"] p { color: rgba(242, 239, 235, 0.56); }
     html[data-ui-style="miuix"][data-theme="dark"] .path { background: #28282c; }
-    html[data-ui-style="miuix"][data-theme="dark"] button { background: #d98448; color: #ffffff; }
+    html[data-ui-style="miuix"][data-theme="dark"] button { background: #d98448; color: #291505; }
     @media (prefers-color-scheme: dark) {
-      html:not([data-theme="light"]) body { background: #141414; color: rgba(255, 255, 255, 0.90); }
-      html:not([data-theme="light"]) main { background: #1f1f1f; border-color: rgba(255, 255, 255, 0.11); }
-      html:not([data-theme="light"]) p { color: rgba(255, 255, 255, 0.66); }
-      html:not([data-theme="light"]) .path { background: #262626; }
-      html:not([data-theme="light"]) button { background: #ff8c2e; }
+      html:not([data-theme]) body { background: #141518; color: rgba(255, 255, 255, 0.90); }
+      html:not([data-theme]) main { background: #1e2024; border-color: rgba(255, 255, 255, 0.11); }
+      html:not([data-theme]) p { color: rgba(255, 255, 255, 0.66); }
+      html:not([data-theme]) .path { background: #272a30; }
+      html:not([data-theme]) button { background: #ff974c; color: #281608; }
     }
   </style>
 </head>
@@ -69,7 +69,7 @@
       if (themeMeta) {
         themeMeta.setAttribute(
           "content",
-          uiStyle === "miuix" ? (resolvedTheme === "dark" ? "#131315" : "#f4f3f0") : (resolvedTheme === "dark" ? "#141414" : "#f2f1ed")
+          uiStyle === "miuix" ? (resolvedTheme === "dark" ? "#131315" : "#f4f3f0") : (resolvedTheme === "dark" ? "#141518" : "#f6f7f9")
         );
       }
     }

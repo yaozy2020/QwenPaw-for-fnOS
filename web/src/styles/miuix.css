@@ -9,14 +9,12 @@ html[data-ui-style="miuix"] {
   --miuix-card-padding-inline: 22px;
   --miuix-nav-radius: var(--r-md);
   --miuix-nav-inset: 10px;
-  --bg-glow: none;
   --card-highlight: none;
 }
 
 html[data-ui-style="miuix"][data-theme="light"] {
   --bg: #f4f3f0;
   --card-bg: #fcfbf9;
-  --glass-bg: rgba(244, 243, 240, 0.84);
   --sidebar-bg: rgba(252, 251, 249, 0.88);
   --tabbar-bg: rgba(252, 251, 249, 0.88);
   --card-border: rgba(38, 34, 30, 0.04);
@@ -27,16 +25,17 @@ html[data-ui-style="miuix"][data-theme="light"] {
   --brand-icon-bg: rgba(228, 123, 52, 0.11);
   --brand-icon-border: transparent;
   --text-main: rgba(38, 34, 30, 0.86);
-  --text-sub: rgba(38, 34, 30, 0.56);
-  --text-muted: rgba(38, 34, 30, 0.40);
+  --text-sub: rgba(38, 34, 30, 0.74);
+  --text-muted: rgba(38, 34, 30, 0.66);
   --divider: rgba(38, 34, 30, 0.055);
   --token-bg: #f0eee9;
   --primary: #e47b34;
+  --on-primary: #291505;
   --primary-hover: #d26b26;
-  --primary-text: #b85a1c;
+  --primary-text: #a14b12;
   --primary-soft: rgba(228, 123, 52, 0.10);
   --primary-border: rgba(228, 123, 52, 0.24);
-  --success: #3a9960;
+  --success: #207246;
   --success-bg: rgba(58, 153, 96, 0.10);
   --warning: #b88228;
   --warning-bg: rgba(184, 130, 40, 0.10);
@@ -63,7 +62,6 @@ html[data-ui-style="miuix"][data-theme="light"] {
 html[data-ui-style="miuix"][data-theme="dark"] {
   --bg: #131315;
   --card-bg: #1e1e21;
-  --glass-bg: rgba(19, 19, 21, 0.84);
   --sidebar-bg: rgba(30, 30, 33, 0.88);
   --tabbar-bg: rgba(32, 32, 36, 0.88);
   --card-border: rgba(242, 239, 235, 0.05);
@@ -74,8 +72,8 @@ html[data-ui-style="miuix"][data-theme="dark"] {
   --brand-icon-bg: rgba(217, 132, 72, 0.15);
   --brand-icon-border: transparent;
   --text-main: rgba(242, 239, 235, 0.86);
-  --text-sub: rgba(242, 239, 235, 0.56);
-  --text-muted: rgba(242, 239, 235, 0.40);
+  --text-sub: rgba(242, 239, 235, 0.76);
+  --text-muted: rgba(242, 239, 235, 0.64);
   --divider: rgba(242, 239, 235, 0.065);
   --token-bg: #28282c;
   --primary: #d98448;
@@ -130,7 +128,7 @@ html[data-ui-style="miuix"] .section-nav {
 }
 html[data-ui-style="miuix"] .rail-brand {
   border-bottom-color: var(--divider);
-  padding: 18px var(--sp-3) 16px;
+  padding: 18px 0 16px;
 }
 html[data-ui-style="miuix"] .rail-brand-icon {
   border-radius: 16px;
@@ -176,10 +174,6 @@ html[data-ui-style="miuix"] .stat {
   border-color: transparent;
   border-radius: 16px;
   padding: 15px 16px;
-}
-html[data-ui-style="miuix"] .stat:hover {
-  border-color: transparent;
-  background: var(--card-hover);
 }
 html[data-ui-style="miuix"] .stat-value {
   font-size: 20px;
@@ -348,6 +342,7 @@ html[data-ui-style="miuix"] #toast {
   }
   html[data-ui-style="miuix"] .header-actions > button,
   html[data-ui-style="miuix"] .header-actions > a {
+    min-height: 44px;
     border-radius: var(--r-full);
   }
   html[data-ui-style="miuix"] .header-actions .btn-outline {

@@ -319,7 +319,7 @@ mod tests {
         st.set_base_python(dir.join("venv/base-python"));
         st.try_start(
             crate::runtime::RuntimeAdapter::new(dir.join("venv"), dir, dir, "info"),
-            port,
+            move || port,
             InstallChannel::Latest,
             String::new(),
             dir.join("pip.log").to_string_lossy().into_owned(),
@@ -1436,7 +1436,7 @@ if module == 'pip':
         st.set_base_python(dir.join("venv/base-python"));
         assert!(st.try_start(
             crate::runtime::RuntimeAdapter::new(&venv, &dir, &dir, "info"),
-            crate::api::test_support::free_port(),
+            crate::api::test_support::free_port,
             InstallChannel::Latest,
             String::new(),
             dir.join("pip.log").to_string_lossy().into_owned(),
@@ -1498,7 +1498,7 @@ if module == 'pip':
         st.set_base_python(dir.join("venv/base-python"));
         assert!(st.try_start(
             crate::runtime::RuntimeAdapter::new(&venv, &dir, &dir, "info"),
-            port,
+            move || port,
             InstallChannel::Latest,
             String::new(),
             dir.join("pip.log").to_string_lossy().into_owned(),
@@ -1691,7 +1691,7 @@ if module == 'pip':
         st.set_base_python(dir.join("venv/base-python"));
         assert!(st.try_start(
             crate::runtime::RuntimeAdapter::new(dir.join("venv"), &dir, &dir, "info"),
-            crate::api::test_support::free_port(),
+            crate::api::test_support::free_port,
             InstallChannel::Latest,
             String::new(),
             pip_log.clone(),
@@ -2119,6 +2119,70 @@ if module == 'pip':
             "1.0.0\n",
             "环境回滚后版本钉必须同步回到旧值,不允许出现'旧内核+新钉'"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tx_record_preplaced_symlink_cannot_overwrite_its_target() {
+        let dir = fake_venv("tx-record-symlink");
+        let active = dir.join("venv");
+        let pin = dir.join("pin");
+        let tx_file = dir.join(".venv.transaction.77.1.json");
+        let record = VenvTxRecord {
+            schema_version: 1,
+            tx_id: "77.1".into(),
+            phase: TxPhase::Prepared,
+            active,
+            staged: dir.join(".venv.staging.77.1"),
+            backup: dir.join(".venv.rollback.77.1"),
+            had_active: true,
+            target_version: "2.0.0".into(),
+            pin_path: pin,
+            previous_pin: None,
+            resolved_version: None,
+        };
+        let victim = dir.join("victim");
+        std::fs::write(&victim, "must remain unchanged").unwrap();
+        std::os::unix::fs::symlink(&victim, tx_file.with_extension("tmp")).unwrap();
+
+        write_tx_record(&tx_file, &record).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(&victim).unwrap(),
+            "must remain unchanged"
+        );
+        let persisted: VenvTxRecord =
+            serde_json::from_str(&std::fs::read_to_string(&tx_file).unwrap()).unwrap();
+        assert_eq!(persisted, record);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tx_record_replaces_a_stale_regular_temporary_file() {
+        let dir = fake_venv("tx-record-stale-tmp");
+        let active = dir.join("venv");
+        let pin = dir.join("pin");
+        let tx_file = dir.join(".venv.transaction.77.2.json");
+        let record = VenvTxRecord {
+            schema_version: 1,
+            tx_id: "77.2".into(),
+            phase: TxPhase::Prepared,
+            active,
+            staged: dir.join(".venv.staging.77.2"),
+            backup: dir.join(".venv.rollback.77.2"),
+            had_active: true,
+            target_version: "2.0.0".into(),
+            pin_path: pin,
+            previous_pin: None,
+            resolved_version: None,
+        };
+        std::fs::write(tx_file.with_extension("tmp"), "stale temporary contents").unwrap();
+
+        write_tx_record(&tx_file, &record).unwrap();
+
+        let persisted: VenvTxRecord =
+            serde_json::from_str(&std::fs::read_to_string(&tx_file).unwrap()).unwrap();
+        assert_eq!(persisted, record);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

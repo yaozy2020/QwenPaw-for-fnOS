@@ -14,7 +14,7 @@ SOURCE = ROOT / "scripts/test-runtime-venv-contract.py"
 SPEC = importlib.util.spec_from_file_location("runtime_contract", SOURCE)
 contract = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(contract)
-from shipping_patch import shipping_patches
+from shipping_patch import shipping_patches, stage_patch
 
 UV_VERSION = "0.13.12"
 UV_WHEEL_NAME = f"uv-{UV_VERSION}-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
@@ -138,9 +138,15 @@ def run_version(version):
         supervisor, identity, log_file, log_path, base = contract.start_supervisor(root, env)
         try:
             for generation, content in enumerate([b"patched-console\n", b"updated-console\n"]):
-                (destination / "payload/console/index.html").write_bytes(content)
-                manifest["files"][-1]["sha256"] = hashlib.sha256(content).hexdigest()
-                destination.joinpath("manifest.json").write_text(json.dumps(manifest))
+                if generation:
+                    # Upgrade from the legacy full layout to the real FPK staging layout.
+                    source = root / destination.name
+                    destination.rename(source)
+                    (source / "payload/console/index.html").write_bytes(content)
+                    manifest["files"][-1]["sha256"] = hashlib.sha256(content).hexdigest()
+                    (source / "manifest.json").write_text(json.dumps(manifest))
+                    stage_patch(source, destination.parent)
+                    assert not (destination / "payload/console/index.html").exists()
                 contract.submit_install(base, version, index_url)
                 snapshot = contract.wait_install_terminal(base, supervisor, log_path)
                 assert snapshot.get("phase") == "done", snapshot

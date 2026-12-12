@@ -461,6 +461,78 @@ def test_settings(fixture):
     print("PASS: real HTTP configuration, exact rollback, callback → supervisor → kernel, Gateway console config, read-only status")
 
 
+def test_automatic_and_custom_ports(fixture):
+    fixture.env["QWENPAW_WEB_PROXY_PORT"] = "0"
+    port_file = fixture.root / "var/service_port"
+    for initial in (0, fixture.sup_port):
+        port_file.write_text(f"{initial}\n")
+        fixture.start()
+        assert fixture.request("/start", {})[0] == 200
+        actual = fixture.request("/status")[1]["port"]
+        assert actual >= 1024 and actual != fixture.sup_port
+        assert int(port_file.read_text()) == actual, ("stale kernel port", initial, port_file.read_text(), actual)
+        if initial == 0:
+            fixture.stop()
+    proxy = fixture.request("/web-proxy/port")[1]["port"]
+    for requested in (free_port(), 0):
+        code, result = fixture.request("/port", {"port": requested})
+        assert code == 200 and result["success"], result
+        status = fixture.request("/status")[1]
+        actual = status["port"]
+        assert actual >= 1024 and status["running"], status
+        assert requested == 0 or actual == requested
+        assert result['port'] == actual == int(port_file.read_text())
+        assert fixture.request('/web-proxy/port')[1]['port'] == proxy
+        for endpoint in (actual, proxy):
+            with urllib.request.urlopen(f"http://127.0.0.1:{endpoint}/api/version", timeout=2) as response:
+                assert json.load(response)["version"] == "1.0.0"
+
+    for requested in (free_port(), 0):
+        code, result = fixture.request("/web-proxy/port", {"port": requested, "public": False})
+        assert code == 200 and result["success"], result
+        actual = result["port"]
+        assert actual >= 1024 and (requested == 0 or actual == requested), result
+        assert fixture.request("/web-proxy/port")[1]["port"] == actual
+        with urllib.request.urlopen(f"http://127.0.0.1:{actual}/api/version", timeout=2) as response:
+            assert json.load(response)["version"] == "1.0.0"
+
+    with socket.socket() as occupied:
+        occupied.bind(("127.0.0.1", 0))
+        occupied.listen()
+        requested = occupied.getsockname()[1]
+        for path in ("/port", "/web-proxy/port"):
+            body = {"port": requested}
+            if path == "/web-proxy/port":
+                body["public"] = False
+            code, result = fixture.request(path, body)
+            assert code == 200 and result["success"], (path, result)
+            actual = (fixture.request("/status")[1] if path == "/port" else result)["port"]
+            assert actual != requested and actual >= 1024
+        with socket.create_connection(("127.0.0.1", requested), timeout=1):
+            pass
+    main_entry = json.loads(fixture.ui.read_text())[".url"]["qwenpaw.main"]
+    assert "port" not in main_entry and main_entry["gatewaySocket"] == "app.sock"
+    fixture.stop()
+    shared = free_port()
+    port_file.write_text(f"{shared}\n")
+    fixture.env.update(QWENPAW_WEB_PROXY_PORT=str(shared), SUPERVISOR_AUTOSTART="1")
+    fixture.start()
+    proxy = fixture.request("/web-proxy/port")[1]["port"]
+    assert proxy == shared, ("web proxy port changed", shared, proxy)
+    actual = fixture.request("/status")[1]["port"]
+    assert actual == int(port_file.read_text()) and actual != shared, ("kernel and proxy share a port", actual, shared)
+
+    def routed_version():
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{shared}/api/version", timeout=2) as response:
+                return json.load(response)["version"] == "1.0.0"
+        except urllib.error.URLError:
+            return False
+
+    wait_for(routed_version)
+    print("PASS: kernel/proxy automatic and custom ports, occupied-port fallback, real health and Gateway entry")
+
+
 def test_recovery_gate(fixture):
     (fixture.root / "var/settings-transaction.json").write_text("corrupt journal")
     fixture.env["SUPERVISOR_AUTOSTART"] = "1"
@@ -734,6 +806,7 @@ def main():
         try:
             cases = [
                 ("settings", test_settings),
+                ("automatic-ports", test_automatic_and_custom_ports),
                 ("auth-methods", test_authentication_and_methods),
                 ("auth-status", test_auth_status),
                 ("logs", test_logs),

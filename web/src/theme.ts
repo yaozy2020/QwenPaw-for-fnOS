@@ -80,7 +80,7 @@ export function nextThemeMode(mode: ThemeMode, systemDark: boolean): Theme {
 
 export function themeColorFor(theme: Theme, style: UiStyle = "default"): string {
   if (style === "miuix") return theme === "dark" ? "#131315" : "#f4f3f0";
-  return theme === "dark" ? "#141414" : "#f2f1ed";
+  return theme === "dark" ? "#141518" : "#f6f7f9";
 }
 
 export const themeMode = ref<ThemeMode>(

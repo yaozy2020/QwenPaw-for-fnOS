@@ -22,8 +22,6 @@ pub use transaction::*;
 use transaction::{check_crash_point, pending_transactions};
 
 #[cfg(test)]
-use channel::is_safe_exact_version;
-#[cfg(test)]
 use process::wait_for_version;
 #[cfg(test)]
 pub(crate) use process::{wait_for_version_cancellable, wait_for_version_cancellable_at};
@@ -425,7 +423,7 @@ impl InstallState {
     pub fn try_start(
         &self,
         runtime: crate::runtime::RuntimeAdapter,
-        kernel_port: u16,
+        kernel_port: impl Fn() -> u16 + Send + 'static,
         channel: InstallChannel,
         mirror: String,
         pip_log: String,
@@ -572,13 +570,9 @@ impl InstallState {
                     });
                     this.check_cancelled()?;
                     (on_success)().map_err(|e| format!("内核启动失败 (spawn_failed): {e}"))?;
-                    let health_base_path = if base_path_patch::active(Path::new(&venv_dir)) {
-                        "/app/qwenpaw/web"
-                    } else {
-                        ""
-                    };
+                    let health_base_path = crate::runtime::web_base_path(Path::new(&venv_dir));
                     if !process::wait_for_version_cancellable_at(
-                        kernel_port,
+                        kernel_port(),
                         &actual,
                         30,
                         &|| this.cancelled(),
@@ -696,7 +690,7 @@ printf '2.0.0\n'
 
         assert!(state.try_start(
             crate::runtime::RuntimeAdapter::new(&active, &dir, &dir, "info"),
-            crate::api::test_support::free_port(),
+            crate::api::test_support::free_port,
             InstallChannel::Latest,
             String::new(),
             dir.join("pip.log").to_string_lossy().into_owned(),

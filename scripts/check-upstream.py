@@ -10,14 +10,11 @@ from urllib.request import HTTPRedirectHandler, build_opener
 STABLE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:\.post(0|[1-9][0-9]*))?")
 
 
-def version_key(value, *, allow_beta=False):
-    beta = re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)b(0|[1-9][0-9]*)", value) if allow_beta else None
-    if beta:
-        return (*map(int, beta.groups()[:3]), 0, int(beta[4]))
+def version_key(value):
     match = STABLE.fullmatch(value)
     if not match:
         raise ValueError(f"not a stable x.y.z[.postN] version: {value!r}")
-    return (*map(int, match.groups()[:3]), 1, int(match[4] or 0))
+    return (*map(int, match.groups()[:3]), int(match[4] or 0))
 
 
 def feed_version(data, field):
@@ -42,12 +39,12 @@ def current_version(path, key=None):
         if len(values) != 1:
             raise ValueError(f"current version file must contain exactly one {key}")
         version = values[0]
-    version_key(version, allow_beta=True)
+    version_key(version)
     return version
 
 
 def evaluate(project, current, latest, source):
-    current_key = version_key(current, allow_beta=True)
+    current_key = version_key(current)
     latest_key = version_key(latest)
     status = "update_available" if latest_key > current_key else "current" if latest_key == current_key else "local_ahead"
     return {

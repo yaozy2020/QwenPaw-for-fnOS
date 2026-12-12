@@ -26,6 +26,7 @@ import importlib.metadata
 import importlib.util
 import os
 from pathlib import Path
+import re
 import stat
 import sys
 import tempfile
@@ -125,6 +126,21 @@ def compile_console_routes(target):
         raise RuntimeError(f"expected real root, cache headers and BasePathMiddleware registration in {target}")
     selected = [cache_headers[0], roots[0], following[0], middleware[0]]
     return compile(ast.Module(body=selected, type_ignores=[]), str(target), "exec")
+
+
+def console_page_paths(console):
+    """Read literal router paths from the actual shipping Console chunks."""
+    routes = set()
+    for asset in (console / "assets").glob("*.js"):
+        routes.update(re.findall(r'''\bpath:["'](/[^"']*)["']''', asset.read_text(encoding="utf-8")))
+    if len(routes) < 30 or "/settings/*" not in routes or "/apps/:appId" not in routes:
+        raise ValueError("shipping Console route inventory is incomplete or has changed syntax")
+    pages = {"/console", "/console/deep"}
+    for route in routes - {"/*"}:
+        if route.endswith("/*"):
+            pages.add(route[:-2])
+        pages.add(route.replace(":appId", "fixture-app").replace("*", "fixture-deep"))
+    return sorted(pages)
 
 
 class ConsoleStaticFilesTests(unittest.IsolatedAsyncioTestCase):
@@ -525,7 +541,7 @@ class ConsoleStaticFilesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((self.static_root / HASHED_JS).read_bytes(), BODY)
 
 
-    async def real_route_client(self):
+    async def real_route_client(self, *, native_auth=False):
         cls = type(self)
         if cls.route_code is None:
             target = self.module_root / "app" / "_app.py"
@@ -546,6 +562,41 @@ class ConsoleStaticFilesTests(unittest.IsolatedAsyncioTestCase):
         self.write_file("index.html.gz", gzip.compress(ROUTE_INDEX_BODY, mtime=0))
         self.write_file("logo.svg", LOGO_BODY)
         app = self.fastapi(openapi_url=None, docs_url=None, redoc_url=None)
+        if native_auth:
+            from typing import Optional
+            from starlette.middleware.base import BaseHTTPMiddleware
+            from starlette.requests import Request
+            from starlette.responses import Response
+            from starlette.routing import get_route_path
+
+            source = self.module_root / "app" / "auth.py"
+            tree = ast.parse(source.read_text(encoding="utf-8"))
+            nodes = [node for node in tree.body if (
+                isinstance(node, (ast.Assign, ast.AnnAssign))
+                and any(isinstance(target, ast.Name) and target.id.startswith(("_PUBLIC_", "_CONSOLE_PUBLIC_"))
+                        for target in ast.walk(node))
+            ) or (isinstance(node, ast.ClassDef) and node.name == "AuthMiddleware")]
+            # Execute the shipping middleware. Account lookup/token verification are
+            # deterministic fixtures; route matching, dispatch and responses are real.
+            load_source_module("qwenpaw.app.fnos_entry", source.with_name("fnos_entry.py"))
+            auth_globals = {
+                "__name__": "qwenpaw.app._console_auth_regression",
+                "__package__": "qwenpaw.app",
+                "BaseHTTPMiddleware": BaseHTTPMiddleware, "Request": Request,
+                "Response": Response, "Optional": Optional,
+                "get_route_path": get_route_path, "is_auth_enabled": lambda: True,
+                "has_registered_users": lambda: True,
+                "verify_token": lambda token: "fixture-owner" if token == "fixture-valid" else None,
+            }
+            exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), "exec"), auth_globals)
+            app.add_middleware(auth_globals["AuthMiddleware"])
+            # Mark the same verified visitor scope used by the private listener;
+            # this must never inherit the supervisor's loopback exemption.
+            @app.middleware("http")
+            async def native_visitor(request, call_next):
+                request.scope["fnos_native_proxy"] = True
+                return await call_next(request)
+
         route_globals = {
             "__name__": "qwenpaw.app._console_route_regression",
             "__package__": "qwenpaw.app",
@@ -588,6 +639,65 @@ class ConsoleStaticFilesTests(unittest.IsolatedAsyncioTestCase):
                 return response, body
 
         return await asyncio.wait_for(exchange(), timeout=5)
+
+    async def test_native_auth_console_resources_and_settings_refresh(self):
+        client = await self.real_route_client(native_auth=True)
+        resources = ("qwenpaw.png", "online.svg", "logo-dark.svg", "logo-light.svg",
+                     "qwenpaw-avatar.gif", "qwenpawBack.png", "creator-logo.png")
+        for resource in resources:
+            self.write_file(resource, LOGO_BODY)
+        for path in ("/", "/index.html", "/chat", "/settings/channels", "/settings/models", "/backups"):
+            with self.subTest(path=path):
+                response, body = await self.route_request(client, BASE_PATH + path)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.headers["content-type"].split(";")[0], "text/html")
+                self.assertIn("no-store", self.cache_directives(response))
+                self.assertIn(f'<base href="{BASE_PATH}/">'.encode(), body)
+        for resource in resources:
+            with self.subTest(resource=resource):
+                response, body = await self.route_request(client, BASE_PATH + "/" + resource)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(body, LOGO_BODY)
+        response, _ = await self.route_request(client, BASE_PATH + "/" + HASHED_JS)
+        self.assertEqual(response.status_code, 200)
+
+    async def test_native_auth_covers_every_shipping_console_page(self):
+        # Two kernels can share auth.py but expose different Console routes.
+        sources = {name: (self.module_root / 'app' / name).read_bytes()
+                   for name in ('auth.py', '_app.py', 'base_path.py', 'console_static.py')}
+        matches = [patch / 'payload/console' for patch in (ROOT / 'patches').glob('qwenpaw-*-base-path')
+                   if all((patch / 'payload/app' / name).read_bytes() == data for name, data in sources.items())]
+        self.assertEqual(len(matches), 1, "test must use a unique shipping Console and backend pair")
+        client = await self.real_route_client(native_auth=True)
+        pages = console_page_paths(matches[0])
+        for path in pages:
+            with self.subTest(path=path):
+                response, _ = await self.route_request(client, BASE_PATH + path)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.headers["content-type"].split(";")[0], "text/html")
+        print(f"SHIPPING_CONSOLE_PAGES={len(pages)}", flush=True)
+
+    async def test_native_auth_keeps_apis_unknown_paths_and_writes_protected(self):
+        client = await self.real_route_client(native_auth=True)
+        for path in ("/api/settings/channels", "/api/config", "/crons/jobs", "/unknown",
+                     "/settings-not-a-page", "/qwenpaw.png/private", "/qwenpaw-avatar.gif.bak",
+                     "/models/private", "/apps/fixture-app/private", "/api/hub/admin"):
+            with self.subTest(path=path):
+                response, body = await self.route_request(client, BASE_PATH + path)
+                self.assertEqual(response.status_code, 401)
+                self.assertIn(b'"detail":"Not authenticated"', body)
+        for path in ("/settings/channels", "/chat", "/backups", "/qwenpaw.png", "/api/settings/channels",
+                     "/models", "/files", "/hub/admin", "/apps/fixture-app"):
+            with self.subTest(write=path):
+                response, _ = await self.route_request(client, BASE_PATH + path, method="POST")
+                self.assertEqual(response.status_code, 401)
+        response, body = await self.route_request(client, BASE_PATH + "/api/settings/channels",
+                                               headers={"Authorization": "Bearer invalid"})
+        self.assertEqual(response.status_code, 401)
+        self.assertIn(b'"detail":"Invalid or expired token"', body)
+        response, _ = await self.route_request(client, BASE_PATH + "/api/settings/channels",
+                                               headers={"Authorization": "Bearer fixture-valid"})
+        self.assertEqual(response.status_code, 404)  # Passed auth; no business router in this fixture.
 
     async def test_routes_root_index_deep_links_and_console_alias_inject_base_path_no_store(self):
         client = await self.real_route_client()

@@ -207,14 +207,10 @@ elif command -v gzip >/dev/null 2>&1; then
   gzip -9 -c "$CONSOLE_HTML" > "$CONSOLE_HTML.gz" && chmod 0644 "$CONSOLE_HTML.gz" && echo "    预压缩: 无 node，仅生成 index.html.gz"
 fi
 
-# 携带后端兼容补丁和完整预构建 Console；安装时不再下载源码或运行 npm/Vite。
-PATCH_NAMES="$(python3 "$PROJ_DIR/scripts/shipping_patch.py")" || exit 1
+# 保留完整安装清单，使用 gzip 副本无损存储对应的 Console 原件。
 mkdir -p "$STAGE/app/www/patches" || exit 1
-while IFS= read -r patch_name; do
-  PATCH_STAGE="$STAGE/app/www/patches/$patch_name"
-  cp -R "$PROJ_DIR/patches/$patch_name" "$PATCH_STAGE" || { echo "ERROR: 复制兼容补丁载荷失败: $patch_name"; exit 1; }
-  find "$PATCH_STAGE" -type f -exec chmod 0644 {} + || exit 1
-done <<< "$PATCH_NAMES"
+python3 -B "$PROJ_DIR/scripts/shipping_patch.py" --stage "$STAGE/app/www/patches" || exit 1
+find "$STAGE/app/www/patches" -type f -exec chmod 0644 {} + || exit 1
 
 # 统一所有目录为 0755 (P1-3 权限归一化)
 find "$STAGE" -type d -exec chmod 0755 {} + || exit 1

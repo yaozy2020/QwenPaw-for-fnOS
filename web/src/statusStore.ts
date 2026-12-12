@@ -34,7 +34,7 @@ export function isStatusSnapshot(value: unknown): value is StatusResponse {
     && (value.cpu === null || nonnegativeNumber(value.cpu))
     && nonnegativeNumber(value.memKB) && Number.isSafeInteger(value.memKB)
     && typeof value.version === "string"
-    && typeof value.port === "number" && Number.isInteger(value.port) && value.port > 0 && value.port <= 65535
+    && typeof value.port === "number" && Number.isInteger(value.port) && value.port >= 0 && value.port <= 65535
     && typeof value.authEnabled === "boolean"
     && typeof value.authStatus === "string"
     && ["unknown", "uninitialized", "protected", "disabled"].includes(value.authStatus)

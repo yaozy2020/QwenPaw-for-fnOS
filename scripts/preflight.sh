@@ -209,7 +209,7 @@ def expected_install():
 
 def expected_upgrade_init():
     return [
-        'if [ -x "${0%/*}/qwenpaw-supervisor" ] && [ -O "${0%/*}/qwenpaw-supervisor" ]; then',
+        'if [ -x "${0%/*}/qwenpaw-supervisor" ] && { [ -O "${0%/*}/qwenpaw-supervisor" ] || [ "$(stat -Lc %u "${0%/*}/qwenpaw-supervisor")" = 0 ]; }; then',
         'exec "${0%/*}/qwenpaw-supervisor" platform upgrade-init',
         "fi",
         'APPDEST="${TRIM_APPDEST:-/var/apps/qwenpaw/target}"',
@@ -219,7 +219,7 @@ def expected_upgrade_init():
         '"/var/apps/qwenpaw/target/bin/qwenpaw-supervisor" \\',
         '"/var/apps/qwenpaw/app/bin/qwenpaw-supervisor"',
         "do",
-        'if [ -x "$candidate" ] && [ -O "$candidate" ]; then',
+        'if [ -x "$candidate" ] && { [ -O "$candidate" ] || [ "$(stat -Lc %u "$candidate")" = 0 ]; }; then',
         'exec "$candidate" platform upgrade-init',
         "fi",
         "done",
@@ -242,7 +242,7 @@ for name, action in (
         failures.append(f"cmd/{name} missing")
         continue
     expected = expected_install() if action == "install" else [
-        'if [ -x "${0%/*}/qwenpaw-supervisor" ] && [ -O "${0%/*}/qwenpaw-supervisor" ]; then',
+        'if [ -x "${0%/*}/qwenpaw-supervisor" ] && { [ -O "${0%/*}/qwenpaw-supervisor" ] || [ "$(stat -Lc %u "${0%/*}/qwenpaw-supervisor")" = 0 ]; }; then',
         f'exec "${{0%/*}}/qwenpaw-supervisor" platform {action}',
         "fi",
         "exit 127",

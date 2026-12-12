@@ -217,7 +217,7 @@ if [ "$INIT_READY" -eq 1 ]; then
     out6a="$(env TRIM_PKGVAR="${T}/cfg_var1" TRIM_APPDEST="$INIT_DEST" \
         SUPERVISOR_PORT="$INIT_SUP_PORT" TRIM_SERVICE_PORT="$INIT_SERVICE_PORT" \
         bash "$ROOT/cmd/config_init")"
-    if echo "$out6a" | grep -q "wizard_port=18088" && echo "$out6a" | grep -q "service_port=18088" && echo "$out6a" | grep -q "wizard_log_level=info"; then
+    if echo "$out6a" | grep -q "wizard_port=0" && echo "$out6a" | grep -q "service_port=0" && echo "$out6a" | grep -q "wizard_log_level=info"; then
         ok "config_init 默认回显正常 (wizard_port/service_port/wizard_log_level)"
     else
         bad "config_init 默认回显异常: $out6a"

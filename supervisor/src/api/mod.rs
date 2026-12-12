@@ -52,6 +52,7 @@ pub struct AppState {
     pub core: ManagementCore,
     pub token: String,
     pub auth_cache: Arc<std::sync::Mutex<AuthCache>>,
+    pub auth_gate_client: Arc<tokio::sync::OnceCell<reqwest::Client>>,
     pub metrics: metrics::MetricsFeed,
     pub web_proxy: Option<Arc<crate::gateway::WebProxyManager>>,
 }
@@ -490,6 +491,7 @@ pub(crate) mod test_support {
                 },
                 token: "test-token".into(),
                 auth_cache: Arc::new(std::sync::Mutex::new(AuthCache::default())),
+                auth_gate_client: Default::default(),
                 metrics: Default::default(),
                 web_proxy: None,
             }
@@ -663,7 +665,12 @@ time.sleep(3600)
         );
         let before = state.kernel.spawn().unwrap();
         assert!(state.kernel.wait_healthy(Duration::from_secs(3)));
-        let snapshot: serde_json::Value = serde_json::from_str(&render_snapshot(&state)).unwrap();
+        // Match the HTTP/SSE handlers: snapshot I/O runs outside async workers.
+        let snapshot_state = state.clone();
+        let snapshot = tokio::task::spawn_blocking(move || render_snapshot(&snapshot_state))
+            .await
+            .unwrap();
+        let snapshot: serde_json::Value = serde_json::from_str(&snapshot).unwrap();
         assert_eq!(snapshot["authStatus"], "protected");
         let (entered_tx, entered_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
@@ -689,7 +696,7 @@ time.sleep(3600)
                 &state.etc_dir,
                 state.kernel.log_level(),
             ),
-            port,
+            move || port,
             crate::install::InstallChannel::Exact("2.0.0".into()),
             String::new(),
             format!("{}/pip.log", state.var_dir),

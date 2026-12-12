@@ -250,12 +250,24 @@ pub(super) async fn web_proxy_port_set(
         Some(public) => public,
         None => manager.state().await.1,
     };
-    if public && !crate::gateway::public_access_auth_ready(&state).await {
-        return err_json_code(
-            StatusCode::CONFLICT,
-            "web_proxy_auth_required",
-            "开启公网访问前，请先在回环或飞牛入口启用 QwenPaw 鉴权并完成账号注册",
-        );
+    if public {
+        match crate::gateway::public_access_auth_status(&state).await {
+            "protected" => {}
+            "unknown" => {
+                return err_json_code(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "web_proxy_auth_unavailable",
+                    "暂时无法确认 QwenPaw 鉴权状态，已保留原端口和访问范围；请稍后重试或检查内核运行状态",
+                );
+            }
+            _ => {
+                return err_json_code(
+                    StatusCode::CONFLICT,
+                    "web_proxy_auth_required",
+                    "允许其他设备访问前，请先在飞牛桌面入口启用 QwenPaw 鉴权并完成账号注册",
+                );
+            }
+        }
     }
     match manager.reconfigure(request.port, public).await {
         Ok(port) => {
@@ -453,21 +465,31 @@ mod tests {
             .unwrap();
 
         let snapshot_state = state.clone();
-        let snapshot =
-            tokio::task::spawn_blocking(move || crate::api::render_snapshot(&snapshot_state));
-        tokio::task::yield_now().await;
+        // Drive completion with the server's release signal. Otherwise the 300 ms
+        // display timeout races the settings transaction's durable writes on CI.
+        let snapshot = tokio::task::spawn_blocking(move || {
+            crate::api::status::render_snapshot_with_auth_timeout(
+                &snapshot_state,
+                Duration::from_secs(10),
+            )
+        });
         auth_started_rx
             .recv_timeout(Duration::from_secs(2))
             .unwrap();
 
-        let response = settings(State(state.clone()), request).await;
+        let save = tokio::spawn(settings(State(state.clone()), request));
+        let response = tokio::time::timeout(Duration::from_secs(3), save).await;
         let snapshot_was_blocked = !snapshot.is_finished();
         release_auth_tx.send(()).unwrap();
-        snapshot.await.unwrap();
+        let body: serde_json::Value = serde_json::from_str(&snapshot.await.unwrap()).unwrap();
 
+        let response = response
+            .expect("settings must complete before releasing auth")
+            .unwrap();
         assert!(snapshot_was_blocked, "snapshot must remain blocked on auth");
         assert_eq!(response.status(), StatusCode::OK);
         assert!(events.has_changed().unwrap());
+        assert_eq!(body["authStatus"], "protected");
     }
 
     #[tokio::test]

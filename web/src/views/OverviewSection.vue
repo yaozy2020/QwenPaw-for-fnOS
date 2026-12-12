@@ -26,7 +26,7 @@ async function refreshDashboard() {
         QwenPaw
       </h2>
       <div class="overview-tools">
-        <span class="card-meta" id="statusUptime">{{ status.uptime ? t('overview.uptimePrefix', { uptime: status.uptime }) : '' }}</span>
+        <span class="card-meta" id="statusCheckedAt" :aria-live="panel.service.view.pending ? 'polite' : 'off'">{{ panel.service.view.pending || status.checked }}</span>
         <button type="button" class="btn-outline btn-xs icon-button" id="refreshDashboardBtn" :disabled="refreshing" :aria-busy="refreshing || undefined" @click="refreshDashboard" :title="t('overview.refreshTitle')" :aria-label="t('overview.refreshTitle')">
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <path d="M23 4v6h-6M1 20v-6h6"/>
@@ -35,30 +35,24 @@ async function refreshDashboard() {
         </button>
       </div>
     </div>
-    <div class="card-body">
+    <div class="card-body" :class="{ 'first-use': status.needsInstaller }">
       <div id="statusCardMount">
-        <StatusCard v-if="status.data" :data="status.data" :uptime="status.uptime" :cpu="status.cpu" :memKB="status.memKB" />
-        <template v-else><div class="status-summary">
-          <div class="status-head"><span class="status-dot" aria-hidden="true"></span><span class="status-text">{{ t('overview.connecting') }}</span></div>
-          <p class="status-description">{{ t('overview.connectingDesc') }}</p>
-        </div>
-        <div class="stat-grid" :aria-label="t('overview.metricsAria')">
-          <div class="stat"><div class="stat-value">—</div><div class="stat-label">{{ t('overview.cpu') }}</div></div>
-          <div class="stat"><div class="stat-value">—</div><div class="stat-label">{{ t('overview.memory') }}</div></div>
-        </div></template>
+        <StatusCard :data="status.data" :uptime="status.uptime" :cpu="status.cpu" :memKB="status.memKB" />
       </div>
-    </div>
-    <div class="overview-details" :aria-label="t('overview.detailsAria')">
-      <div><span>{{ t('overview.pid') }}</span><strong id="overviewPid">{{ status.data?.running ? status.data.pid : '—' }}</strong></div>
-      <div><span>{{ t('overview.currentVersion') }}</span><strong id="overviewVersion">{{ status.reachable ? status.version : '—' }}</strong></div>
-      <div><span>{{ t('overview.servicePort') }}</span><strong id="overviewPort">{{ status.reachable ? status.servicePort : '—' }}</strong></div>
-      <div><span>{{ t('overview.authStatus') }}</span><strong id="overviewAuth">{{ status.reachable ? status.auth.label : '—' }}</strong></div>
+      <details class="service-details" :hidden="!status.data?.installed && !status.data?.degraded">
+        <summary>{{ t('overview.detailsAria') }}</summary>
+        <dl class="overview-details">
+          <div><dt>{{ t('overview.currentVersion') }}</dt><dd id="overviewVersion">{{ status.reachable ? status.version : '—' }}</dd></div>
+          <div><dt>{{ t('overview.servicePort') }}</dt><dd id="overviewPort">{{ status.reachable ? (status.servicePort === '0' ? t('config.autoAssign') : status.servicePort) : '—' }}</dd></div>
+          <div><dt>{{ t('overview.authStatus') }}</dt><dd id="overviewAuth">{{ status.reachable ? status.auth.label : '—' }}</dd></div>
+        </dl>
+      </details>
     </div>
     <div class="overview-installer" id="overviewInstaller" :hidden="!status.needsInstaller">
       <div class="installer-summary">
         <div>
           <span>{{ t('overview.targetVersion') }}</span>
-          <strong id="overviewInstallVersion">{{ target ? `v${target}${panel.versions.isAdapted() ? ` · ${t('overview.bundledPatch')}` : ''}` : t('overview.selectVersion') }}</strong>
+          <strong id="overviewInstallVersion">{{ target ? `v${target}${panel.versions.isAdapted() ? ` · ${panel.versions.patchLabel(target)}` : ''}` : t('overview.selectVersion') }}</strong>
         </div>
       </div>
       <div class="installer-actions">
@@ -67,13 +61,16 @@ async function refreshDashboard() {
       <p class="card-note">{{ t('overview.changeTargetNote') }}</p>
     </div>
     <button type="button" id="overviewRunningInstall" class="btn-outline" :hidden="!status.busyInstall || panel.progress.view.open" aria-haspopup="dialog" @click="panel.progress.attachRunning()">{{ t('overview.runningInstall') }}</button>
-    <div class="overview-footer">
-      <span class="card-note" id="statusCheckedAt">{{ panel.service.view.pending || status.checked }}</span>
-      <div class="card-actions">
-        <button class="btn-primary btn-sm" id="btnStartService" :disabled="!!panel.service.view.pending" @click="panel.service.control('start')" :hidden="!usable || !!status.data?.running">{{ t('overview.startService') }}</button>
-        <button class="btn-outline btn-sm" id="btnRestartService" :disabled="!!panel.service.view.pending" @click="panel.service.control('restart')" :hidden="!usable || !status.data?.running">{{ t('overview.restartService') }}</button>
-        <button class="btn-danger-ghost btn-sm" id="btnStopService" :disabled="!!panel.service.view.pending" @click="panel.service.control('stop')" :hidden="!usable || !status.data?.running">{{ t('overview.stopService') }}</button>
-      </div>
+    <div class="card-actions service-actions" :hidden="!usable">
+      <button class="btn-primary btn-sm" id="btnStartService" :disabled="!!panel.service.view.pending" @click="panel.service.control('start')" :hidden="!!status.data?.running">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v16l14-8z"/></svg>{{ t('overview.startService') }}
+      </button>
+      <button class="btn-outline btn-sm" id="btnRestartService" :disabled="!!panel.service.view.pending" @click="panel.service.control('restart')" :hidden="!status.data?.running">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v6h6M3.5 10a9 9 0 1 1 .8 6"/></svg>{{ t('overview.restartService') }}
+      </button>
+      <button class="btn-danger-ghost btn-sm" id="btnStopService" :disabled="!!panel.service.view.pending" @click="panel.service.control('stop')" :hidden="!status.data?.running">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>{{ t('overview.stopService') }}
+      </button>
     </div>
     <div class="overview-guide" id="overviewGuide" :hidden="!status.needsInstaller">
       <h3>{{ t('overview.firstUse') }}</h3>

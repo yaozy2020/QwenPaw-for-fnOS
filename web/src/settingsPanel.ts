@@ -73,26 +73,26 @@ export function createSettingsPanel({
         label: t("settings.newPortLabel"),
         value: currentPort,
         inputMode: "numeric",
-        placeholder: "1024-65535",
-        validate: (value) => /^[0-9]+$/.test(value) && Number(value) >= 1024 && Number(value) <= 65535,
+        placeholder: t("settings.servicePortPlaceholder"),
+        validate: (value) => /^[0-9]+$/.test(value) && (Number(value) === 0 || Number(value) >= 1024 && Number(value) <= 65535),
       },
     });
     if (raw === null || raw === false || raw === currentPort) return;
     const newPort = Number.parseInt(raw, 10);
-    if (!Number.isInteger(newPort) || newPort < 1024 || newPort > 65535) {
+    if (!Number.isInteger(newPort) || newPort < 0 || newPort > 65535 || (newPort > 0 && newPort < 1024)) {
       showToast(t("settings.invalidPort"));
       return;
     }
     const ok = await showModal({
       title: t("settings.changePortVerifyTitle"),
-      message: t("settings.changePortVerifyMsg", { port: newPort }),
+      message: newPort === 0 ? t("settings.changePortVerifyAutoMsg") : t("settings.changePortVerifyMsg", { port: newPort }),
       type: "warn",
       confirmText: t("settings.changePortConfirm"),
     });
     if (!ok || service.reachable !== true) return;
     state.saving = true;
     try {
-      showToast(t("settings.savingPort", { port: newPort }));
+      showToast(t(newPort === 0 ? "settings.savingAutoPort" : "settings.savingPort", { port: newPort }));
       const data = operationSucceeded(await api.changePort(newPort));
       showToast(data.message || t("settings.portChanged", { port: newPort }));
       if (statusRefreshTimer !== null) clearTimeout(statusRefreshTimer);

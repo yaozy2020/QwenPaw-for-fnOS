@@ -202,7 +202,7 @@ def inspect_platform_entry(repo_root, entry, subcommand):
             )
     elif entry == "upgrade_init":
         expected = [
-            'if [ -x "${0%/*}/qwenpaw-supervisor" ] && [ -O "${0%/*}/qwenpaw-supervisor" ]; then',
+            'if [ -x "${0%/*}/qwenpaw-supervisor" ] && { [ -O "${0%/*}/qwenpaw-supervisor" ] || [ "$(stat -Lc %u "${0%/*}/qwenpaw-supervisor")" = 0 ]; }; then',
             'exec "${0%/*}/qwenpaw-supervisor" platform upgrade-init',
             "fi",
             'APPDEST="${TRIM_APPDEST:-/var/apps/qwenpaw/target}"',
@@ -212,7 +212,7 @@ def inspect_platform_entry(repo_root, entry, subcommand):
             '"/var/apps/qwenpaw/target/bin/qwenpaw-supervisor" ' + chr(92),
             '"/var/apps/qwenpaw/app/bin/qwenpaw-supervisor"',
             "do",
-            'if [ -x "$candidate" ] && [ -O "$candidate" ]; then',
+            'if [ -x "$candidate" ] && { [ -O "$candidate" ] || [ "$(stat -Lc %u "$candidate")" = 0 ]; }; then',
             'exec "$candidate" platform upgrade-init',
             "fi",
             "done",
@@ -362,7 +362,7 @@ def valid_platform_entry(subcommand):
     if subcommand in {"upgrade", "uninstall"}:
         return (
             "#!/bin/sh\n"
-            'if [ -x "${0%/*}/qwenpaw-supervisor" ] && [ -O "${0%/*}/qwenpaw-supervisor" ]; then\n'
+            'if [ -x "${0%/*}/qwenpaw-supervisor" ] && { [ -O "${0%/*}/qwenpaw-supervisor" ] || [ "$(stat -Lc %u "${0%/*}/qwenpaw-supervisor")" = 0 ]; }; then\n'
             f'    exec "${{0%/*}}/qwenpaw-supervisor" platform {subcommand}\n'
             "fi\n"
             "exit 127\n"
@@ -370,7 +370,7 @@ def valid_platform_entry(subcommand):
     if subcommand == "upgrade-init":
         return (
             "#!/bin/bash\n"
-            'if [ -x "${0%/*}/qwenpaw-supervisor" ] && [ -O "${0%/*}/qwenpaw-supervisor" ]; then\n'
+            'if [ -x "${0%/*}/qwenpaw-supervisor" ] && { [ -O "${0%/*}/qwenpaw-supervisor" ] || [ "$(stat -Lc %u "${0%/*}/qwenpaw-supervisor")" = 0 ]; }; then\n'
             '    exec "${0%/*}/qwenpaw-supervisor" platform upgrade-init\n'
             "fi\n"
             'APPDEST="${TRIM_APPDEST:-/var/apps/qwenpaw/target}"\n'
@@ -380,7 +380,7 @@ def valid_platform_entry(subcommand):
             '    "/var/apps/qwenpaw/target/bin/qwenpaw-supervisor" \\\n'
             '    "/var/apps/qwenpaw/app/bin/qwenpaw-supervisor"\n'
             "do\n"
-            '    if [ -x "$candidate" ] && [ -O "$candidate" ]; then\n'
+            '    if [ -x "$candidate" ] && { [ -O "$candidate" ] || [ "$(stat -Lc %u "$candidate")" = 0 ]; }; then\n'
             '        exec "$candidate" platform upgrade-init\n'
             "    fi\n"
             "done\n"

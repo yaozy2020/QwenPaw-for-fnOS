@@ -140,9 +140,10 @@ impl ManagementCore {
         if let Some(error) = self.kernel.stop_verification_error() {
             return Err(ManagementError::OperationFailed(error));
         }
+        let kernel = Arc::clone(&self.kernel);
         let started = worker.try_start(
             self.runtime_adapter(),
-            self.kernel.port(),
+            move || kernel.port(),
             channel,
             mirror,
             format!("{}/qwenpaw-upgrade.log.pip", self.var_dir),

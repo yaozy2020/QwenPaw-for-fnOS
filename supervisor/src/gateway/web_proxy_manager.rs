@@ -19,9 +19,33 @@ struct Inner {
     shutdown: watch::Sender<bool>,
 }
 
+pub(crate) struct BoundWebProxy {
+    listener: TcpListener,
+    pub port: u16,
+    pub public: bool,
+}
+
 impl WebProxyManager {
-    pub async fn start(app: AppState, requested_port: u16, public: bool) -> io::Result<Self> {
+    pub(crate) async fn bind(requested_port: u16, public: bool) -> io::Result<BoundWebProxy> {
         let (listener, port) = Self::bind_with_fallback(requested_port, public).await?;
+        Ok(BoundWebProxy {
+            listener,
+            port,
+            public,
+        })
+    }
+
+    #[cfg(test)]
+    pub async fn start(app: AppState, requested_port: u16, public: bool) -> io::Result<Self> {
+        Self::start_bound(app, Self::bind(requested_port, public).await?)
+    }
+
+    pub(crate) fn start_bound(app: AppState, bound: BoundWebProxy) -> io::Result<Self> {
+        let BoundWebProxy {
+            listener,
+            port,
+            public,
+        } = bound;
         persist_state(&app, port, public)?;
         let (shutdown, stopped) = watch::channel(false);
         spawn(app.clone(), listener, stopped, public);
