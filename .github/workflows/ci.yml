@@ -151,7 +151,7 @@ jobs:
         working-directory: web
         run: npx playwright install --with-deps chromium
       - name: Chromium Gateway UDS E2E delivery gate
-        run: sudo -E env "PATH=$PATH" npm run test:e2e:gateway --prefix web
+        run: sudo -E env "PATH=$PATH" QWENPAW_E2E_WEB_PROXY_PORT=0 npm run test:e2e:gateway --prefix web
 
   rust:
     runs-on: ubuntu-24.04
