@@ -32,8 +32,8 @@ CASE_FILTER = ""
 CASE_COUNT = 0
 
 
-def install_bootstrap_fixture(app):
-    version = (ROOT / "patches/verified-version").read_text(encoding="ascii").strip()
+def install_bootstrap_fixture(app, version=None):
+    version = version or (ROOT / "patches/verified-version").read_text(encoding="ascii").strip()
     source = ROOT / "patches" / f"qwenpaw-{version}-base-path"
     target = app / "www/patches" / source.name
     appdir = target / "payload/app"
@@ -632,7 +632,7 @@ def validate_shell_contracts():
         if line.strip() and not line.lstrip().startswith("#")
     ]
     require(upgrade_init_active[:3] == [
-        'if [ -x "${0%/*}/qwenpaw-supervisor" ] && [ -O "${0%/*}/qwenpaw-supervisor" ]; then',
+        'if [ -x "${0%/*}/qwenpaw-supervisor" ] && { [ -O "${0%/*}/qwenpaw-supervisor" ] || [ "$(stat -Lc %u "${0%/*}/qwenpaw-supervisor")" = 0 ]; }; then',
         'exec "${0%/*}/qwenpaw-supervisor" platform upgrade-init',
         "fi",
     ], "cmd/upgrade_init must prefer the staged sibling supervisor")
@@ -644,7 +644,7 @@ def validate_shell_contracts():
         active = [line.strip() for line in executable.splitlines() if line.strip()]
         if action in {"upgrade", "uninstall"}:
             expected = [
-                'if [ -x "${0%/*}/qwenpaw-supervisor" ] && [ -O "${0%/*}/qwenpaw-supervisor" ]; then',
+                'if [ -x "${0%/*}/qwenpaw-supervisor" ] && { [ -O "${0%/*}/qwenpaw-supervisor" ] || [ "$(stat -Lc %u "${0%/*}/qwenpaw-supervisor")" = 0 ]; }; then',
                 f'exec "${{0%/*}}/qwenpaw-supervisor" platform {action}',
                 "fi",
                 "exit 127",
@@ -1231,6 +1231,47 @@ def case_kernel_port_conflict_uses_actual_dynamic_port(parent, hashes):
                     "kernel status did not use the dynamically assigned port")
 
 
+def case_kernel_auto_port_uses_actual_dynamic_port(parent, hashes):
+    with Fixture(parent, "kernel-auto-port", hashes) as fixture:
+        fixture.create_runtime("2.3.1b2")
+        fixture.pin.write_text("2.3.1b2\n")
+        (fixture.var / "service_port").write_text("0\n")
+        fixture.env["TRIM_SERVICE_PORT"] = "0"
+        fixture.env["wizard_port"] = "0"
+        fixture.start_manager(expect_kernel=True)
+        actual = int((fixture.var / "service_port").read_text().strip())
+        require(actual > 0, "automatic kernel port did not persist an actual port")
+        require(fixture.runtime_health()["port"] == actual,
+                "kernel status did not use the automatically assigned port")
+        with socket.create_connection(("127.0.0.1", actual), timeout=1):
+            pass
+
+
+def case_kernel_install_uses_actual_port(parent, hashes, occupied):
+    with Fixture(parent, f"kernel-install-port-{occupied}", hashes) as fixture:
+        requested = fixture.service_port if occupied else 0
+        (fixture.var / "service_port").write_text(f"{requested}\n")
+        fixture.env["TRIM_SERVICE_PORT"] = str(requested)
+        fixture.pin.write_text("2.8.4\n")
+        fixture.stage_installed_helper()
+        with socket.socket() as sentinel:
+            sentinel.bind(("127.0.0.1", fixture.service_port))
+            sentinel.listen()
+            code, output = fixture.callback("upgrade")
+            require(code == 0, f"kernel install with port {requested} failed: {output}")
+            task = fixture.wait_task()
+            require(task["phase"] == "done", f"kernel install did not commit: {task}")
+            actual = int((fixture.var / "service_port").read_text().strip())
+            require(actual >= 1024 and actual != fixture.service_port,
+                    f"kernel install did not allocate an available port: {actual}")
+            require(fixture.runtime_health()["port"] == actual,
+                    "install health and active kernel port differ")
+            require(fixture.pin.read_text() == "2.8.4\n", "install lost the version pin")
+            fixture.wait_kernel()
+            with socket.create_connection(("127.0.0.1", fixture.service_port), timeout=1):
+                pass
+
+
 def case_orphaned_supervisor_without_registration(parent, hashes, action):
     with Fixture(parent, f"orphaned-supervisor-{action}", hashes, fnos_layout=True) as fixture:
         fixture.env["SUPERVISOR_AUTOSTART"] = "0"
@@ -1431,6 +1472,7 @@ LEGACY_UPGRADE_SAMPLES = (
     ("1.2-marker", "2.3.0", b"version: 2.3.0\n", "config", b"1" * 64 + b"\n"),
     ("post1", "2.3.0.post1", b"2.3.0.post1\n", "workspaces", None),
     ("beta2", "2.3.1b2", b"2.3.1b2\n", "workspaces", None),
+    ("beta3", "2.3.1b3", b"2.3.1b3\n", "workspaces", None),
 )
 BASE_PATH_MARKER = ".qwenpaw-base-path-patch"
 NATIVE_RUNTIME_RECORDS = frozenset({".qwenpaw-test-runtime.pid", ".qwenpaw-test-runtime-health"})
@@ -1567,8 +1609,8 @@ def stage_upgrade_patch(fixture, *, corrupt=False, version="2.3.0"):
         files.append({"path": "app/requirements.lock", "original_sha256": None,
                       "sha256": hashlib.sha256(lock.read_bytes()).hexdigest()})
     bootstrap = root / "payload/app/bootstrap.lock"
-    if version == "2.3.0.post1" and not bootstrap.exists():
-        shutil.copyfile(ROOT / "patches/qwenpaw-2.3.0.post1-base-path/payload/app/bootstrap.lock", bootstrap)
+    if version in {"2.3.0.post1", "2.3.1b2", "2.3.1b3"} and not bootstrap.exists():
+        shutil.copyfile(ROOT / f"patches/qwenpaw-{version}-base-path/payload/app/bootstrap.lock", bootstrap)
     if bootstrap.exists():
         files.append({"path": "app/bootstrap.lock", "original_sha256": None,
                       "sha256": hashlib.sha256(bootstrap.read_bytes()).hexdigest()})
@@ -1704,8 +1746,10 @@ def case_legacy_upgrade_keep(parent, hashes, sample):
         if sample[1] in {"2.3.0", "2.2.2.post1"}:
             stage_upgrade_patch(fixture, version="2.3.0.post1")
         seed_legacy_runtime(fixture, sample)
-        if sample[0] == "beta2":
-            current_manifest = fixture.app / "www/patches/qwenpaw-2.3.1b2-base-path/manifest.json"
+        if sample[0] in {"post1", "beta2", "beta3"}:
+            current_manifest = fixture.app / f"www/patches/qwenpaw-{sample[1]}-base-path/manifest.json"
+            if not current_manifest.exists():
+                install_bootstrap_fixture(fixture.app, sample[1])
             (fixture.venv / BASE_PATH_MARKER).write_text(sha256(current_manifest) + "\n")
         seed_legacy_user_data(fixture, sample[3])
         before = upgrade_data_snapshot(fixture)
@@ -1723,7 +1767,7 @@ def case_legacy_upgrade_keep(parent, hashes, sample):
 
 def case_legacy_upgrade_exact(parent, hashes, sample):
     with legacy_upgrade_fixture(parent, "legacy-upgrade-exact-" + sample[0], hashes) as fixture:
-        patched = sample[1] in {"2.3.0", "2.3.0.post1", "2.3.1b2"}
+        patched = sample[1] in {"2.3.0", "2.3.0.post1", "2.3.1b2", "2.3.1b3"}
         seed_legacy_runtime(fixture, sample, bad_import=not patched)
         seed_legacy_user_data(fixture, sample[3])
         before = upgrade_data_snapshot(fixture)
@@ -1899,6 +1943,11 @@ def main():
                  lambda: case_supervisor_port_conflict_uses_actual_dynamic_port(parent, hashes), failures)
         run_case("occupied kernel port uses and reports a dynamic loopback port",
                  lambda: case_kernel_port_conflict_uses_actual_dynamic_port(parent, hashes), failures)
+        run_case("automatic kernel port uses and reports an actual loopback port",
+                 lambda: case_kernel_auto_port_uses_actual_dynamic_port(parent, hashes), failures)
+        for occupied in (False, True):
+            run_case(f"kernel install health follows allocated port (occupied={occupied})",
+                     lambda occupied=occupied: case_kernel_install_uses_actual_port(parent, hashes, occupied), failures)
         run_case("outer helper stops a verified running target after its execute bit is removed",
                  lambda: case_stop_running_target_without_execute_bit(parent, hashes), failures)
         run_case("healthy upgrade preserves version, init count and pip count",

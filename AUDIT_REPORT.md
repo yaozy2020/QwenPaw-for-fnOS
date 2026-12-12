@@ -3,9 +3,9 @@
 > ⚠️ 本文件由 `scripts/gen-audit.py` 自动生成，请勿手工编辑。
 > 数据源：manifest / cmd / wizard / app / supervisor Gateway testdata / .github / git tags。
 
-## 当前版本：v1.6.3
+## 当前版本：v1.6.9
 
-- **生成时间**：2026-12-06 20:43:48 +0800
+- **生成时间**：2026-12-12 23:24:37 +0800
 - **应用名**：qwenpaw
 - **显示名**：QwenPaw
 - **依赖**：nodejs_v24:python312
@@ -50,14 +50,20 @@
 ### QwenPaw 2.3.0.post1
 
 - 上游 PR：`#8719`（临时下游兼容，不表示上游已合并）
-- 后端及预构建 Console 差异文件：1165 个，原始数据 55,071,788 字节
-- manifest SHA256：`25e5e8c1b0b35c5abea0fc72749c4a61feb598c9a8c44ba8c55e62bda90433ae`
+- 后端及预构建 Console 差异文件：1165 个，原始数据 55,085,365 字节
+- manifest SHA256：`30e593c287d61bb67acb3c69afb47907ebe08d133140bd98398e432dd0231ac7`
 
 ### QwenPaw 2.3.1b2
 
 - 上游 PR：`#8719`（临时下游兼容，不表示上游已合并）
-- 后端及预构建 Console 差异文件：955 个，原始数据 55,128,478 字节
-- manifest SHA256：`486a498c475732436fd3dd323e8a191e8a57892581dcaad1a92b4cece1fd0cbf`
+- 后端及预构建 Console 差异文件：955 个，原始数据 55,134,793 字节
+- manifest SHA256：`97da717dffe8c153fd8e1eed335dc6fd701d75ebbd332d3d124a358ce7a9c042`
+
+### QwenPaw 2.3.1b3
+
+- 上游 PR：`#8719`（临时下游兼容，不表示上游已合并）
+- 后端及预构建 Console 差异文件：955 个，原始数据 55,304,879 字节
+- manifest SHA256：`0ce0adfaf10d91bc1087296fc77269e57e428ea534bc0cd5378a4bb3d75f18dd`
 
 - FPK 携带后端补丁和完整预构建 Console；安装时不再下载源码或运行 npm/Vite
 

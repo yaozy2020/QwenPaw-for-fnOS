@@ -5,7 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import unittest
 
-from shipping_patch import shipping_patch
+from shipping_patch import shipping_patch, shipping_patches
 
 SOURCE = shipping_patch()[1] / "payload/app/rate_limiter.py"
 SPEC = importlib.util.spec_from_file_location("fnos_rate_limiter", SOURCE)
@@ -40,10 +40,10 @@ class LoginRateLimiterTests(unittest.TestCase):
         self.assertLessEqual(len(limiter.locked_ips), 32)
 
 
-class ManagedClientIpTests(unittest.TestCase):
+class ManagedClientIpTests:
     @classmethod
     def setUpClass(cls):
-        source = SOURCE.with_name("auth.py")
+        source = cls.payload / 'payload/app/auth.py'
         tree = ast.parse(source.read_text(encoding="utf-8"))
         nodes = [
             node for node in tree.body
@@ -51,7 +51,7 @@ class ManagedClientIpTests(unittest.TestCase):
             or (isinstance(node, ast.ImportFrom)
                 and node.module == "ipaddress")
             or (isinstance(node, (ast.Assign, ast.AnnAssign))
-                and any(isinstance(target, ast.Name) and target.id in {"_BRACKETED", "_V4_PORT", "_LOOPBACK", "_warned_untrusted_ips", "_MAX_WARN_IPS", "logger", "resolve_client_ip"} for target in ast.walk(node)))
+                and any(isinstance(target, ast.Name) and target.id in {"_BRACKETED", "_V4_PORT", "_LOOPBACK", "_warned_untrusted_ips", "_MAX_WARN_IPS", "logger", "resolve_client_ip", "_CONSOLE_PUBLIC_PATHS", "_CONSOLE_PUBLIC_PREFIXES"} for target in ast.walk(node)))
             or (isinstance(node, ast.FunctionDef)
                 and node.name in {"_normalize_ip", "_parse_networks", "_ip_in_networks", "_resolve_client_ip", "is_loopback_ip", "is_trusted_proxy"})
         ]
@@ -69,7 +69,7 @@ class ManagedClientIpTests(unittest.TestCase):
             "_PUBLIC_PATHS": set(),
             "_PUBLIC_PREFIXES": (),
         })
-        entry_source = SOURCE.with_name("fnos_entry.py")
+        entry_source = source.with_name("fnos_entry.py")
         entry_tree = ast.parse(entry_source.read_text(encoding="utf-8"))
         entry_nodes = [node for node in entry_tree.body if isinstance(node, ast.FunctionDef) and node.name == "_native_scope"]
         cls.entry = {}
@@ -101,6 +101,15 @@ class ManagedClientIpTests(unittest.TestCase):
     def test_direct_loopback_remains_available_for_cli_access(self):
         request = self.request({}, {})
         self.assertTrue(self.auth["_should_skip_auth"](request))
+
+
+# post1 predates the managed-client scope. Both beta payloads implement it.
+class Beta2ClientIpTests(ManagedClientIpTests, unittest.TestCase):
+    payload = dict(shipping_patches())['2.3.1b2']
+
+
+class Beta3ClientIpTests(ManagedClientIpTests, unittest.TestCase):
+    payload = dict(shipping_patches())['2.3.1b3']
 
 
 if __name__ == "__main__":

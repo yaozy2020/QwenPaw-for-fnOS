@@ -139,13 +139,25 @@ fn take_tx_record_failure(tx_file: &Path, point: TxRecordFailurePoint) -> bool {
 pub(super) fn write_tx_record(tx_file: &Path, record: &VenvTxRecord) -> std::io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     let tmp = tx_file.with_extension("tmp");
+    match std::fs::symlink_metadata(&tmp) {
+        Ok(metadata) if metadata.file_type().is_file() || metadata.file_type().is_symlink() => {
+            std::fs::remove_file(&tmp)?;
+        }
+        Ok(_) => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "transaction temporary path is not a file",
+            ));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
     let json_str = serde_json::to_string_pretty(record)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     {
         let mut f = std::fs::OpenOptions::new()
-            .create(true)
+            .create_new(true)
             .write(true)
-            .truncate(true)
             .mode(0o600)
             .open(&tmp)?;
         f.write_all(json_str.as_bytes())?;

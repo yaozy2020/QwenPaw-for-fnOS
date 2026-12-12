@@ -160,6 +160,7 @@ const backendCodeKeys: Readonly<Record<string, MessageKey>> = {
   port_in_use: "backend.port_in_use",
   web_proxy_disabled: "backend.web_proxy_disabled",
   web_proxy_auth_required: "backend.web_proxy_auth_required",
+  web_proxy_auth_unavailable: "backend.web_proxy_auth_unavailable",
   web_proxy_port_changed: "backend.web_proxy_port_changed",
   csrf_refreshed: "backend.csrf_refreshed",
   native_auth_adopted_restart_required: "backend.native_auth_adopted_restart_required",

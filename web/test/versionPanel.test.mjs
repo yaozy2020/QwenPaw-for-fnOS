@@ -66,6 +66,33 @@ test("beta adaptation is identified without becoming the default recommendation"
   assert.equal(panel.isAdapted(), true);
 });
 
+test("a preview cannot be preselected, even by an older service, and manual selection survives refresh", async () => {
+  const data = {
+    success: true, recommended_version: "2.3.1b3", adapted_versions: ["2.3.1b3", "2.3.1b2", "2.3.0.post1"],
+    versions: [
+      { version: "2.3.1b3", is_beta: true }, { version: "2.3.1b2", is_beta: true },
+      { version: "2.3.0.post1", is_beta: false }, { version: "2.3.0", is_beta: false },
+    ],
+  };
+  const panel = createVersionPanel({ currentVersion: () => "", showToast() {},
+    api: { versionList: async () => ({ ok: true, status: 200, data }) } });
+  await panel.fetchVersionList();
+  assert.equal(panel.selectedVersion(), "");
+  data.recommended_version = "2.3.0.post1";
+  await panel.fetchVersionList();
+  assert.equal(panel.selectedVersion(), "2.3.0.post1");
+  assert.equal(panel.patchLabel("2.3.0"), "");
+  for (const beta of ["2.3.1b2", "2.3.1b3"]) {
+    assert.ok(panel.patchLabel(beta));
+    assert.notEqual(panel.patchLabel(beta), panel.patchLabel("2.3.0.post1"));
+    panel.pickVersion(beta);
+    await panel.fetchVersionList();
+    assert.equal(panel.selectedVersion(), beta);
+    await panel.fetchVersionList(true);
+    assert.equal(panel.selectedVersion(), "2.3.0.post1");
+  }
+});
+
 test("combined pre, post and dev versions preserve PEP 440 fallback ordering", () => {
   const ordered = [
     "2.3.0.dev1",

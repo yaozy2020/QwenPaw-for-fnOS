@@ -1533,55 +1533,6 @@ index 0000000..0cab0d9
 +
 +
 +app.add_middleware(BasePathMiddleware, base_path=_BASE_PATH)
---- a/src/qwenpaw/app/auth.py
-+++ b/src/qwenpaw/app/auth.py
-@@ -32,6 +32,7 @@
- 
- from fastapi import Request, Response
- from starlette.requests import HTTPConnection
-+from starlette.routing import get_route_path
- from starlette.types import ASGIApp, Receive, Scope, Send
- from starlette.middleware.base import BaseHTTPMiddleware
- 
-@@ -782,6 +783,10 @@
-     """Middleware that checks Bearer token on protected routes."""
- 
-     async def dispatch(self, request: Request, call_next):
-+        from .fnos_entry import intercept
-+        entry = await intercept(request, call_next)
-+        if entry is not None:
-+            return entry
-         if self._should_skip_auth(request):
-             return await call_next(request)
- 
-@@ -808,11 +813,15 @@
-     def _should_skip_auth(  # pylint: disable=too-many-return-statements
-         request: Request,
-     ) -> bool:
--        if not is_auth_enabled() or not has_registered_users():
-+        if not is_auth_enabled():
-             return True
--
--        path = request.url.path
-+        if not request.scope.get('fnos_native_proxy') and not has_registered_users():
-+            return True
-+
-+        path = get_route_path(request.scope)
-         if path == "/api/config/theme" and request.method == "GET":
-+            return True
-+        if path == "/api/hub/pawapps/sessions" and request.method == "DELETE":
-             return True
-         if (
-             request.method == "OPTIONS"
-@@ -822,6 +831,8 @@
-         ):
-             return True
- 
-+        if request.scope.get('fnos_native_proxy'):
-+            return False  # A forwarded visitor is not the local supervisor.
-         cfg, _ = _get_config_cached()
-         allowed = cfg.security.allow_no_auth_hosts
-         client_ip = resolve_client_ip(request)
 --- /dev/null
 +++ b/src/qwenpaw/app/base_path.py
 @@ -0,0 +1,125 @@
@@ -3987,3 +3938,481 @@ index c1ff6182..1eb4d41c 100644
        <App />
      </ThemeProvider>,
    );
+diff --git a/src/qwenpaw/app/auth.py b/src/qwenpaw/app/auth.py
+--- a/src/qwenpaw/app/auth.py
++++ b/src/qwenpaw/app/auth.py
+@@ -15,2 +15,2 @@
+-dependencies.  The password is stored as a salted SHA-256 hash in
+-``auth.json`` under ``SECRET_DIR``.
++dependencies. New passwords use scrypt in ``auth.json`` under
++``SECRET_DIR``; legacy salted SHA-256 records are migrated after login.
+@@ -28,0 +29 @@
++import tempfile
+@@ -29,0 +31 @@
++from pathlib import Path
+@@ -34,0 +37 @@
++from starlette.routing import get_route_path
+@@ -86,0 +90,2 @@
++        "/",
++        "/login",
+@@ -101,0 +107,18 @@
++# These Console routes serve only the SPA shell or bundled images. Browser
++# navigation and <img> requests cannot attach a localStorage Bearer token.
++# Keep this read-only and explicit: other non-API paths may be business routes.
++_CONSOLE_PUBLIC_PATHS: frozenset[str] = frozenset({
++    "/index.html", "/chat", "/settings", "/backups", "/console",
++    "/files", "/channels", "/sessions", "/inbox", "/cron-jobs",
++    "/heartbeat", "/skills", "/skill-pool", "/tools", "/mcp",
++    "/acp", "/ACP", "/checkpoints", "/agents", "/models",
++    "/environments", "/offload-policy", "/agent-config", "/security",
++    "/token-usage", "/agent-stats", "/community-settings",
++    "/voice-transcription", "/debug", "/market", "/imports", "/hub/admin",
++    "/online.svg", "/qwenpaw.png", "/qwenpaw-avatar.gif",
++    "/logo-dark.svg", "/logo-light.svg", "/qwenpawBack.png",
++    "/creator-logo.png",
++})
++_CONSOLE_PUBLIC_PREFIXES: tuple[str, ...] = ("/chat/", "/settings/", "/console/")
++
++
+@@ -120,2 +143,5 @@
+-# Password hashing (salted SHA-256, no external deps)
+-# ---------------------------------------------------------------------------
++# Password hashing (scrypt for new records, legacy SHA-256 verification)
++# ---------------------------------------------------------------------------
++
++
++PASSWORD_HASH_PREFIX = "scrypt$32768$8$1$"
+@@ -128 +154 @@
+-    """Hash *password* with *salt*.  Returns ``(hash_hex, salt_hex)``."""
++    """Hash *password* with *salt*. Returns ``(encoded_hash, salt_hex)``."""
+@@ -131,2 +157,10 @@
+-    h = hashlib.sha256((salt + password).encode("utf-8")).hexdigest()
+-    return h, salt
++    digest = hashlib.scrypt(
++        password.encode("utf-8"),
++        salt=bytes.fromhex(salt),
++        n=32768,
++        r=8,
++        p=1,
++        dklen=32,
++        maxmem=64 * 1024 * 1024,
++    ).hex()
++    return PASSWORD_HASH_PREFIX + digest, salt
+@@ -136,2 +170,10 @@
+-    """Verify *password* against a stored hash."""
+-    h, _ = _hash_password(password, salt)
++    """Verify *password* against a current or legacy stored hash."""
++    try:
++        if stored_hash.startswith(PASSWORD_HASH_PREFIX):
++            h, _ = _hash_password(password, salt)
++        elif re.fullmatch(r"[0-9a-f]{64}", stored_hash):
++            h = hashlib.sha256((salt + password).encode("utf-8")).hexdigest()
++        else:
++            return False
++    except ValueError:
++        return False
+@@ -138,0 +181,14 @@
++
++
++def password_record_valid(user: dict) -> bool:
++    stored_hash = user.get("password_hash", "")
++    salt = user.get("password_salt", "")
++    if not isinstance(stored_hash, str) or not isinstance(salt, str):
++        return False
++    if not re.fullmatch(r"[0-9a-f]{32}", salt):
++        return False
++    if re.fullmatch(r"[0-9a-f]{64}", stored_hash):
++        return True
++    return stored_hash.startswith(PASSWORD_HASH_PREFIX) and bool(
++        re.fullmatch(r"[0-9a-f]{64}", stored_hash[len(PASSWORD_HASH_PREFIX):])
++    )
+@@ -148,0 +205,2 @@
++    if data.get("_auth_load_error"):
++        raise RuntimeError("auth record is unavailable")
+@@ -227 +285 @@
+-    except (json.JSONDecodeError, KeyError, ValueError, TypeError) as exc:
++    except (json.JSONDecodeError, KeyError, ValueError, TypeError, RuntimeError) as exc:
+@@ -279,0 +338,2 @@
++    if data.get("_auth_load_error"):
++        raise RuntimeError("refusing to overwrite an unreadable auth record")
+@@ -282,3 +342,19 @@
+-    with open(AUTH_FILE, "w", encoding="utf-8") as f:
+-        json.dump(encrypted_data, f, indent=2, ensure_ascii=False)
+-    _chmod_best_effort(AUTH_FILE, 0o600)
++    with tempfile.NamedTemporaryFile(
++        dir=AUTH_FILE.parent,
++        mode="w",
++        encoding="utf-8",
++        delete=False,
++    ) as out:
++        try:
++            os.fchmod(out.fileno(), 0o600)
++            json.dump(encrypted_data, out, indent=2, ensure_ascii=False)
++            out.flush()
++            os.fsync(out.fileno())
++            os.replace(out.name, AUTH_FILE)
++        finally:
++            Path(out.name).unlink(missing_ok=True)
++    directory = os.open(AUTH_FILE.parent, os.O_RDONLY | os.O_DIRECTORY)
++    try:
++        os.fsync(directory)
++    finally:
++        os.close(directory)
+@@ -374,0 +451,2 @@
++    if data.get("_auth_load_error"):
++        return True
+@@ -400 +478 @@
+-    if data.get("user"):
++    if data.get("_auth_load_error") or data.get("user"):
+@@ -477,0 +556,3 @@
++
++    if not new_password and not stored_hash.startswith(PASSWORD_HASH_PREFIX):
++        user["password_hash"], user["password_salt"] = _hash_password(current_password)
+@@ -524,0 +606,7 @@
++        if not stored_hash.startswith(PASSWORD_HASH_PREFIX):
++            try:
++                user["password_hash"], user["password_salt"] = _hash_password(password)
++                data["user"] = user
++                _save_auth_data(data)
++            except Exception as exc:
++                logger.warning("Password hash migration deferred: %s", exc)
+@@ -672,0 +761,5 @@
++    managed_ip = request.scope.get("fnos_managed_client_ip")
++    if managed_ip is not None:
++        normalized = _normalize_ip(managed_ip)
++        if normalized is not None:
++            return normalized
+@@ -784,0 +878,18 @@
++        from .fnos_entry import intercept
++        entry = await intercept(request, call_next)
++        if entry is not None:
++            return entry
++        if (
++            request.method == "POST"
++            and get_route_path(request.scope) == "/api/auth/register"
++            and not has_registered_users()
++            and not runtime_token_matches(
++                os.environ.get("QWENPAW_FNOS_INIT_TOKEN", ""),
++                request.headers.get("x-fnos-entry-init-token", ""),
++            )
++        ):
++            return Response(
++                content='{"detail":"Registration requires the fnOS administrator channel"}',
++                status_code=403,
++                media_type="application/json",
++            )
+@@ -811 +922 @@
+-        if not is_auth_enabled() or not has_registered_users():
++        if not is_auth_enabled():
+@@ -813,2 +924,10 @@
+-
+-        path = request.url.path
++        if not request.scope.get('fnos_native_proxy') and not has_registered_users():
++            return True
++
++        path = get_route_path(request.scope)
++        if request.method in {"GET", "HEAD"} and (
++            path in _CONSOLE_PUBLIC_PATHS
++            or (path.startswith("/apps/") and bool(path[6:]) and "/" not in path[6:])
++            or any(path.startswith(p) for p in _CONSOLE_PUBLIC_PREFIXES)
++        ):
++            return True
+@@ -815,0 +935,2 @@
++            return True
++        if path == "/api/hub/pawapps/sessions" and request.method == "DELETE":
+@@ -821 +941,0 @@
+-            or not path.startswith("/api/")
+@@ -824,0 +945,4 @@
++        if request.scope.get('fnos_native_proxy'):
++            return False  # A forwarded visitor is not the local supervisor.
++        if not path.startswith("/api/"):
++            return request.method in {"GET", "HEAD"}
+@@ -856 +980,12 @@
+-        return request.query_params.get("token") or None
++        if request.method in {"GET", "HEAD"}:
++            path = get_route_path(request.scope)
++            if path.startswith("/api/files/preview/"):
++                return request.cookies.get("qwenpaw_preview")
++            accept = request.headers.get("accept", "")
++            streaming = any(
++                item.split(";", 1)[0].strip().lower() == "text/event-stream"
++                for item in accept.split(",")
++            )
++            if streaming:
++                return request.query_params.get("token")
++        return None
+diff --git a/console/index.html b/console/index.html
+--- a/console/index.html
++++ b/console/index.html
+@@ -1,8 +1,12 @@
+ <!doctype html>
+ <html lang="en">
+   <head>
+-    <meta charset="UTF-8" />
+     <base href="/" />
++    <script>
++      window.__qpBase = "";
++      window.__qpBaseUrl = window.__qpBase + "/";
++    </script>
++    <meta charset="UTF-8" />
+     <link rel="icon" type="image/svg+xml" href="/online.svg" />
+     <meta
+       name="viewport"
+diff --git a/console/src/api/modules/chat.test.ts b/console/src/api/modules/chat.test.ts
+--- a/console/src/api/modules/chat.test.ts
++++ b/console/src/api/modules/chat.test.ts
+@@ -59,16 +59,9 @@
+     expect(result).toBe("/api/files/preview/img.png");
+   });
+
+-  it("appends ?token= param when token is present", () => {
+-    vi.mocked(getApiToken).mockReturnValue("my-token");
+-    const result = chatApi.filePreviewUrl("img.png");
+-    expect(result).toContain("?token=my-token");
+-  });
+-
+-  it("URL-encodes token with special characters", () => {
+-    vi.mocked(getApiToken).mockReturnValue("tok en+1");
+-    const result = chatApi.filePreviewUrl("img.png");
+-    expect(result).toContain("token=tok%20en%2B1");
++  it.each(["my-token", "tok en+1"])("keeps the session out of preview URLs (%s)", (token) => {
++    vi.mocked(getApiToken).mockReturnValue(token);
++    expect(chatApi.filePreviewUrl("img.png")).toBe("/api/files/preview/img.png");
+   });
+
+   it("does not append query param when token is empty", () => {
+diff --git a/console/src/api/modules/chat.ts b/console/src/api/modules/chat.ts
+--- a/console/src/api/modules/chat.ts
++++ b/console/src/api/modules/chat.ts
+@@ -1,5 +1,5 @@
+ import { request } from "../request";
+-import { getApiUrl, getApiToken } from "../config";
++import { getApiUrl } from "../config";
+ import { buildAuthHeaders } from "../authHeaders";
+ import type {
+   ChatSpec,
+@@ -64,14 +64,7 @@
+       return filename;
+     const cleaned = filename.replace(/^\/+/, "");
+     const path = `${FILES_PREVIEW}/${cleaned}`;
+-    const url = getApiUrl(path);
+-
+-    const token = getApiToken();
+-    if (token) {
+-      return `${url}?token=${encodeURIComponent(token)}`;
+-    }
+-
+-    return url;
++    return getApiUrl(path);
+   },
+   listChats: (params?: {
+     user_id?: string;
+diff --git a/console/src/api/modules/hub.test.ts b/console/src/api/modules/hub.test.ts
+--- a/console/src/api/modules/hub.test.ts
++++ b/console/src/api/modules/hub.test.ts
+@@ -2,12 +2,12 @@
+
+ vi.mock("../config", () => ({
+   clearAuthToken: vi.fn(),
+-  getApiToken: () => "hub-token",
++  getApiToken: vi.fn(() => "hub-token"),
+   getApiUrl: (path: string) => `/api${path}`,
+ }));
+
+ import { hubApi } from "./hub";
+-import { clearAuthToken } from "../config";
++import { clearAuthToken, getApiToken } from "../config";
+
+ function mockJsonResponse(body: unknown): void {
+   global.fetch = vi.fn().mockResolvedValue({
+@@ -157,3 +157,22 @@
+     },
+   );
+ });
++
++
++it("preserves a new Hub session on a late 401", async () => {
++  vi.mocked(clearAuthToken).mockClear();
++  const assign = vi.fn();
++  Object.defineProperty(window, "location", { configurable: true, value: { pathname: "/hub", assign } });
++  vi.stubGlobal("fetch", vi.fn(async () => {
++    vi.mocked(getApiToken).mockReturnValue("new");
++    return new Response(null, { status: 401 });
++  }));
++  try {
++    await expect(hubApi.me()).rejects.toThrow("Authentication expired");
++    expect(clearAuthToken).not.toHaveBeenCalled();
++    expect(assign).not.toHaveBeenCalled();
++  } finally {
++    vi.mocked(getApiToken).mockReturnValue("hub-token");
++    vi.unstubAllGlobals();
++  }
++});
+diff --git a/console/src/api/modules/hub.ts b/console/src/api/modules/hub.ts
+--- a/console/src/api/modules/hub.ts
++++ b/console/src/api/modules/hub.ts
+@@ -232,6 +232,7 @@
+     },
+   });
+   if (response.status === 401) {
++    if (getApiToken() !== token) throw new Error("Authentication expired");
+     clearAuthToken();
+     window.location.assign(
+       addRouterBasename(window.location.pathname, "/login"),
+diff --git a/console/src/api/request.test.ts b/console/src/api/request.test.ts
+--- a/console/src/api/request.test.ts
++++ b/console/src/api/request.test.ts
+@@ -12,7 +12,7 @@
+   buildAuthHeaders: vi.fn(() => ({})),
+ }));
+
+-import { clearAuthToken } from "./config";
++import { clearAuthToken, getApiToken } from "./config";
+ import { buildAuthHeaders } from "./authHeaders";
+
+ // Helper: create a mock Response
+@@ -109,6 +109,37 @@
+   // Error handling
+   // ---------------------------------------------------------------------------
+
++  it.each(["Bearer old", "Bearer other", null])(
++    "does not clear or redirect a replacement session on stale 401 (%s)",
++    async (authorization) => {
++      mockFetch(401);
++      vi.mocked(getApiToken).mockReturnValue("new");
++      try {
++        await expect(request("/models", {
++          headers: authorization ? { Authorization: authorization } : {},
++        })).rejects.toThrow("Not authenticated");
++        expect(clearAuthToken).not.toHaveBeenCalled();
++        expect(window.location.href).toBe("");
++        expect(fetch).toHaveBeenCalledOnce();
++      } finally {
++        vi.mocked(getApiToken).mockReturnValue("");
++      }
++    },
++  );
++
++  it("clears a rejected current Bearer and redirects", async () => {
++    mockFetch(401);
++    vi.mocked(getApiToken).mockReturnValue("expired");
++    vi.mocked(buildAuthHeaders).mockReturnValue({ Authorization: "Bearer expired" });
++    try {
++      await expect(request("/models")).rejects.toThrow("Not authenticated");
++      expect(clearAuthToken).toHaveBeenCalledOnce();
++      expect(window.location.href).toBe("/login?redirect=%2Fchat");
++    } finally {
++      vi.mocked(getApiToken).mockReturnValue("");
++    }
++  });
++
+   it("calls clearAuthToken and redirects to /login on 401", async () => {
+     mockFetch(401);
+     await expect(request("/models")).rejects.toThrow("Not authenticated");
+diff --git a/console/src/api/request.ts b/console/src/api/request.ts
+--- a/console/src/api/request.ts
++++ b/console/src/api/request.ts
+@@ -1,4 +1,4 @@
+-import { getApiUrl, clearAuthToken } from "./config";
++import { getApiUrl, getApiToken, clearAuthToken } from "./config";
+ import { buildAuthHeaders } from "./authHeaders";
+ import { getLoginHref, isLoginPath } from "../utils/navigationMode";
+
+@@ -158,6 +158,10 @@
+
+       if (!response.ok) {
+         if (response.status === 401) {
++          const current = getApiToken();
++          if (headers.get("Authorization") !== (current ? `Bearer ${current}` : null)) {
++            throw new Error("Not authenticated");
++          }
+           clearAuthToken();
+           if (!isLoginPath(window.location.pathname)) {
+             window.location.href = getLoginHref(window.location);
+diff --git a/console/src/auth/gate.test.ts b/console/src/auth/gate.test.ts
+--- a/console/src/auth/gate.test.ts
++++ b/console/src/auth/gate.test.ts
+@@ -73,14 +73,41 @@
+     getStatus.mockResolvedValueOnce({ enabled: true, has_users: true });
+     const fetchSpy = vi
+       .spyOn(globalThis, "fetch")
+-      .mockResolvedValueOnce(new Response(null, { status: 200 }));
++      .mockResolvedValue(new Response(null, { status: 200 }));
+
+     await expect(resolveAuthGate()).resolves.toBe("ok");
++    expect(fetchSpy).toHaveBeenCalledWith("/api/auth/preview-session", {
++      method: "POST",
++      headers: { Authorization: "Bearer window-a-token" },
++    });
+     expect(fetchSpy).toHaveBeenCalledWith("/api/auth/verify", {
+       headers: { Authorization: "Bearer window-a-token" },
+     });
+   });
+
++  it.each([200, 401, 403])("ignores a stale verification result (%i)", async (status) => {
++    localStorage.setItem("qwenpaw_auth_token", "old");
++    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementationOnce(async () => {
++      localStorage.setItem("qwenpaw_auth_token", "replacement");
++      return new Response(null, { status });
++    });
++    await expect(resolveAuthGate({ enabled: true, has_users: true })).rejects.toThrow("Session changed");
++    expect(localStorage.getItem("qwenpaw_auth_token")).toBe("replacement");
++    expect(fetchSpy).toHaveBeenCalledOnce();
++  });
++
++  it("does not accept preview completion for a replaced session", async () => {
++    localStorage.setItem("qwenpaw_auth_token", "old");
++    vi.spyOn(globalThis, "fetch")
++      .mockResolvedValueOnce(new Response(null, { status: 200 }))
++      .mockImplementationOnce(async () => {
++        localStorage.setItem("qwenpaw_auth_token", "replacement");
++        return new Response(null, { status: 204 });
++      });
++    await expect(resolveAuthGate({ enabled: true, has_users: true })).rejects.toThrow("Session changed");
++    expect(localStorage.getItem("qwenpaw_auth_token")).toBe("replacement");
++  });
++
+   it("clears a rejected token and requires login", async () => {
+     localStorage.setItem("qwenpaw_auth_token", "expired-token");
+     getStatus.mockResolvedValueOnce({ enabled: true, has_users: true });
+diff --git a/console/src/auth/gate.ts b/console/src/auth/gate.ts
+--- a/console/src/auth/gate.ts
++++ b/console/src/auth/gate.ts
+@@ -37,7 +37,16 @@
+   const response = await fetch(getApiUrl("/auth/verify"), {
+     headers: { Authorization: `Bearer ${token}` },
+   });
++  if (getApiToken() !== token) throw new Error("Session changed. Please retry.");
+   if (response.ok) {
++    if (status.mode !== "hub") {
++      const preview = await fetch(getApiUrl("/auth/preview-session"), {
++        method: "POST",
++        headers: { Authorization: `Bearer ${token}` },
++      });
++      if (getApiToken() !== token) throw new Error("Session changed. Please retry.");
++      if (!preview.ok) throw new Error(`Preview session returned ${preview.status}`);
++    }
+     return "ok";
+   }
+   if (response.status === 401 || response.status === 403) {
+diff --git a/console/vite.config.ts b/console/vite.config.ts
+--- a/console/vite.config.ts
++++ b/console/vite.config.ts
+@@ -40,7 +40,17 @@
+       : consoleBasename
+       ? `${normalizeConsoleBasename(consoleBasename)}/`
+       : "./",
++    experimental: !desktop && !consoleBasename ? {
++      renderBuiltUrl(filename, { hostType }) {
++        return hostType === "js"
++          ? { runtime: `__qpBase + ${JSON.stringify(`/${filename}`)}` }
++          : { relative: true };
++      },
++    } : undefined,
+     define: {
++      "import.meta.env.BASE_URL": desktop ? JSON.stringify("/")
++        : consoleBasename ? JSON.stringify(`${normalizeConsoleBasename(consoleBasename)}/`)
++        : "window.__qpBaseUrl",
+       VITE_API_BASE_URL: JSON.stringify(desktop ? "" : apiBaseUrl),
+       TOKEN: JSON.stringify(env.TOKEN || ""),
+       MOBILE: false,

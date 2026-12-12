@@ -66,7 +66,7 @@ watch(() => disabled.value || panel.navigation.hides('overview'), hidden => { if
             <span class="ver-tag-pill" :class="item.is_beta ? 'beta' : 'stable'">{{ item.is_beta ? t('version.beta') : t('version.stable') }}</span>
           </span>
           <span v-if="v.adapted.includes(item.version) || item.version === v.current" class="release-meta">
-            {{ [v.adapted.includes(item.version) ? t('overview.bundledPatch') : '', item.version === v.current ? t('version.currentInstalled') : ''].filter(Boolean).join(' · ') }}
+            {{ [panel.versions.patchLabel(item.version), item.version === v.current ? t('version.currentInstalled') : ''].filter(Boolean).join(' · ') }}
           </span>
         </span>
         <span class="release-check" aria-hidden="true">{{ item.version === v.selected ? '✓' : '' }}</span>

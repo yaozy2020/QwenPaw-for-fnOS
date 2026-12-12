@@ -42,7 +42,7 @@ def report(condition, success, failure):
 def validate_patch_counts(files, delete_files):
     if not isinstance(files, list) or not files or len(files) > 2048:
         raise ValueError("base-path patch file count exceeds the allowed payload limit")
-    if not isinstance(delete_files, list) or len(delete_files) > 8192:
+    if not isinstance(delete_files, list) or len(delete_files) > 12_288:
         raise ValueError("base-path patch delete list is invalid")
 
 
@@ -65,7 +65,7 @@ app_files = {
 }
 app_dirs = {"bin", "config", "ui", "ui/images", "www"}
 sys.path.insert(0, os.path.join(root, "scripts"))
-from shipping_patch import shipping_patches
+from shipping_patch import CONSOLE_STORAGE, gzip_originals, shipping_patches
 patches = []
 for base_version, directory in shipping_patches():
     patch_root = f"www/patches/{directory.name}"
@@ -76,6 +76,8 @@ for base_version, directory in shipping_patches():
         raise ValueError("unsupported base-path patch manifest")
     validate_patch_counts(patch_manifest.get("files"), patch_manifest.get("delete_files", []))
     app_files.add(f"{patch_root}/manifest.json")
+    app_files.add(f"{patch_root}/console-storage")
+    compressed = gzip_originals(patch_manifest)
     for entry in patch_manifest["files"]:
         relative = entry["path"]
         parts = relative.split("/")
@@ -93,6 +95,11 @@ for base_version, directory in shipping_patches():
                 for value in previous):
             raise ValueError(f"invalid base-path previous digest: {relative!r}")
         payload_name = f"{patch_root}/payload/{relative}"
+        if relative.startswith('console/'):
+            if relative not in compressed:
+                app_files.add(f"www/patches/console-sha256/{entry['sha256']}")
+                app_dirs.add('www/patches/console-sha256')
+            continue
         app_files.add(payload_name)
         parent = os.path.dirname(payload_name)
         while parent != patch_root:
@@ -334,7 +341,7 @@ def active_lines(contents, label):
 
 def located_wrapper(action, require_owner=False):
     slash = chr(92)
-    owner_check = ' && [ -O "$candidate" ]' if require_owner else ""
+    owner_check = ' && { [ -O "$candidate" ] || [ "$(stat -Lc %u "$candidate")" = 0 ]; }' if require_owner else ""
     return [
         'APPDEST="${TRIM_APPDEST:-/var/apps/qwenpaw/target}"',
         "for candidate in " + slash,
@@ -354,7 +361,7 @@ def located_wrapper(action, require_owner=False):
 
 def upgrade_init_wrapper():
     return [
-        'if [ -x "${0%/*}/qwenpaw-supervisor" ] && [ -O "${0%/*}/qwenpaw-supervisor" ]; then',
+        'if [ -x "${0%/*}/qwenpaw-supervisor" ] && { [ -O "${0%/*}/qwenpaw-supervisor" ] || [ "$(stat -Lc %u "${0%/*}/qwenpaw-supervisor")" = 0 ]; }; then',
         'exec "${0%/*}/qwenpaw-supervisor" platform upgrade-init',
         "fi",
         *located_wrapper("platform upgrade-init", require_owner=True),
@@ -364,7 +371,7 @@ def upgrade_init_wrapper():
 def platform_callback(action):
     if action in {"upgrade", "uninstall"}:
         return [
-            'if [ -x "${0%/*}/qwenpaw-supervisor" ] && [ -O "${0%/*}/qwenpaw-supervisor" ]; then',
+            'if [ -x "${0%/*}/qwenpaw-supervisor" ] && { [ -O "${0%/*}/qwenpaw-supervisor" ] || [ "$(stat -Lc %u "${0%/*}/qwenpaw-supervisor")" = 0 ]; }; then',
             f'exec "${{0%/*}}/qwenpaw-supervisor" platform {action}',
             "fi",
             "exit 127",
@@ -414,8 +421,9 @@ def test_lifecycle_wrappers():
         for changed in (
             contents + b'\nprintf "unexpected operation"\n',
             contents.replace(b"exit 127", b"exit 1"),
-            contents.replace(b' && [ -O "${0%/*}/qwenpaw-supervisor" ]', b""),
-            contents.replace(b' && [ -O "$candidate" ]', b""),
+            contents.replace(b'[ -O "${0%/*}/qwenpaw-supervisor" ]', b'true'),
+            contents.replace(b'[ -O "$candidate" ]', b'true'),
+            contents.replace(b'stat -Lc %u', b'printf 0'),
             contents.replace(b"platform ", b"platform unexpected-"),
             contents.replace(b'exec "$candidate"', b'exec "/tmp/qwenpaw-supervisor"'),
         ):
@@ -743,8 +751,8 @@ def test_signature_metadata():
 
 if fpk_path == "--self-test":
     test_signature_metadata()
-    validate_patch_counts([None] * 2048, [None] * 8192)
-    for files, deletes in (([], []), ([None] * 2049, []), ([None], [None] * 8193), ([None], None)):
+    validate_patch_counts([None] * 2048, [None] * 12_288)
+    for files, deletes in (([], []), ([None] * 2049, []), ([None], [None] * 12_289), ([None], None)):
         try:
             validate_patch_counts(files, deletes)
         except ValueError:
@@ -979,11 +987,23 @@ for version, patch_root, manifest_bytes, manifest in patches:
                 "app/requirements.lock", "app/bootstrap.lock", "app/requirements.in", "app/constraints.txt"}
     report(required <= paths, "补丁包含网关后端、预构建 Console 与锁文件",
            f"{version} 缺少必需载荷: {sorted(required - paths)}")
+    if app_payloads[f"{patch_root}/console-storage"] != CONSOLE_STORAGE:
+        raise ValueError(f"{version} 未知 Console 存储格式")
     patch_bytes = 0
     mismatches = []
+    omitted = gzip_originals(manifest)
+    # Materialize logical names before checking any siblings, regardless of manifest order.
+    for entry in manifest["files"]:
+        relative = entry['path']
+        if relative.startswith('console/') and relative not in omitted:
+            app_payloads[f"{patch_root}/payload/{relative}"] = app_payloads[f"www/patches/console-sha256/{entry['sha256']}"]
     for entry in manifest["files"]:
         name = f"{patch_root}/payload/{entry['path']}"
+        if entry['path'] in omitted:
+            app_payloads[name] = bounded_gzip_decompress(app_payloads[name + '.gz'], name)
         patch_bytes += len(app_payloads[name])
+        if len(app_payloads[name]) > 16 * 1024 * 1024 or patch_bytes > 64 * 1024 * 1024:
+            raise ValueError(f"{version} 解压载荷超过限制: {name}")
         if hashlib.sha256(app_payloads[name]).hexdigest() != entry["sha256"]:
             mismatches.append(entry['path'])
     report(not mismatches, f"全部 {len(paths)} 个补丁文件 SHA256 与清单一致",

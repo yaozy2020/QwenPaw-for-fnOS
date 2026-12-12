@@ -44,8 +44,8 @@ test("theme: default mode is system and resolves against OS prefers-color-scheme
   assert.equal(resolveTheme("system", true), "dark");
   assert.equal(resolveTheme("light", true), "light");
   assert.equal(resolveTheme("dark", false), "dark");
-  assert.equal(themeColorFor("light"), "#f2f1ed");
-  assert.equal(themeColorFor("dark"), "#141414");
+  assert.equal(themeColorFor("light"), "#f6f7f9");
+  assert.equal(themeColorFor("dark"), "#141518");
 });
 
 test("theme: header toggle flips directly between light and dark without cycling system", () => {

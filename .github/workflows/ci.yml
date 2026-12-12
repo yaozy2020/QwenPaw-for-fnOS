@@ -53,12 +53,19 @@ jobs:
       - name: Official fnpack resolver regressions
         run: python3 -B scripts/test-fnpack-resolver.py
 
-      - name: Upstream monitor regressions
-        run: python3 -B scripts/test-check-upstream.py
+      - name: Upstream monitor and patch preparation regressions
+        run: |
+          python3 -B scripts/test-check-upstream.py
+          python3 -B scripts/test-base-path-source.py
 
       - name: Payload rate limiter regressions
         if: ${{ !cancelled() }}
         run: python3 -B scripts/test-rate-limiter.py
+
+      - name: Lifecycle callback ownership regression
+        run: |
+          mkdir -p "$PWD/build/callback-ownership"
+          sudo -E env "PATH=$PATH" "TMPDIR=$PWD/build/callback-ownership" python3 -B scripts/test-callback-ownership.py
 
       - name: FPK audit self-test
         run: bash scripts/audit-fpk.sh --self-test
@@ -74,13 +81,14 @@ jobs:
       - name: Console payload checker regressions
         run: node --test scripts/check-console-payload.test.mjs
 
-      - name: Console payload integrity (hashes, compression and resource references)
-        run: node scripts/check-console-payload.mjs
-
-      - name: Console static behavior (31 cases, isolated pinned Python dependencies)
+      - name: Console integrity and static behavior for every bundled kernel
         run: |
           python3 -B scripts/test-console-static-runner.py
-          python3 scripts/run-console-static-tests.py
+          patches=$(python3 scripts/shipping_patch.py)
+          while IFS= read -r patch; do
+            node scripts/check-console-payload.mjs --patch-root "$PWD/patches/$patch"
+            python3 scripts/run-console-static-tests.py --patch-root "$PWD/patches/$patch"
+          done <<< "$patches"
 
   web:
     runs-on: ubuntu-24.04

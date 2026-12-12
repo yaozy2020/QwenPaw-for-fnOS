@@ -11,6 +11,14 @@ pub fn verified_kernel_version() -> &'static str {
     include_str!("../../patches/verified-version").trim_end()
 }
 
+/// 与 scripts/shipping_patch.py 的完整载荷集合保持一致，独立于推荐版本。
+pub(crate) fn has_bundled_patch(version: &str) -> bool {
+    version == verified_kernel_version()
+        || include_str!("../../patches/retained-versions")
+            .lines()
+            .any(|retained| retained == version)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pep440Version {
     pub raw: String,
@@ -301,11 +309,13 @@ pub fn build_version_list(
     let adapted = parsed.iter().any(|v| v.raw == verified);
     let adapted_versions = parsed
         .iter()
-        .filter(|candidate| candidate.raw == "2.3.0.post1" || candidate.raw == verified)
+        .filter(|candidate| has_bundled_patch(&candidate.raw))
         .map(|candidate| candidate.raw.clone())
         .collect();
-    let recommended =
-        adapted && !Pep440Version::parse(verified).is_some_and(|version| version.is_beta());
+    // Only a listed stable baseline can be suggested. Avoid a preselected downgrade.
+    let recommended = adapted
+        && Pep440Version::parse(verified).is_some_and(|version| !version.is_beta())
+        && determine_action(current_version, verified) != "downgrade";
     let items: Vec<VersionItem> = parsed
         .into_iter()
         .map(|v| {
@@ -439,6 +449,24 @@ mod tests {
     }
 
     #[test]
+    fn beta_adaptations_never_advance_or_replace_the_stable_baseline() {
+        let mut mirror = index(&["2.3.1b2".into(), "2.3.1b3".into()]);
+        let beta_only = build_version_list(&mirror, "");
+        assert_eq!(beta_only.adapted_versions, ["2.3.1b3", "2.3.1b2"]);
+        assert_eq!(beta_only.adapted_version, None);
+        assert_eq!(beta_only.recommended_version, None);
+        mirror.insert("2.3.0.post1".into(), None);
+        let fresh = build_version_list(&mirror, "");
+        assert_eq!(fresh.recommended_version.as_deref(), Some("2.3.0.post1"));
+        assert_eq!(fresh.latest_stable, "2.3.0.post1");
+        for current in ["2.3.1b2", "2.3.1b3", "2.3.1"] {
+            let installed = build_version_list(&mirror, current);
+            assert_eq!(installed.recommended_version, None);
+            assert_eq!(installed.adapted_version.as_deref(), Some("2.3.0.post1"));
+        }
+    }
+
+    #[test]
     fn build_version_list_output() {
         let list = vec![
             "2.0.0".into(),
@@ -447,20 +475,20 @@ mod tests {
             "2.1.0b2".into(),
             "2.1.0".into(),
             "2.3.0.post1".into(),
-            verified_kernel_version().into(),
+            "2.3.1b2".into(),
+            "2.3.1b3".into(),
+            "2.3.1b4".into(),
         ];
         let res = build_version_list(&index(&list), "2.1.0");
         assert!(res.success);
         assert_eq!(res.latest_stable, "2.10.0");
-        assert_eq!(res.latest_beta, "2.3.1b2");
-        assert!(
-            res.versions
-                .iter()
-                .find(|v| v.version == verified_kernel_version())
-                .unwrap()
-                .is_beta
-        );
-        assert_eq!(res.recommended_version, None);
+        assert_eq!(res.latest_beta, "2.3.1b4");
+        assert_eq!(res.recommended_version.as_deref(), Some("2.3.0.post1"));
+        for item in &res.versions {
+            if res.adapted_versions.contains(&item.version) {
+                assert_eq!(item.is_beta, item.version != "2.3.0.post1");
+            }
+        }
         assert_eq!(
             res.adapted_version.as_deref(),
             Some(verified_kernel_version())
@@ -468,7 +496,8 @@ mod tests {
         assert_eq!(
             res.adapted_versions,
             vec![
-                verified_kernel_version().to_string(),
+                "2.3.1b3".to_string(),
+                "2.3.1b2".to_string(),
                 "2.3.0.post1".to_string()
             ]
         );

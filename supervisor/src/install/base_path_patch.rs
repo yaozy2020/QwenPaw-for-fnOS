@@ -1,8 +1,9 @@
 use super::{InstallChannel, TxPhase, VenvTxRecord};
+use crate::version::has_bundled_patch;
 use ring::digest::{digest, SHA256};
 use serde::Deserialize;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{Read, Write},
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
@@ -12,7 +13,7 @@ use std::{
 const MARKER_FILE: &str = ".qwenpaw-base-path-patch";
 const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
 const MAX_MANIFEST_FILES: usize = 4096;
-const MAX_MANIFEST_DELETE_FILES: usize = 8192;
+const MAX_MANIFEST_DELETE_FILES: usize = 12_288;
 const MAX_PAYLOAD_FILE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_PAYLOAD_BYTES: usize = 128 * 1024 * 1024;
 
@@ -57,10 +58,7 @@ pub(crate) struct BasePathPatch {
 
 fn channel_base_version(channel: &InstallChannel) -> Option<&str> {
     match channel {
-        InstallChannel::Exact(version) if version == "2.3.0" || version == "2.3.0.post1" => {
-            Some(version)
-        }
-        InstallChannel::Exact(version) if version == crate::version::verified_kernel_version() => {
+        InstallChannel::Exact(version) if version == "2.3.0" || has_bundled_patch(version) => {
             Some(version)
         }
         _ => None,
@@ -99,12 +97,9 @@ pub(crate) fn bootstrap_lock() -> Result<PathBuf, String> {
 }
 
 pub(crate) fn bootstrap_lock_for(channel: &InstallChannel) -> Result<PathBuf, String> {
-    let verified = crate::version::verified_kernel_version();
     let version = match channel {
-        InstallChannel::Exact(version) if version == "2.3.0.post1" || version == verified => {
-            version.as_str()
-        }
-        _ => verified,
+        InstallChannel::Exact(version) if has_bundled_patch(version) => version.as_str(),
+        _ => crate::version::verified_kernel_version(),
     };
     let channel = InstallChannel::Exact(version.into());
     #[cfg(test)]
@@ -142,8 +137,7 @@ pub(crate) fn bootstrap_lock_for(channel: &InstallChannel) -> Result<PathBuf, St
 }
 
 pub(crate) fn verify_install_patch(channel: &InstallChannel) -> Result<(), String> {
-    if !matches!(channel, InstallChannel::Exact(version) if version == "2.3.0.post1" || version == crate::version::verified_kernel_version())
-    {
+    if !matches!(channel, InstallChannel::Exact(version) if has_bundled_patch(version)) {
         return Ok(());
     }
     if for_channel(channel)?.is_none() {
@@ -286,7 +280,31 @@ impl BasePathPatch {
         require_directory(&self.root)?;
         let payload = self.root.join("payload");
         require_directory(&payload)?;
-        let expected: BTreeSet<_> = self.files.iter().map(|file| file.path.as_str()).collect();
+        let packed = match fs::symlink_metadata(self.root.join("console-storage")) {
+            Ok(_)
+                if read_regular(&self.root.join("console-storage"), 32)? == b"sha256-gzip-v1\n" =>
+            {
+                true
+            }
+            Ok(_) => return Err("未知 Console 存储格式".into()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(format!("无法读取 Console 存储格式: {error}")),
+        };
+        let objects = self
+            .root
+            .parent()
+            .ok_or("补丁目录缺少父目录")?
+            .join("console-sha256");
+        if packed {
+            require_directory(&objects)?;
+        }
+        // A packed Console references only validated SHA256 names in the sibling directory.
+        // Each version still validates its own manifest independently of every other version.
+        let expected: BTreeMap<_, _> = self
+            .files
+            .iter()
+            .map(|file| (file.path.as_str(), file.sha256.as_str()))
+            .collect();
         let mut pending = vec![payload.clone()];
         let mut entries = 0;
         while let Some(directory) = pending.pop() {
@@ -315,7 +333,9 @@ impl BasePathPatch {
                     ));
                 } else if !relative
                     .to_str()
-                    .map(|name| expected.contains(name))
+                    .map(|name| {
+                        expected.contains_key(name) && !(packed && name.starts_with("console/"))
+                    })
                     .unwrap_or(false)
                 {
                     return Err(format!("补丁载荷包含清单外文件: {}", relative.display()));
@@ -326,9 +346,31 @@ impl BasePathPatch {
         let mut total = 0;
         for file in &self.files {
             let relative = relative_payload_path(&file.path)?;
-            let source = existing_target(&payload, relative)?
-                .ok_or_else(|| format!("base-path 补丁源文件缺失: {}", file.path))?;
-            let patched = read_regular(&source, MAX_PAYLOAD_FILE_BYTES)?;
+            let console = packed && file.path.starts_with("console/");
+            let gzip = format!("{}.gz", file.path);
+            let gzip_digest = expected
+                .get(gzip.as_str())
+                .filter(|_| console && !file.path.ends_with(".gz") && !file.path.ends_with(".br"));
+            let patched = if let Some(digest) = gzip_digest {
+                let bytes = read_regular(&objects.join(digest), MAX_PAYLOAD_FILE_BYTES)?;
+                let mut decoder = flate2::bufread::GzDecoder::new(bytes.as_slice());
+                let mut decoded = Vec::new();
+                decoder
+                    .by_ref()
+                    .take(MAX_PAYLOAD_FILE_BYTES as u64 + 1)
+                    .read_to_end(&mut decoded)
+                    .map_err(|e| format!("无法还原 {gzip}: {e}"))?;
+                if decoded.len() > MAX_PAYLOAD_FILE_BYTES || !decoder.into_inner().is_empty() {
+                    return Err(format!("压缩载荷超限或含尾随数据: {gzip}"));
+                }
+                decoded
+            } else if console {
+                read_regular(&objects.join(&file.sha256), MAX_PAYLOAD_FILE_BYTES)?
+            } else {
+                let source = existing_target(&payload, relative)?
+                    .ok_or_else(|| format!("base-path 补丁源文件缺失: {}", file.path))?;
+                read_regular(&source, MAX_PAYLOAD_FILE_BYTES)?
+            };
             if sha256(&patched) != file.sha256 {
                 return Err(format!("base-path 补丁文件哈希不匹配: {}", file.path));
             }
@@ -701,7 +743,7 @@ mod tests {
 
     #[test]
     fn shipping_payloads_have_version_specific_bootstrap_locks() {
-        for version in ["2.3.0.post1", crate::version::verified_kernel_version()] {
+        for version in ["2.3.0.post1", "2.3.1b2", "2.3.1b3"] {
             let channel = InstallChannel::Exact(version.into());
             let root = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .parent()
@@ -717,8 +759,8 @@ mod tests {
     }
 
     #[test]
-    fn installed_post1_is_not_repaired_for_bootstrap_metadata_only() {
-        let (root, venv, _) = fixture("post1-equivalent-runtime");
+    fn installed_post1_requires_the_console_auth_fix() {
+        let (root, venv, _) = fixture("post1-console-auth-fix");
         let source =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../patches/qwenpaw-2.3.0.post1-base-path");
         let patch = BasePathPatch::from_root(&source, &InstallChannel::Exact("2.3.0.post1".into()))
@@ -730,6 +772,8 @@ mod tests {
             "55899edb6e04bb6534642c95bf2dc38b71d9affd9e5f27a299c5a1cf21559daf\n",
         )
         .unwrap();
+        assert!(patch.needs_apply(&venv).unwrap());
+        fs::write(&marker, format!("{}\n", patch.fingerprint)).unwrap();
         assert!(!patch.needs_apply(&venv).unwrap());
         fs::write(&marker, "unknown-post1\n").unwrap();
         assert!(patch.needs_apply(&venv).unwrap());
@@ -742,16 +786,18 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
         let appdest = root.parent().unwrap().join("appdest");
         unsafe { std::env::set_var("TRIM_APPDEST", &appdest) };
-        let channel = InstallChannel::Exact(crate::version::verified_kernel_version().into());
-        let error = verify_install_patch(&channel).unwrap_err();
-        assert!(error.contains("缺少补丁目录"), "{error}");
-        assert!(requirements_lock(&channel).unwrap().is_none());
-        let post1 = InstallChannel::Exact("2.3.0.post1".into());
-        let error = verify_install_patch(&post1).unwrap_err();
-        assert!(error.contains("缺少补丁目录"), "{error}");
-        let legacy = InstallChannel::Exact("2.3.0".into());
-        assert!(for_channel(&legacy).unwrap().is_none());
-        assert!(requirements_lock(&legacy).unwrap().is_none());
+        for version in ["2.3.0.post1", "2.3.1b2", "2.3.1b3"] {
+            let channel = InstallChannel::Exact(version.into());
+            let error = verify_install_patch(&channel).unwrap_err();
+            assert!(error.contains("缺少补丁目录"), "{error}");
+            assert!(requirements_lock(&channel).unwrap().is_none());
+        }
+        for version in ["2.3.0", "2.3.1b4"] {
+            let channel = InstallChannel::Exact(version.into());
+            verify_install_patch(&channel).unwrap();
+            assert!(for_channel(&channel).unwrap().is_none());
+            assert!(requirements_lock(&channel).unwrap().is_none());
+        }
         let _ = fs::remove_dir_all(root.parent().unwrap());
     }
 
@@ -841,6 +887,78 @@ mod tests {
         fs::write(package.join("console/assets/old.js"), b"old-js").unwrap();
         // A file unchanged from the wheel need not appear in the patch's files list.
         fs::write(package.join("console/assets/shared.js"), b"unchanged-wheel").unwrap();
+    }
+
+    #[test]
+    fn packed_console_requires_matching_gzip_and_original_before_any_writes() {
+        let (root, staged, package) = staging_fixture("gzip-console");
+        write_console_manifest(&root);
+        write_official_console(&package);
+        let gzip = |data: &[u8]| {
+            let mut encoder =
+                flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            encoder.write_all(data).unwrap();
+            encoder.finish().unwrap()
+        };
+        let expected = gzip(b"new-index");
+        let compressed = root.join("payload/console/index.html.gz");
+        fs::write(&compressed, &expected).unwrap();
+        edit_manifest(&root, |m| {
+            m["files"].as_array_mut().unwrap().push(serde_json::json!({
+                "path":"console/index.html.gz", "original_sha256":null, "sha256":sha256(&expected)
+            }))
+        });
+        let full = load_patch(&root);
+        fs::remove_file(root.join("payload/console/index.html")).unwrap();
+        assert!(full.apply(&staged).is_err());
+        let pool = root.parent().unwrap().join("console-sha256");
+        fs::create_dir(&pool).unwrap();
+        let object = pool.join(sha256(&expected));
+        fs::rename(&compressed, &object).unwrap();
+        let compressed = object;
+        let js = root.join("payload/console/assets/new.js");
+        let js_object = pool.join(sha256(b"new-js"));
+        fs::write(root.join("console-storage"), b"sha256-gzip-v1\n").unwrap();
+        assert!(full.apply(&staged).is_err());
+        fs::rename(&js, &js_object).unwrap();
+        let packed = load_patch(&root);
+        fs::rename(&js_object, &js).unwrap();
+        fs::rename(&js, root.join("new-js")).unwrap();
+        std::os::unix::fs::symlink(root.join("new-js"), &js_object).unwrap();
+        assert!(packed.apply(&staged).is_err());
+        fs::remove_file(&js_object).unwrap();
+        assert!(packed.apply(&staged).is_err());
+        fs::write(&js_object, b"wrong-js").unwrap();
+        assert!(packed.apply(&staged).is_err());
+        fs::write(&js_object, b"new-js").unwrap();
+        assert_eq!(full.fingerprint, packed.fingerprint);
+        for bad in [
+            expected[..expected.len() - 1].to_vec(),
+            gzip(b"wrong"),
+            [expected.clone(), vec![0]].concat(),
+        ] {
+            fs::write(&compressed, &bad).unwrap();
+            assert!(packed.apply(&staged).is_err());
+            assert_eq!(fs::read(package.join("app/_app.py")).unwrap(), b"official");
+            assert_eq!(
+                fs::read(package.join("console/index.html")).unwrap(),
+                b"official-index"
+            );
+            assert!(package.join("console/assets/old.js").exists());
+            assert!(!staged.join(MARKER_FILE).exists());
+        }
+        fs::write(&compressed, &expected).unwrap();
+        packed.apply(&staged).unwrap();
+        assert_eq!(
+            fs::read(package.join("console/index.html")).unwrap(),
+            b"new-index"
+        );
+        assert_eq!(
+            fs::read(package.join("console/index.html.gz")).unwrap(),
+            expected
+        );
+        assert!(!full.needs_apply(&staged).unwrap());
+        fs::remove_dir_all(root.parent().unwrap()).unwrap();
     }
 
     #[test]

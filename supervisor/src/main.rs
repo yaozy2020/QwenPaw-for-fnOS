@@ -313,24 +313,7 @@ fn serve() {
 
     let proxy_port = recover_after_registration(&cfg, &kernel, &install, logf.as_ref());
 
-    if install.recovery_error().is_none() {
-        if let Err(e) = api::sync_main_entry(
-            std::path::Path::new(&cfg.ui_config_file),
-            kernel.installed(),
-        ) {
-            logf(&format!("sync desktop kernel entry failed: {e}"));
-        }
-        let st = kernel.status_now();
-        if st.running {
-            logf(&format!("adopted running kernel pid={}", st.pid));
-        } else if cfg.auto_start && kernel.installed() {
-            logf("kernel not running, autostart");
-            if let Err(e) = kernel.spawn() {
-                logf(&format!("autostart failed: {e}"));
-            }
-        }
-    }
-
+    // 内核选端口到子进程监听之间存在间隔，先占住两个入口，确定上游后再开始转发。
     let requested_port = cfg.listen_port;
     let listener = match rt.block_on(tokio::net::TcpListener::bind(("127.0.0.1", requested_port))) {
         Ok(listener) => listener,
@@ -372,18 +355,50 @@ fn serve() {
         core: core.clone(),
         token,
         auth_cache: Arc::new(Mutex::new(api::AuthCache::default())),
+        auth_gate_client: Default::default(),
         metrics: Default::default(),
         web_proxy: None,
     };
-    if let Some(port) = proxy_port {
+    let bound_proxy = proxy_port.map(|port| {
         let public = std::env::var("QWENPAW_WEB_PROXY_PUBLIC")
             .ok()
             .or_else(|| std::fs::read_to_string(format!("{}/web_proxy_public", cfg.var_dir)).ok())
             .is_some_and(|value| value.trim() == "1");
-        let manager = rt
-            .block_on(gateway::WebProxyManager::start(state.clone(), port, public))
+        rt.block_on(gateway::WebProxyManager::bind(port, public))
+            .unwrap_or_else(|error| panic!("bind web proxy: {error}"))
+    });
+    let upstream = kernel.port();
+    if upstream == listen_port
+        || bound_proxy
+            .as_ref()
+            .is_some_and(|proxy| proxy.port == upstream)
+    {
+        kernel.set_port(0);
+    }
+
+    if install.recovery_error().is_none() {
+        if let Err(e) = api::sync_main_entry(
+            std::path::Path::new(&cfg.ui_config_file),
+            kernel.installed(),
+        ) {
+            logf(&format!("sync desktop kernel entry failed: {e}"));
+        }
+        let st = kernel.status_now();
+        if st.running {
+            logf(&format!("adopted running kernel pid={}", st.pid));
+        } else if cfg.auto_start && kernel.installed() {
+            logf("kernel not running, autostart");
+            if let Err(e) = kernel.spawn() {
+                logf(&format!("autostart failed: {e}"));
+            }
+        }
+    }
+
+    if let Some(bound) = bound_proxy {
+        let (actual_port, public) = (bound.port, bound.public);
+        let _runtime = rt.enter();
+        let manager = gateway::WebProxyManager::start_bound(state.clone(), bound)
             .unwrap_or_else(|error| panic!("start web proxy: {error}"));
-        let (actual_port, public) = rt.block_on(manager.state());
         state.web_proxy = Some(Arc::new(manager));
         logf(&format!(
             "web proxy listening {}:{actual_port}",

@@ -250,12 +250,24 @@ pub(super) async fn web_proxy_port_set(
         Some(public) => public,
         None => manager.state().await.1,
     };
-    if public && !crate::gateway::public_access_auth_ready(&state).await {
-        return err_json_code(
-            StatusCode::CONFLICT,
-            "web_proxy_auth_required",
-            "开启公网访问前，请先在回环或飞牛入口启用 QwenPaw 鉴权并完成账号注册",
-        );
+    if public {
+        match crate::gateway::public_access_auth_status(&state).await {
+            "protected" => {}
+            "unknown" => {
+                return err_json_code(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "web_proxy_auth_unavailable",
+                    "暂时无法确认 QwenPaw 鉴权状态，已保留原端口和访问范围；请稍后重试或检查内核运行状态",
+                );
+            }
+            _ => {
+                return err_json_code(
+                    StatusCode::CONFLICT,
+                    "web_proxy_auth_required",
+                    "允许其他设备访问前，请先在飞牛桌面入口启用 QwenPaw 鉴权并完成账号注册",
+                );
+            }
+        }
     }
     match manager.reconfigure(request.port, public).await {
         Ok(port) => {

@@ -17,9 +17,9 @@ pub struct SettingsPatch {
 impl SettingsPatch {
     pub fn validate(&self, supervisor_port: u16) -> Result<(), ManagementError> {
         if let Some(port) = self.port {
-            if port < 1024 || port == supervisor_port {
+            if port != 0 && (port < 1024 || port == supervisor_port) {
                 return Err(ManagementError::InvalidSettings(format!(
-                    "端口无效(1024~65535,且不可使用当前管理端口 {supervisor_port})"
+                    "端口无效(0=自动,或1024~65535,且不可使用当前管理端口 {supervisor_port})"
                 )));
             }
         }
@@ -378,7 +378,13 @@ mod tests {
 
     #[test]
     fn settings_reject_reserved_ports_and_unknown_log_levels() {
-        for port in [0, 80, 18091] {
+        assert!(SettingsPatch {
+            port: Some(0),
+            log_level: None
+        }
+        .validate(18091)
+        .is_ok());
+        for port in [80, 18091] {
             assert!(SettingsPatch {
                 port: Some(port),
                 log_level: None

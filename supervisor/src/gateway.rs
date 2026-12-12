@@ -421,12 +421,7 @@ pub fn web_tcp_router(app: AppState) -> Router {
     web_tcp_router_with_access(app, false)
 }
 
-pub(crate) async fn public_access_auth_ready(app: &AppState) -> bool {
-    let app = app.clone();
-    tokio::task::spawn_blocking(move || api::current_auth_status(&app) == "protected")
-        .await
-        .unwrap_or(false)
-}
+pub(crate) use api::current_auth_status as public_access_auth_status;
 
 pub fn web_tcp_router_with_access(app: AppState, public: bool) -> Router {
     let mut web_connector = hyper_util::client::legacy::connect::HttpConnector::new();
@@ -468,16 +463,35 @@ async fn web_tcp_dispatch(
     {
         return StatusCode::FORBIDDEN.into_response();
     }
-    if state.public_access && !public_access_auth_ready(&state.app).await {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({
-                "success": false,
-                "code": "web_proxy_auth_required",
-                "message": "公网访问要求 QwenPaw 已启用鉴权并完成账号注册"
-            })),
-        )
-            .into_response();
+    if state.public_access {
+        let auth_status = public_access_auth_status(&state.app).await;
+        if auth_status != "protected" {
+            let (code, message) = if auth_status == "unknown" {
+                (
+                    "web_proxy_auth_unavailable",
+                    "暂时无法确认 QwenPaw 鉴权状态，请稍后重试；持续失败请检查内核运行状态",
+                )
+            } else {
+                (
+                    "web_proxy_auth_required",
+                    "允许其他设备访问前，请先在飞牛桌面入口启用 QwenPaw 鉴权并完成账号注册",
+                )
+            };
+            let mut response = (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({"success": false, "code": code, "message": message})),
+            )
+                .into_response();
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            if auth_status == "unknown" {
+                response
+                    .headers_mut()
+                    .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+            }
+            return response;
+        }
     }
     let path = request.uri().path().to_owned();
     if let Err(status) = web_proxy::validate_path(&path) {
@@ -579,12 +593,8 @@ async fn dispatch(
             method,
             Method::POST | Method::PUT | Method::PATCH | Method::DELETE
         ) {
-            match unique_header(request.headers(), "sec-fetch-site") {
-                Ok(Some(site)) if site.eq_ignore_ascii_case("cross-site") => {
-                    return forbidden("cross-site");
-                }
-                Err(()) => return forbidden("invalid fetch metadata"),
-                _ => {}
+            if !write_fetch_site_allowed(request.headers()) {
+                return forbidden("invalid fetch metadata");
             }
             if !origin_allowed(request.headers()) || !request.headers().contains_key(header::ORIGIN)
             {
@@ -627,13 +637,8 @@ async fn dispatch(
     if let Some(api_path) = path.strip_prefix("/api/") {
         let (mut parts, body) = request.into_parts();
         let mutation = !matches!(method, Method::GET | Method::HEAD | Method::OPTIONS);
-        if mutation
-            && unique_header(&parts.headers, "sec-fetch-site")
-                .ok()
-                .flatten()
-                == Some("cross-site")
-        {
-            return forbidden("cross-site");
+        if mutation && !write_fetch_site_allowed(&parts.headers) {
+            return forbidden("invalid fetch metadata");
         }
         if mutation && !origin_allowed(&parts.headers) {
             return forbidden("invalid origin");
@@ -811,6 +816,14 @@ struct HttpOrigin {
     scheme: OriginScheme,
     host: String,
     port: u16,
+}
+
+fn write_fetch_site_allowed(headers: &HeaderMap) -> bool {
+    // A sibling origin is not the Gateway, even when its Referer matches its Origin.
+    matches!(
+        unique_header(headers, "sec-fetch-site"),
+        Ok(None | Some("same-origin" | "none"))
+    )
 }
 
 fn origin_allowed(headers: &HeaderMap) -> bool {

@@ -9,12 +9,12 @@ use http_body_util::{BodyExt, Limited};
 use tokio_stream::StreamExt;
 
 use super::GatewayState;
+use crate::runtime::WEB_PREFIX;
 
 #[derive(Clone, Copy)]
 pub(super) struct NativeVisitor;
 
 const WEB_PATH: &str = "/web";
-const WEB_PREFIX: &str = "/app/qwenpaw/web";
 
 pub(super) fn mount_path(path: &str) -> Result<Option<&str>, StatusCode> {
     let Some(tail) = path.strip_prefix(WEB_PATH) else {
@@ -88,12 +88,22 @@ async fn forward_impl(
     secure: bool,
     rewrite_paths: bool,
 ) -> Response {
-    let native_base_path = crate::install::base_path_patch::active(
-        &std::path::Path::new(&state.app.core.home_dir).join("venv"),
-    );
+    let native_base_path = !state.app.core.kernel.base_path().is_empty();
     let rewrite_paths = rewrite_paths && !native_base_path;
     let method = request.method().clone();
     let head_request = method == Method::HEAD;
+    let path = if matches!(method, Method::GET | Method::HEAD) {
+        path.strip_suffix('/')
+            .filter(|p| is_console_page(p.strip_prefix(WEB_PREFIX).unwrap_or(p)))
+            .unwrap_or(path)
+    } else {
+        path
+    };
+    let relative = path
+        .strip_prefix(WEB_PREFIX)
+        .filter(|p| p.starts_with('/'))
+        .unwrap_or(path);
+    let preview = relative.starts_with("/api/files/preview/");
     let html_entry = method == Method::GET
         && matches!(path, "/" | WEB_PREFIX | "/app/qwenpaw/web/")
         && request.headers().get_all(header::ACCEPT).iter().any(|v| {
@@ -142,8 +152,8 @@ async fn forward_impl(
         Ok(headers) => headers,
         Err(status) => return status.into_response(),
     };
-    let rewritable_path = is_rewritable_path(path);
-    let needs_identity = rewritable_path
+    let needs_identity = !preview
+        && is_rewritable_path(path)
         && (rewrite_paths
             || matches!(path, "/" | "/login" | "/console")
             || path.ends_with(".html"));
@@ -182,10 +192,6 @@ async fn forward_impl(
     } else if owner_transport {
         headers.remove(header::AUTHORIZATION);
     }
-    let relative = path
-        .strip_prefix(WEB_PREFIX)
-        .filter(|p| p.starts_with('/'))
-        .unwrap_or(path);
     if !guest && !migrated && method == Method::POST && relative == "/api/auth/register" {
         let token =
             match crate::entry_login::existing_init_token(std::path::Path::new(&state.app.var_dir))
@@ -201,6 +207,7 @@ async fn forward_impl(
     if !native_transport
         && !owner_transport
         && !rewrite_paths
+        && !(method == Method::GET && relative == "/api/config/theme")
         && (is_config_path(relative)
             || ((guest || state.public_access) && requires_upstream_auth(relative, &method)))
     {
@@ -224,6 +231,15 @@ async fn forward_impl(
         Ok(uri) => uri,
         Err(_) => return StatusCode::BAD_REQUEST.into_response(),
     };
+    // The private listener sees HTTP even on HTTPS sites. For POSTs the
+    // dispatcher already verified Origin; use it only to strengthen the cookie.
+    let secure_preview = secure
+        || (method == Method::POST
+            && super::unique_header(request.headers(), "origin")
+                .ok()
+                .flatten()
+                .and_then(super::parse_origin)
+                .is_some_and(|origin| origin.scheme == super::OriginScheme::Https));
     let (mut parts, body) = request.into_parts();
     let legacy_cleanup = (rewrite_paths
         && !migrated
@@ -257,13 +273,13 @@ async fn forward_impl(
             return clear_mounted_pawapp_cookies(cookie.as_ref(), secure);
         }
     }
-    let mut response_headers = response_headers(upstream.headers(), rewrite_paths);
+    let mut response_headers = response_headers(upstream.headers(), rewrite_paths, secure_preview);
     let content_type = response_headers
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok());
-    let rewrite_kind = content_type
-        .and_then(rewrite_kind)
-        .filter(|kind| !native_base_path && (rewrite_paths || matches!(kind, RewriteKind::Html)));
+    let rewrite_kind = content_type.and_then(rewrite_kind).filter(|kind| {
+        !preview && !native_base_path && (rewrite_paths || matches!(kind, RewriteKind::Html))
+    });
     let is_sse = content_type
         .is_some_and(|value| value.to_ascii_lowercase().starts_with("text/event-stream"));
     let upstream_body = upstream.into_body();
@@ -370,6 +386,46 @@ fn is_config_path(path: &str) -> bool {
     matched
 }
 
+fn is_console_page(path: &str) -> bool {
+    matches!(
+        path,
+        "/login"
+            | "/chat"
+            | "/settings"
+            | "/backups"
+            | "/console"
+            | "/files"
+            | "/channels"
+            | "/sessions"
+            | "/inbox"
+            | "/cron-jobs"
+            | "/heartbeat"
+            | "/skills"
+            | "/skill-pool"
+            | "/tools"
+            | "/mcp"
+            | "/acp"
+            | "/ACP"
+            | "/checkpoints"
+            | "/agents"
+            | "/models"
+            | "/environments"
+            | "/offload-policy"
+            | "/agent-config"
+            | "/security"
+            | "/token-usage"
+            | "/agent-stats"
+            | "/community-settings"
+            | "/voice-transcription"
+            | "/debug"
+            | "/market"
+            | "/imports"
+            | "/hub/admin"
+    ) || path
+        .strip_prefix("/apps/")
+        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+}
+
 fn requires_upstream_auth(path: &str, method: &Method) -> bool {
     if method == Method::OPTIONS {
         return false;
@@ -391,12 +447,19 @@ fn requires_upstream_auth(path: &str, method: &Method) -> bool {
                 && (matches!(
                     path,
                     "" | "/"
-                        | "/login"
+                        | "/index.html"
+                        | "/qwenpaw-avatar.gif"
+                        | "/qwenpawBack.png"
+                        | "/creator-logo.png"
                         | "/online.svg"
                         | "/qwenpaw.png"
                         | "/logo-dark.svg"
                         | "/logo-light.svg"
                 ) || path.starts_with("/assets/")
+                    || path.starts_with("/chat/")
+                    || path.starts_with("/settings/")
+                    || path.starts_with("/console/")
+                    || is_console_page(path)
                     || path == "/api/config/theme"
                     || path == "/api/settings/language"
                     || path == "/api/settings/upload-limit"
@@ -490,11 +553,16 @@ async fn verify_upstream_session(
             .request(request)
             .await
             .map_err(|_| StatusCode::BAD_GATEWAY)?;
-        if !response.status().is_success() {
-            return Err(StatusCode::UNAUTHORIZED);
-        }
-        if response.status() != StatusCode::OK {
-            return Err(StatusCode::BAD_GATEWAY);
+        // Only a credential rejection is an authentication failure. Turning a
+        // busy/broken verifier into 401 makes Console discard a valid token.
+        match response.status() {
+            StatusCode::OK => {}
+            StatusCode::UNAUTHORIZED => return Err(StatusCode::UNAUTHORIZED),
+            StatusCode::FORBIDDEN => return Err(StatusCode::FORBIDDEN),
+            StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE => {
+                return Err(StatusCode::SERVICE_UNAVAILABLE);
+            }
+            _ => return Err(StatusCode::BAD_GATEWAY),
         }
         let body = Limited::new(response.into_body(), MAX_VERIFY_BYTES)
             .collect()
@@ -529,22 +597,24 @@ enum RewriteKind {
 }
 
 pub(super) fn is_hashed_asset(path: &str) -> bool {
+    let path = path.strip_prefix(WEB_PREFIX).unwrap_or(path);
     let Some(filename) = path.strip_prefix("/assets/") else {
         return false;
     };
-    if filename.contains('/') {
-        return false;
-    }
     let Some((stem, extension)) = filename.rsplit_once('.') else {
         return false;
     };
-    !extension.is_empty()
-        && stem.rsplit_once('-').is_some_and(|(_, hash)| {
-            hash.len() == 8
-                && hash
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-        })
+    let bytes = stem.as_bytes();
+    !filename.contains('/')
+        && !extension.is_empty()
+        && !extension.eq_ignore_ascii_case("html")
+        && !extension.eq_ignore_ascii_case("htm")
+        && extension.bytes().all(|b| b.is_ascii_alphanumeric())
+        && bytes.len() > 9
+        && bytes[bytes.len() - 9] == b'-'
+        && bytes[bytes.len() - 8..]
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
 fn is_rewritable_path(path: &str) -> bool {
@@ -1008,7 +1078,7 @@ fn filter_request_cookies(headers: &mut HeaderMap) -> Result<(), StatusCode> {
     Ok(())
 }
 
-fn response_headers(source: &HeaderMap, rewrite_paths: bool) -> HeaderMap {
+fn response_headers(source: &HeaderMap, rewrite_paths: bool, secure_preview: bool) -> HeaderMap {
     let connection_headers = connection_headers(source);
     let mut headers = HeaderMap::new();
     for (name, value) in source {
@@ -1023,7 +1093,7 @@ fn response_headers(source: &HeaderMap, rewrite_paths: bool) -> HeaderMap {
             continue;
         }
         if name == header::SET_COOKIE {
-            if let Some(value) = rewrite_set_cookie(value, rewrite_paths) {
+            if let Some(value) = rewrite_set_cookie(value, rewrite_paths, secure_preview) {
                 headers.append(name.clone(), value);
             }
         } else if name == header::LOCATION {
@@ -1054,7 +1124,11 @@ fn rewrite_location(value: &HeaderValue, rewrite_path: bool) -> HeaderValue {
     HeaderValue::from_str(&format!("{WEB_PREFIX}{location}")).unwrap_or_else(|_| value.clone())
 }
 
-fn rewrite_set_cookie(value: &HeaderValue, rewrite_path: bool) -> Option<HeaderValue> {
+fn rewrite_set_cookie(
+    value: &HeaderValue,
+    rewrite_path: bool,
+    secure_preview: bool,
+) -> Option<HeaderValue> {
     let input = value.to_str().ok()?;
     let cookie = input.split(';').next()?.trim();
     let name = cookie.split_once('=')?.0.trim();
@@ -1085,6 +1159,15 @@ fn rewrite_set_cookie(value: &HeaderValue, rewrite_path: bool) -> Option<HeaderV
         }
         output.push_str("; ");
         output.push_str(attribute);
+    }
+    if secure_preview
+        && name == "qwenpaw_preview"
+        && !input
+            .split(';')
+            .skip(1)
+            .any(|attr| attr.trim().eq_ignore_ascii_case("secure"))
+    {
+        output.push_str("; Secure");
     }
     HeaderValue::from_str(&output).ok()
 }
@@ -1138,20 +1221,29 @@ pub(super) fn validate_path(path: &str) -> Result<(), StatusCode> {
     {
         return Err(StatusCode::BAD_REQUEST);
     }
+    let preview = path
+        .strip_prefix(WEB_PREFIX)
+        .unwrap_or(path)
+        .starts_with("/api/files/preview/");
     let mut decoded = path.to_owned();
-    for _ in 0..=2 {
-        let bytes = decoded.as_bytes();
-        for (offset, byte) in bytes.iter().enumerate() {
-            if *byte == b'%' {
-                let Some(digits) = bytes.get(offset + 1..offset + 3) else {
-                    return Err(StatusCode::BAD_REQUEST);
-                };
-                if !digits.iter().all(u8::is_ascii_hexdigit) {
+    for depth in 0..=2 {
+        // In a decoded preview filename, '#' and '%' are data, not URL syntax.
+        if depth == 0 || !preview {
+            let bytes = decoded.as_bytes();
+            for (offset, byte) in bytes.iter().enumerate() {
+                if *byte == b'%'
+                    && !bytes
+                        .get(offset + 1..offset + 3)
+                        .is_some_and(|digits| digits.iter().all(u8::is_ascii_hexdigit))
+                {
                     return Err(StatusCode::BAD_REQUEST);
                 }
             }
+            if decoded.contains('#') {
+                return Err(StatusCode::BAD_REQUEST);
+            }
         }
-        if decoded.contains(['\\', '\0', '#'])
+        if decoded.contains(['\\', '\0'])
             || decoded[1..].contains("//")
             || decoded.split('/').any(|part| matches!(part, "." | ".."))
         {
@@ -1204,7 +1296,16 @@ mod tests {
             (Method::GET, "/crons/jobs"),
             (Method::POST, "/app/qwenpaw/web/crons/jobs"),
             (Method::POST, "/%63rons/jobs"),
-            (Method::GET, "/chat/session-1"),
+            (Method::GET, "/api/settings/channels"),
+            (Method::GET, "/unknown"),
+            (Method::GET, "/settings-not-a-page"),
+            (Method::GET, "/qwenpaw.png/private"),
+            (Method::GET, "/qwenpaw-avatar.gif.bak"),
+            (Method::POST, "/settings/channels"),
+            (Method::POST, "/chat/session-1"),
+            (Method::POST, "/qwenpaw.png"),
+            (Method::GET, "/%2561pi/settings/channels"),
+            (Method::GET, "/%73ettings/channels"),
         ] {
             assert!(
                 requires_upstream_auth(path, &method),
@@ -1220,6 +1321,15 @@ mod tests {
             (Method::GET, "/qwenpaw.png"),
             (Method::GET, "/logo-dark.svg"),
             (Method::GET, "/logo-light.svg"),
+            (Method::GET, "/qwenpaw-avatar.gif"),
+            (Method::GET, "/qwenpawBack.png"),
+            (Method::GET, "/creator-logo.png"),
+            (Method::GET, "/index.html"),
+            (Method::GET, "/chat/session-1"),
+            (Method::GET, "/settings/channels"),
+            (Method::HEAD, "/settings/models"),
+            (Method::GET, "/backups"),
+            (Method::GET, "/app/qwenpaw/web/settings/channels"),
             (Method::POST, "/api/auth/login"),
             (Method::GET, "/api/auth/status"),
             (Method::GET, "/api/config/theme"),
@@ -1229,6 +1339,44 @@ mod tests {
                 !requires_upstream_auth(path, &method),
                 "must keep {method} {path} public"
             );
+        }
+    }
+
+    #[test]
+    fn console_public_reads_match_both_shipping_auth_payloads() {
+        for source in [
+            include_str!("../../../patches/qwenpaw-2.3.0.post1-base-path/payload/app/auth.py"),
+            include_str!("../../../patches/qwenpaw-2.3.1b2-base-path/payload/app/auth.py"),
+        ] {
+            let paths = source
+                .split("_CONSOLE_PUBLIC_PATHS:")
+                .nth(1)
+                .unwrap()
+                .split("})")
+                .next()
+                .unwrap();
+            for path in paths.split('"').skip(1).step_by(2) {
+                for method in [Method::GET, Method::HEAD] {
+                    assert!(!requires_upstream_auth(path, &method), "{method} {path}");
+                }
+                assert!(requires_upstream_auth(path, &Method::POST), "POST {path}");
+            }
+        }
+        for path in [
+            "/apps/fixture-app",
+            "/console/deep",
+            "/chat/session-1",
+            "/settings/models",
+        ] {
+            assert!(!requires_upstream_auth(path, &Method::GET), "{path}");
+            assert!(requires_upstream_auth(path, &Method::POST), "{path}");
+        }
+        for path in [
+            "/apps/fixture-app/private",
+            "/models/private",
+            "/api/hub/admin",
+        ] {
+            assert!(requires_upstream_auth(path, &Method::GET), "{path}");
         }
     }
 
@@ -1292,9 +1440,9 @@ mod tests {
         ] {
             let mut source = HeaderMap::new();
             source.insert(header::LOCATION, HeaderValue::from_str(input).unwrap());
-            let mounted = response_headers(&source, true);
+            let mounted = response_headers(&source, true, false);
             assert_eq!(mounted[header::LOCATION], expected, "{input}");
-            let root = response_headers(&source, false);
+            let root = response_headers(&source, false, false);
             assert_eq!(root[header::LOCATION], input, "{input}");
         }
     }

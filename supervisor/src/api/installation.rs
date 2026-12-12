@@ -96,7 +96,9 @@ pub(super) async fn kernel_release_notes(
         .trim()
         .trim_start_matches(['v', 'V'])
         .to_string();
-    if crate::version::Pep440Version::parse(&version).is_none() {
+    if crate::version::Pep440Version::parse(&version).is_none()
+        || !crate::install::is_safe_exact_version(&version)
+    {
         return err_json(StatusCode::BAD_REQUEST, "版本号无效");
     }
     let lookup_version = version.clone();
@@ -691,23 +693,29 @@ if pathlib.Path(sys.argv[0]).name == 'uv' and sys.argv[1:3] == ['pip', 'install'
     #[tokio::test]
     async fn release_notes_reject_invalid_versions_before_fetching() {
         let dir = TestDir::new("release-notes-invalid-version");
-        let state = dir.state(crate::api::test_support::free_port());
-        let request = Request::builder()
-            .method("GET")
-            .uri("/kernel/release-notes?version=latest")
-            .header("X-Supervisor-Token", &state.token)
-            .body(axum::body::Body::empty())
-            .unwrap();
+        for version in ["latest", "2.3.0/../../x", "1.0?a=b", "1.0#f"] {
+            let state = dir.state(crate::api::test_support::free_port());
+            let request = Request::builder()
+                .method("GET")
+                .uri("/kernel/release-notes")
+                .header("X-Supervisor-Token", &state.token)
+                .body(axum::body::Body::empty())
+                .unwrap();
 
-        let response = kernel_release_notes(
-            axum::extract::State(state),
-            axum::extract::Query(ReleaseNotesQuery {
-                version: "latest".into(),
-            }),
-            request,
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let response = kernel_release_notes(
+                axum::extract::State(state),
+                axum::extract::Query(ReleaseNotesQuery {
+                    version: version.into(),
+                }),
+                request,
+            )
+            .await;
+            assert_eq!(
+                response.status(),
+                StatusCode::BAD_REQUEST,
+                "accepted {version:?}"
+            );
+        }
     }
 
     #[tokio::test]

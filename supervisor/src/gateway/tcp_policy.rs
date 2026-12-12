@@ -6,10 +6,7 @@ use axum::{
 };
 
 fn browser_scheme(headers: &HeaderMap) -> Result<Option<super::OriginScheme>, ()> {
-    if matches!(
-        unique_header(headers, "sec-fetch-site")?,
-        Some("cross-site" | "same-site")
-    ) {
+    if !super::write_fetch_site_allowed(headers) {
         return Err(());
     }
     let Some(origin) = unique_header(headers, "origin")? else {
@@ -139,6 +136,37 @@ mod tests {
             assert_eq!(
                 response.headers()[header::CACHE_CONTROL],
                 "private, no-store"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn prefixed_assets_keep_only_vite_immutable_reads() {
+        for (path, immutable) in [
+            ("/app/qwenpaw/web/assets/index-opcB8AGu.js", true),
+            ("/app/qwenpaw/web/assets/index-CE0SF-3V.js", true),
+            ("/assets/index-D02jL-aA.css", true),
+            ("/app/qwenpaw/web/assets/index.html", false),
+            ("/assets/index-opcB8AGu.html", false),
+            (
+                "/app/qwenpaw/web/api/files/preview/index-CE0SF-3V.js",
+                false,
+            ),
+            ("/app/qwenpaw/web/assets/sub/index-CE0SF-3V.js", false),
+        ] {
+            let response = router(StatusCode::OK)
+                .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let expected = if immutable {
+                "public, max-age=31536000, immutable"
+            } else {
+                "private, no-store"
+            };
+            assert_eq!(
+                response.headers()[header::CACHE_CONTROL],
+                expected,
+                "{path}"
             );
         }
     }

@@ -34,7 +34,8 @@ function changeScope(event: Event) {
 </script>
 
 <template>
-  <div class="card-body">
+  <section class="settings-group">
+    <h3>{{ t('config.appearanceSection') }}</h3>
     <div class="info-row">
       <span class="info-label" id="languageFieldLabel">{{ t('config.language') }}</span>
       <div class="log-level-group" id="localeModeGroup" role="group" aria-labelledby="languageFieldLabel">
@@ -53,10 +54,13 @@ function changeScope(event: Event) {
         <button v-for="option in uiStyleOptions" :key="option.value" type="button" class="btn-outline btn-xs log-level-btn" :data-ui-style-option="option.value" :aria-pressed="uiStyle === option.value" @click="setUiStyle(option.value)">{{ t(option.labelKey) }}</button>
       </div>
     </div>
+  </section>
+  <section class="settings-group">
+    <h3>{{ t('config.networkSection') }}</h3>
     <div class="info-row">
       <span class="info-label">{{ t('config.servicePort') }}</span>
       <div class="row-inline">
-        <span id="valPort" class="info-val">{{ service.servicePort }}</span>
+        <span id="valPort" class="info-val">{{ service.servicePort === '0' ? t('config.autoAssign') : service.servicePort }}</span>
         <button id="btnChangeServicePort" type="button" class="btn-outline btn-xs" :disabled="!service.reachable || state.saving" :aria-disabled="state.pending || !service.reachable" :title="service.reachable ? '' : t('config.portNotSyncedTitle')" @click="emit('servicePort')">{{ t('config.changePort') }}</button>
       </div>
     </div>
@@ -74,10 +78,13 @@ function changeScope(event: Event) {
       </div>
     </div>
     <label class="toggle-row">
-      <input id="webProxyPublic" type="checkbox" :disabled="!proxyKnown || state.saving" :aria-disabled="state.pending || !proxyKnown" :title="proxyKnown ? '' : t('config.proxyUnknownTitle')" :indeterminate.prop="!proxyKnown" :checked="state.proxyDraft" @click="state.pending && $event.preventDefault()" @change="changeScope" />
+      <input id="webProxyPublic" type="checkbox" aria-describedby="proxyProtocolHint" :disabled="!proxyKnown || state.saving" :aria-disabled="state.pending || !proxyKnown" :title="proxyKnown ? '' : t('config.proxyUnknownTitle')" :indeterminate.prop="!proxyKnown" :checked="state.proxyDraft" @click="state.pending && $event.preventDefault()" @change="changeScope" />
       <span>{{ t('config.allowExternalProxy') }}</span>
     </label>
-    <div class="section-label">{{ t('config.authSection') }}</div>
+    <p id="proxyProtocolHint" class="card-note">{{ t('config.proxyProtocolHint') }}</p>
+  </section>
+  <section class="settings-group">
+    <h3>{{ t('config.authSection') }}</h3>
     <div class="info-row">
       <span class="info-label">{{ t('config.webLoginAuth') }}</span>
       <span id="valAuthStatus" class="info-val is-muted" :style="{ color: `var(--${service.auth.tone})` }">{{ service.auth.label }}</span>
@@ -94,10 +101,10 @@ function changeScope(event: Event) {
       </div>
       <p id="entryLoginDescription" class="card-note">{{ t('config.entryLoginDesc') }}</p>
     </template>
-  </div>
-  <div class="card-actions">
-    <button v-if="state.entryLogin !== true" type="button" class="btn-outline btn-sm btn-block" :disabled="state.entryLogin !== false || state.saving" :aria-disabled="state.pending" @click="emit('migrate')">{{ t('config.migrateEntry') }}</button>
-    <button id="resetAuthBtn" type="button" class="btn-outline btn-sm btn-block" :disabled="state.pending" @click="!state.pending && recovery?.open()">{{ t('config.resetAdminPassword') }}</button>
-    <ResetPasswordDialog ref="recovery" :disabled="state.pending" @submit="p => emit('reset', p)" />
-  </div>
+    <div class="card-actions">
+      <button v-if="state.entryLogin !== true" type="button" class="btn-outline btn-sm btn-block" :disabled="state.entryLogin !== false || state.saving" :aria-disabled="state.pending" @click="emit('migrate')">{{ t('config.migrateEntry') }}</button>
+      <button id="resetAuthBtn" type="button" class="btn-outline btn-sm btn-block" :disabled="state.pending" @click="!state.pending && recovery?.open()">{{ t('config.resetAdminPassword') }}</button>
+      <ResetPasswordDialog ref="recovery" :disabled="state.pending" @submit="p => emit('reset', p)" />
+    </div>
+  </section>
 </template>

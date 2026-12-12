@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+from email.parser import BytesHeaderParser
 import hashlib
 import io
 import json
@@ -7,6 +8,8 @@ from pathlib import Path
 import shutil
 import tarfile
 import zipfile
+
+from shipping_patch import SOURCE_COMMITS
 
 BACKEND_FILES = (
     "app/_app.py",
@@ -37,11 +40,6 @@ EXTRA_CLIENTS = ("agents/tools/agent_management.py", "utils/startup_display.py",
 POST1_FILES = ("app/fnos_entry.py", "cli/auto.py", "cli/cron_cmd.py", "cli/doctor_checks.py",
                "cli/plugin_commands.py", "cli/process_utils.py", "cli/agents_cmd.py", "cli/app_cmd.py",
                "cli/channels_cmd.py", "cli/chats_cmd.py", "cli/skills_cmd.py", *EXTRA_CLIENTS)
-SOURCE_COMMITS = {
-    "2.3.0": "0a21644e90d8ba37e20035b3bfb63880872cc2a2",
-    "2.3.0.post1": "ee58cb1a64f2b21e825c525f73dc44bc7941edea",
-    "2.3.1b2": "6eea07b32efa766570716ac7dbea8dcb8cd2c182",
-}
 PREVIOUS_SHA256 = {
     "app/_app.py": ["38541ce134eb38f7ec64a82125365400cc2f3ca69ea5aef86b6f1ba42500877c"],
     "app/base_path.py": ["d4a4091d8a9832b6cb09ab3985c69b0927c5817570dbf31ba79638e7513687f1"],
@@ -104,7 +102,11 @@ def merge_previous_manifest(previous, manifest, base_version):
 
 
 def previous_patch_hashes(fpks, manifests=(), base_version="2.3.0"):
-    previous = {}
+    # The original three builds used these legacy digests. A new version has no
+    # predecessors unless an earlier manifest for that exact version is supplied.
+    previous = {name: list(values) for name, values in PREVIOUS_SHA256.items()} if base_version in {
+        "2.3.0", "2.3.0.post1", "2.3.1b2"
+    } else {}
     patch_directory = f"qwenpaw-{base_version}-base-path"
     for fpk in fpks:
         with tarfile.open(fpk, "r:gz") as outer:
@@ -122,8 +124,7 @@ def previous_patch_hashes(fpks, manifests=(), base_version="2.3.0"):
 
 
 def add_previous_hashes(entry, relative, previous):
-    values = {valid_digest(value) for value in PREVIOUS_SHA256.get(relative, [])}
-    values.update(previous.get(relative, []))
+    values = {valid_digest(value) for value in previous.get(relative, [])}
     if values:
         entry["previous_sha256"] = sorted(values)
 
@@ -168,6 +169,18 @@ def console_sources(console):
     return result
 
 
+def check_release(archive, source, version):
+    metadata = [name for name in archive.namelist() if name.endswith(".dist-info/METADATA")]
+    if len(metadata) != 1:
+        raise ValueError("expected exactly one wheel METADATA file")
+    headers = BytesHeaderParser().parsebytes(archive.read(metadata[0]))
+    if headers.get_all("Name") != ["qwenpaw"] or headers.get_all("Version") != [version]:
+        raise ValueError(f"expected the official qwenpaw {version} wheel")
+    version_file = "qwenpaw/__version__.py"
+    if (source / "src" / version_file).read_bytes() != archive.read(version_file):
+        raise ValueError("source version does not match the official wheel")
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Build a version-matched QwenPaw + PR #8719 compatibility payload."
@@ -193,13 +206,14 @@ def main():
     delete_files = []
     payload = {}
     with zipfile.ZipFile(wheel) as archive:
+        check_release(archive, source, args.version)
         official = {
             name: archive.read(name)
             for name in archive.namelist()
             if not name.endswith("/")
         }
         backend_files = tuple(
-            "official_channels/voice-0.1.2.zip" if args.version == "2.3.1b2" and name == "official_channels/voice-0.1.0.zip" else name
+            "official_channels/voice-0.1.2.zip" if args.version in {"2.3.1b2", "2.3.1b3"} and name == "official_channels/voice-0.1.0.zip" else name
             for name in BACKEND_FILES
         )
         for relative in (*backend_files, *(POST1_FILES if args.version != "2.3.0" else ())):

@@ -148,6 +148,14 @@ pub fn compatible(venv: &Path) -> bool {
             include_bytes!("../../patches/qwenpaw-2.3.1b2-base-path/payload/app/_app.py")
                 .as_slice(),
         ],
+        [
+            include_bytes!("../../patches/qwenpaw-2.3.1b3-base-path/payload/app/fnos_entry.py")
+                .as_slice(),
+            include_bytes!("../../patches/qwenpaw-2.3.1b3-base-path/payload/app/auth.py")
+                .as_slice(),
+            include_bytes!("../../patches/qwenpaw-2.3.1b3-base-path/payload/app/_app.py")
+                .as_slice(),
+        ],
     ];
     let files = ["fnos_entry.py", "auth.py", "_app.py"].map(|name| std::fs::read(app.join(name)));
     let previous_beta2_entry = files[0].as_ref().is_ok_and(|actual| {
@@ -158,23 +166,35 @@ pub fn compatible(venv: &Path) -> bool {
             .collect::<String>()
             == "d8d710885d84d0f1ed2361285e9ef280c206f72923fd5e338ef2469d378d72f1"
     });
-    let previous_beta2 = previous_beta2_entry
-        && files[1..]
+    // Keep already-installed, complete version sets usable until the normal
+    // patch transaction updates them. These hashes precede the Console GET fix.
+    let previous_auth = [
+        "b4f0cd75786a5abeb36597d524b939545f95a81c6bce9f45b523fd6f77bde164",
+        "c7a9ada87cd5a0170e805afcad2d1d6d2dd187456a969db3a8e2e792c972bb85",
+    ];
+    let auth_digest = files[1].as_ref().ok().map(|actual| {
+        ring::digest::digest(&ring::digest::SHA256, actual)
+            .as_ref()
             .iter()
-            .zip(&versions[1][1..])
-            .all(|(actual, bytes)| {
-                actual
-                    .as_ref()
-                    .is_ok_and(|actual| actual.as_slice() == *bytes)
-            });
-    previous_beta2
-        || versions.iter().any(|expected| {
-            files.iter().zip(expected).all(|(actual, bytes)| {
-                actual
-                    .as_ref()
-                    .is_ok_and(|actual| actual.as_slice() == *bytes)
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    });
+    versions.iter().enumerate().any(|(version, expected)| {
+        files
+            .iter()
+            .zip(expected)
+            .enumerate()
+            .all(|(index, (actual, bytes))| {
+                actual.as_ref().is_ok_and(|actual| {
+                    actual.as_slice() == *bytes
+                        || (index == 0 && version == 1 && previous_beta2_entry)
+                        || (index == 1
+                            && previous_auth
+                                .get(version)
+                                .is_some_and(|hash| auth_digest.as_deref() == Some(*hash)))
+                })
             })
-        })
+    })
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -268,7 +288,7 @@ mod tests {
         let app = dir.0.join("lib/python3.12/site-packages/qwenpaw/app");
         std::fs::create_dir_all(&app).unwrap();
         let patches = Path::new(env!("CARGO_MANIFEST_DIR")).join("../patches");
-        for version in ["2.3.0.post1", "2.3.1b2"] {
+        for version in ["2.3.0.post1", "2.3.1b2", "2.3.1b3"] {
             let payload = patches.join(format!("qwenpaw-{version}-base-path/payload/app"));
             for name in ["fnos_entry.py", "auth.py", "_app.py"] {
                 std::fs::copy(payload.join(name), app.join(name)).unwrap();
@@ -281,6 +301,58 @@ mod tests {
         )
         .unwrap();
         assert!(!compatible(&dir.0));
+    }
+
+    #[test]
+    fn compatible_accepts_pre_console_fix_auth_only_with_matching_version_files() {
+        let dir = crate::api::test_support::TestDir::new("entry-login-before-console-fix");
+        let app = dir.0.join("lib/python3.12/site-packages/qwenpaw/app");
+        std::fs::create_dir_all(&app).unwrap();
+        let patches = Path::new(env!("CARGO_MANIFEST_DIR")).join("../patches");
+        for version in ["2.3.0.post1", "2.3.1b2"] {
+            let payload = patches.join(format!("qwenpaw-{version}-base-path/payload/app"));
+            for name in ["fnos_entry.py", "_app.py"] {
+                std::fs::copy(payload.join(name), app.join(name)).unwrap();
+            }
+            let mut previous = std::fs::read_to_string(payload.join("auth.py")).unwrap();
+            let start = previous.find("# These Console routes serve only").unwrap();
+            let end = start + previous[start..].find("# ---------------------------------------------------------------------------\n# Helpers").unwrap();
+            previous.replace_range(start..end, "");
+            let start = previous
+                .find("        if request.method in {\"GET\", \"HEAD\"} and (")
+                .unwrap();
+            let end = start
+                + previous[start..]
+                    .find("        if path == \"/api/config/theme\"")
+                    .unwrap();
+            previous.replace_range(start..end, "");
+            std::fs::write(app.join("auth.py"), &previous).unwrap();
+            assert!(compatible(&dir.0), "historical {version}");
+            std::fs::copy(
+                patches.join("qwenpaw-2.3.1b3-base-path/payload/app/_app.py"),
+                app.join("_app.py"),
+            )
+            .unwrap();
+            assert!(
+                !compatible(&dir.0),
+                "beta3 must not accept historical {version} auth"
+            );
+            std::fs::copy(payload.join("_app.py"), app.join("_app.py")).unwrap();
+            std::fs::write(app.join("auth.py"), format!("{previous}\n# unknown edit\n")).unwrap();
+            assert!(!compatible(&dir.0), "unknown auth edit");
+            std::fs::write(app.join("auth.py"), previous).unwrap();
+            let other = if version == "2.3.0.post1" {
+                "2.3.1b2"
+            } else {
+                "2.3.0.post1"
+            };
+            std::fs::copy(
+                patches.join(format!("qwenpaw-{other}-base-path/payload/app/_app.py")),
+                app.join("_app.py"),
+            )
+            .unwrap();
+            assert!(!compatible(&dir.0), "mixed version files");
+        }
     }
 
     #[test]

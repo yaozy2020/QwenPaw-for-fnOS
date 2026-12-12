@@ -123,7 +123,9 @@ export function createVersionPanel({ api, showToast, currentVersion }: VersionPa
         raw.list = data.versions;
         raw.actionsFor = data.versions.find(item => item.action === 'reinstall')?.version || currentAtRequest;
         const listed = (value?: string | null) => raw.list.find(v => v.version === value)?.version || "";
-        raw.recommended = listed(data.recommended_version);
+        const suggested = raw.list.find(item => item.version === data.recommended_version);
+        raw.recommended = suggested && !suggested.is_beta && /^\d+\.\d+\.\d+(?:\.post\d+)?$/.test(suggested.version)
+          ? suggested.version : '';
         const adapted = data.adapted_versions ?? [data.adapted_version ?? data.recommended_version];
         raw.adapted = adapted.map(listed).filter(Boolean);
         raw.manual = !!listed(manual);
@@ -155,6 +157,11 @@ export function createVersionPanel({ api, showToast, currentVersion }: VersionPa
     view, fetchVersionList, checkOnlineVersions, pickVersion, currentInstallActionKind,
     selectedVersion: () => raw.fresh ? raw.selected : '',
     isAdapted: () => !!raw.selected && raw.adapted.includes(raw.selected),
+    patchLabel: (version: string) => {
+      if (!raw.adapted.includes(version)) return '';
+      const item = raw.list.find(candidate => candidate.version === version);
+      return item?.is_beta ? t('overview.previewPatch') : t('overview.bundledPatch');
+    },
     hasVersion: (value: string) => raw.fresh && raw.list.some(item => item.version === value),
     currentRunningVersion: currentVersion,
   };

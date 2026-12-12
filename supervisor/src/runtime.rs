@@ -8,6 +8,17 @@ use std::{
 #[cfg(test)]
 use std::{io::Write, process::Stdio, time::Instant};
 
+pub(crate) const WEB_PREFIX: &str = "/app/qwenpaw/web";
+
+/// 启动、健康检查和网关必须使用同一挂载点。目前只有随环境安装的补丁提供此能力。
+pub(crate) fn web_base_path(venv: &Path) -> &'static str {
+    if crate::install::base_path_patch::active(venv) {
+        WEB_PREFIX
+    } else {
+        ""
+    }
+}
+
 const METADATA_TIMEOUT: Duration = Duration::from_secs(15);
 const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(60);
 const INIT_PROBE: &str =

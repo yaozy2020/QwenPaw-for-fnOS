@@ -104,6 +104,24 @@ _PUBLIC_PREFIXES: tuple[str, ...] = (
 )
 
 
+# These Console routes serve only the SPA shell or bundled images. Browser
+# navigation and <img> requests cannot attach a localStorage Bearer token.
+# Keep this read-only and explicit: other non-API paths may be business routes.
+_CONSOLE_PUBLIC_PATHS: frozenset[str] = frozenset({
+    "/index.html", "/chat", "/settings", "/backups", "/console",
+    "/files", "/channels", "/sessions", "/inbox", "/cron-jobs",
+    "/heartbeat", "/skills", "/skill-pool", "/tools", "/mcp",
+    "/acp", "/ACP", "/checkpoints", "/agents", "/models",
+    "/environments", "/offload-policy", "/agent-config", "/security",
+    "/token-usage", "/agent-stats", "/community-settings",
+    "/voice-transcription", "/debug", "/market", "/imports", "/hub/admin",
+    "/online.svg", "/qwenpaw.png", "/qwenpaw-avatar.gif",
+    "/logo-dark.svg", "/logo-light.svg", "/qwenpawBack.png",
+    "/creator-logo.png",
+})
+_CONSOLE_PUBLIC_PREFIXES: tuple[str, ...] = ("/chat/", "/settings/", "/console/")
+
+
 # ---------------------------------------------------------------------------
 # Helpers (reuse SECRET_DIR patterns from envs/store.py)
 # ---------------------------------------------------------------------------
@@ -967,6 +985,12 @@ class AuthMiddleware(BaseHTTPMiddleware):
             return True
 
         path = get_route_path(request.scope)
+        if request.method in {"GET", "HEAD"} and (
+            path in _CONSOLE_PUBLIC_PATHS
+            or (path.startswith("/apps/") and bool(path[6:]) and "/" not in path[6:])
+            or any(path.startswith(p) for p in _CONSOLE_PUBLIC_PREFIXES)
+        ):
+            return True
         if path == "/api/config/theme" and request.method == "GET":
             return True
         if path == "/api/hub/pawapps/sessions" and request.method == "DELETE":

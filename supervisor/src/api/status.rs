@@ -28,20 +28,12 @@ fn auth_probe_path(state: &AppState) -> &'static str {
     }
 }
 
-fn parse_auth_response(response: &[u8]) -> Option<&'static str> {
-    let response = std::str::from_utf8(response).ok()?;
-    let (headers, body) = response.split_once("\r\n\r\n")?;
-    let mut status_line = headers.lines().next()?.split_whitespace();
-    if !matches!(status_line.next()?, "HTTP/1.0" | "HTTP/1.1") {
-        return None;
-    }
-    if !StatusCode::from_bytes(status_line.next()?.as_bytes())
-        .ok()?
-        .is_success()
-    {
-        return None;
-    }
-    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+const AUTH_DISPLAY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(300);
+const AUTH_GATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+const MAX_AUTH_BODY_BYTES: u64 = 8 * 1024;
+
+fn parse_auth_body(body: &[u8]) -> Option<&'static str> {
+    let value: serde_json::Value = serde_json::from_slice(body).ok()?;
     let enabled = value.get("enabled")?.as_bool()?;
     let has_users = value.get("has_users")?.as_bool()?;
     Some(match (enabled, has_users) {
@@ -63,7 +55,7 @@ fn auth_status(state: &AppState, running: bool, port: u16) -> String {
         }
     }
     let status = if running {
-        probe_auth_status(state, port)
+        probe_display_status(state, port)
     } else {
         "unknown"
     };
@@ -73,34 +65,70 @@ fn auth_status(state: &AppState, running: bool, port: u16) -> String {
     cache.status.clone()
 }
 
-fn probe_auth_status(state: &AppState, port: u16) -> &'static str {
-    use std::io::{Read, Write};
-    if port == 0 {
-        return "unknown";
-    }
-    let Ok(mut stream) = std::net::TcpStream::connect_timeout(
-        &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
-        std::time::Duration::from_millis(300),
-    ) else {
-        return "unknown";
-    };
-    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(300)));
-    let req = format!(
-        "GET {} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n",
-        auth_probe_path(state)
-    );
-    if stream.write_all(req.as_bytes()).is_err() {
-        return "unknown";
-    }
-    let mut buf = Vec::new();
-    if stream.read_to_end(&mut buf).is_err() {
-        return "unknown";
-    }
-    parse_auth_response(&buf).unwrap_or("unknown")
+fn auth_client() -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(AUTH_DISPLAY_TIMEOUT)
+        .build()
 }
 
-pub(crate) fn current_auth_status(state: &AppState) -> &'static str {
-    probe_auth_status(state, state.kernel.port())
+async fn read_auth_status(
+    client: &reqwest::Client,
+    state: &AppState,
+    port: u16,
+) -> Option<&'static str> {
+    if port == 0 {
+        return None;
+    }
+    let url = format!("http://127.0.0.1:{port}{}", auth_probe_path(state));
+    let mut response = client.get(url).send().await.ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if (body.len() + chunk.len()) as u64 > MAX_AUTH_BODY_BYTES {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    parse_auth_body(&body)
+}
+
+fn probe_display_status(state: &AppState, port: u16) -> &'static str {
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return "unknown";
+    };
+    runtime.block_on(async {
+        tokio::time::timeout(AUTH_DISPLAY_TIMEOUT, async {
+            read_auth_status(&auth_client().ok()?, state, port).await
+        })
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or("unknown")
+    })
+}
+
+pub(crate) async fn current_auth_status(state: &AppState) -> &'static str {
+    // Share only the transport on the supervisor runtime, never the display
+    // cache or an in-flight decision. Cancellation drops the probe with its caller.
+    tokio::time::timeout(AUTH_GATE_TIMEOUT, async {
+        let client = state
+            .auth_gate_client
+            .get_or_try_init(|| async { auth_client() })
+            .await
+            .ok()?;
+        read_auth_status(client, state, state.kernel.port()).await
+    })
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or("unknown")
 }
 
 /// 全量快照由 HTTP 处理器放入 spawn_blocking;/proc 和探测不占用 Tokio 工作线程。
@@ -485,7 +513,23 @@ mod tests {
         );
     }
 
+    fn probe_gate(state: &AppState) -> &'static str {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(current_auth_status(state))
+    }
+
     fn probe_response(response: String, delay: std::time::Duration) -> String {
+        probe_response_with_gate(response, delay, false)
+    }
+
+    fn probe_response_with_gate(
+        response: String,
+        delay: std::time::Duration,
+        public_gate: bool,
+    ) -> String {
         use std::io::{BufRead, Write};
 
         let dir = TestDir::new("auth-response");
@@ -511,7 +555,11 @@ mod tests {
             std::thread::sleep(delay);
             let _ = stream.write_all(response.as_bytes());
         });
-        let status = auth_status(&state, true, port);
+        let status = if public_gate {
+            probe_gate(&state).to_owned()
+        } else {
+            auth_status(&state, true, port)
+        };
         server.join().unwrap();
         status
     }
@@ -590,6 +638,132 @@ mod tests {
         assert_eq!(auth_status(&state, true, port), "unknown");
         *state.auth_cache.lock().unwrap() = AuthCache::default();
         assert_eq!(auth_status(&state, false, port), "unknown");
+    }
+
+    #[test]
+    fn auth_probe_accepts_chunked_http_bodies() {
+        let body = r#"{"enabled":true,"has_users":true}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n",
+            body.len()
+        );
+        assert_eq!(
+            probe_response(response, std::time::Duration::ZERO),
+            "protected"
+        );
+    }
+
+    #[test]
+    fn auth_probe_public_gate_allows_a_slow_healthy_kernel() {
+        let body = r#"{"enabled":true,"has_users":true}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        assert_eq!(
+            probe_response_with_gate(response, std::time::Duration::from_millis(500), true),
+            "protected"
+        );
+    }
+
+    #[tokio::test]
+    async fn auth_probe_gate_reuses_transport_but_never_a_previous_decision() {
+        use axum::{extract::ConnectInfo, routing::get, Router};
+        let dir = TestDir::new("gate-transport");
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let state = dir.state(listener.local_addr().unwrap().port());
+        let peers = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let requests = peers.clone();
+        let app = Router::new().route(
+            "/api/auth/status",
+            get(
+                move |ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>| {
+                    let requests = requests.clone();
+                    async move {
+                        let mut list = requests.lock().unwrap();
+                        list.push(peer);
+                        axum::Json(json!({"enabled": list.len() == 1, "has_users": true}))
+                    }
+                },
+            ),
+        );
+        let server = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        assert_eq!(
+            crate::gateway::public_access_auth_status(&state).await,
+            "protected"
+        );
+        assert_eq!(
+            crate::gateway::public_access_auth_status(&state).await,
+            "disabled"
+        );
+        let peers = peers.lock().unwrap();
+        assert_eq!(peers.len(), 2);
+        assert_eq!(
+            peers[0], peers[1],
+            "healthy keep-alive connection should be reused"
+        );
+        server.abort();
+    }
+
+    #[test]
+    fn auth_probe_rejects_oversized_and_truncated_bodies() {
+        let body = format!(
+            "{}{}",
+            r#"{"enabled":true,"has_users":true}"#,
+            " ".repeat(MAX_AUTH_BODY_BYTES as usize)
+        );
+        assert_eq!(probe_json("HTTP/1.1 200 OK", &body), "unknown");
+        assert_eq!(
+            probe_response(
+                "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n{\"enabled\":true,\"has_users\":true}".into(),
+                std::time::Duration::ZERO,
+            ),
+            "unknown"
+        );
+    }
+
+    #[test]
+    fn auth_probe_public_gate_deadline_covers_headers_and_body() {
+        use std::io::{Read, Write};
+        let dir = TestDir::new("auth-gate-deadline");
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let state = dir.state(listener.local_addr().unwrap().port());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                .unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                assert_eq!(stream.read(&mut byte).unwrap(), 1);
+                request.push(byte[0]);
+            }
+            let body = r#"{"enabled":true,"has_users":true}"#;
+            std::thread::sleep(std::time::Duration::from_millis(1200));
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1200));
+            let _ = stream.write_all(body.as_bytes());
+        });
+        let status = probe_gate(&state);
+        server.join().unwrap();
+        assert_eq!(
+            status, "unknown",
+            "headers and body must share the gate deadline"
+        );
     }
 
     #[test]

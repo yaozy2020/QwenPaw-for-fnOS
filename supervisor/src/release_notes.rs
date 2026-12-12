@@ -108,7 +108,9 @@ fn fetch_upstream_with_bases(
     api_base: &str,
     web_base: &str,
 ) -> Result<UpstreamNote, String> {
-    if crate::version::Pep440Version::parse(version).is_none() {
+    if crate::version::Pep440Version::parse(version).is_none()
+        || !crate::install::is_safe_exact_version(version)
+    {
         return Err("invalid version".into());
     }
     let client = reqwest::blocking::Client::builder()
@@ -351,6 +353,33 @@ mod tests {
         });
         assert!(cached.available);
         assert_eq!(cached.source, "none");
+    }
+
+    #[test]
+    fn rejects_url_structural_versions_before_building_a_client() {
+        for version in [
+            "2.3.0/../../x",
+            "1.0?a=b",
+            "1.0#f",
+            "1.0%2f..%2f..%2fx",
+            "1.0//attacker.example",
+            "1.0\\..\\x",
+        ] {
+            let error =
+                fetch_upstream_with_bases(version, "http://127.0.0.1:1", "http://127.0.0.1:1")
+                    .unwrap_err();
+            assert_eq!(error, "invalid version", "accepted {version:?}");
+        }
+    }
+
+    #[test]
+    fn accepts_supported_release_spellings_without_changing_requests() {
+        for version in ["2.3.0", "2.3.0.post1", "2.3.1b2", "2.3.0-beta.4"] {
+            let (api, server) = serve(404, "not found");
+            let note = fetch_upstream_with_bases(version, &api, "http://127.0.0.1:1").unwrap();
+            server.join().unwrap();
+            assert_eq!(note.source, "none", "rejected {version:?}");
+        }
     }
 
     #[test]

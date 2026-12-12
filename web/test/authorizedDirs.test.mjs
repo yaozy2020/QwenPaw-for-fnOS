@@ -554,13 +554,13 @@ test("callback renders English copy and tracks system theme changes dynamically"
     assert.equal(elements.title.textContent, "Folder Authorized");
     assert.equal(elements.close.textContent, "Close");
     assert.equal(rootAttrs["data-theme"], "light");
-    assert.equal(metaAttrs.content, "#f2f1ed");
+    assert.equal(metaAttrs.content, "#f6f7f9");
 
     media.matches = true;
     assert.equal(typeof onMediaChange, "function");
     onMediaChange();
     assert.equal(rootAttrs["data-theme"], "dark");
-    assert.equal(metaAttrs.content, "#141414");
+    assert.equal(metaAttrs.content, "#141518");
   } finally {
     globalThis.fetch = originalFetch;
   }

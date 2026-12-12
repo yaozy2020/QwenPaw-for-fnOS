@@ -145,7 +145,7 @@ test('monitor shows cold status before slow metadata, streams live process metri
   console.log(`monitor frame intervals: ${(b-a).toFixed(0)}, ${(c-b).toFixed(0)} ms`);
   for (const gap of [b-a,c-b]) { expect(gap).toBeGreaterThan(500); expect(gap).toBeLessThan(1600); }
   await expect(clock).not.toHaveText(initial);
-  await expect(page.locator('#statusUptime')).toContainText(await clock.innerText());
+  await expect(clock).toBeVisible();
   await expect(page.locator('#statusCardMount')).toContainText(/\d+\.\d%/);
   expect(statusReads).toBe(before);
   const manual = page.waitForResponse(r => new URL(r.url()).pathname === `${api}status`);
@@ -162,12 +162,13 @@ test('monitor shows cold status before slow metadata, streams live process metri
   for (const [elapsed, text] of [[86399, '23:59:59'], [86400, '1天 00:00'], [86459, '1天 00:00'], [86460, '1天 00:01']] as const) {
     await page.clock.setFixedTime((snapshot.startAt + elapsed) * 1000);
     await expect(clock).toHaveText(text);
-    await expect(page.locator('#statusUptime')).toHaveText(`已运行 ${text}`);
+    await expect(clock).toHaveAttribute('title', `已运行 ${text}`);
   }
   expect(statusReads).toBe(before + 1);
   await control('stop', '停止服务', '已停止');
   expect(await exists(`/proc/${shownPid}/stat`)).toBe(false);
-  await expect(page.locator('#statusUptime')).toBeEmpty();
+  await expect(clock).toHaveText('—');
+  await expect(clock).not.toHaveAttribute('title');
   await page.locator('#btnUninstallKernel').click();
   await page.locator('#modalConfirmBtn').click();
   await expect(state).toHaveText('内核未安装');
