@@ -43,7 +43,7 @@ fn parse_auth_body(body: &[u8]) -> Option<&'static str> {
     })
 }
 
-fn auth_status(state: &AppState, running: bool, port: u16) -> String {
+fn auth_status(state: &AppState, running: bool, port: u16, timeout: std::time::Duration) -> String {
     {
         let cache = state.auth_cache.lock().unwrap_or_else(|e| e.into_inner());
         if cache
@@ -55,7 +55,7 @@ fn auth_status(state: &AppState, running: bool, port: u16) -> String {
         }
     }
     let status = if running {
-        probe_display_status(state, port)
+        probe_display_status(state, port, timeout)
     } else {
         "unknown"
     };
@@ -96,7 +96,7 @@ async fn read_auth_status(
     parse_auth_body(&body)
 }
 
-fn probe_display_status(state: &AppState, port: u16) -> &'static str {
+fn probe_display_status(state: &AppState, port: u16, timeout: std::time::Duration) -> &'static str {
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -104,7 +104,7 @@ fn probe_display_status(state: &AppState, port: u16) -> &'static str {
         return "unknown";
     };
     runtime.block_on(async {
-        tokio::time::timeout(AUTH_DISPLAY_TIMEOUT, async {
+        tokio::time::timeout(timeout, async {
             read_auth_status(&auth_client().ok()?, state, port).await
         })
         .await
@@ -134,6 +134,13 @@ pub(crate) async fn current_auth_status(state: &AppState) -> &'static str {
 /// 全量快照由 HTTP 处理器放入 spawn_blocking;/proc 和探测不占用 Tokio 工作线程。
 /// 快照形状供桌面控制台和 Gateway API 使用。
 pub fn render_snapshot(state: &AppState) -> String {
+    render_snapshot_with_auth_timeout(state, AUTH_DISPLAY_TIMEOUT)
+}
+
+pub(super) fn render_snapshot_with_auth_timeout(
+    state: &AppState,
+    timeout: std::time::Duration,
+) -> String {
     let st = state.kernel.status_now();
     let installed = state.kernel.installed();
     let version = if installed {
@@ -143,7 +150,7 @@ pub fn render_snapshot(state: &AppState) -> String {
         String::new()
     };
     let inst = state.install.snapshot();
-    let auth_state = auth_status(state, st.running, st.port);
+    let auth_state = auth_status(state, st.running, st.port, timeout);
     let auth = auth_state == "protected";
     let start_epoch = st
         .started_at
@@ -558,7 +565,7 @@ mod tests {
         let status = if public_gate {
             probe_gate(&state).to_owned()
         } else {
-            auth_status(&state, true, port)
+            auth_status(&state, true, port, AUTH_DISPLAY_TIMEOUT)
         };
         server.join().unwrap();
         status
@@ -635,9 +642,15 @@ mod tests {
         let dir = TestDir::new("auth-unavailable");
         let port = crate::api::test_support::free_port();
         let state = dir.state(port);
-        assert_eq!(auth_status(&state, true, port), "unknown");
+        assert_eq!(
+            auth_status(&state, true, port, AUTH_DISPLAY_TIMEOUT),
+            "unknown"
+        );
         *state.auth_cache.lock().unwrap() = AuthCache::default();
-        assert_eq!(auth_status(&state, false, port), "unknown");
+        assert_eq!(
+            auth_status(&state, false, port, AUTH_DISPLAY_TIMEOUT),
+            "unknown"
+        );
     }
 
     #[test]
