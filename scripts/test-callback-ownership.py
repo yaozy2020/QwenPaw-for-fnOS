@@ -32,10 +32,13 @@ class CallbackOwnershipTests(unittest.TestCase):
                 helper.write_text("#!/bin/sh\nprintf 'dispatch=%s:%s\\n' \"$1\" \"$2\"\n")
                 helper.chmod(0o755)
                 os.chown(helper, helper_uid, 0)
+            # The package UID can access the fixture but not the runner's home.
+            # Use an absolute path through the child's cwd, including for Bash exec.
+            app = Path("/proc/self/cwd")
             result = subprocess.run(
-                [str(callback)],
-                env={"PATH": "/usr/bin:/bin", "TRIM_PKGVAR": str(base / "var"),
-                     "TRIM_APPDEST": str(base / "target")},
+                [str(app / callback.name)], cwd=base,
+                env={"PATH": "/usr/bin:/bin", "TRIM_PKGVAR": str(app / "var"),
+                     "TRIM_APPDEST": str(app / "target")},
                 user=caller_uid, group=PACKAGE_GID if caller_uid else 0,
                 extra_groups=[], capture_output=True, text=True, check=False,
             )

@@ -37,8 +37,8 @@ TOKEN = "isolated-browser-gateway-supervisor-token-2026"
 MAX_BODY = 64 * 1024
 MAX_RESPONSE = 8 * 1024 * 1024
 VERIFIED_LINK = ""
+verified_version = (ROOT / "patches" / "verified-version").read_text(encoding="ascii").strip()
 if os.environ.get("QWENPAW_E2E_INCLUDE_VERIFIED") == "1":
-    verified_version = (ROOT / "patches" / "verified-version").read_text(encoding="utf-8").strip()
     VERIFIED_LINK = (
         f"<a href='qwenpaw-{verified_version}.tar.gz' "
         "data-upload-time='2026-09-01T00:00:00Z'>verified</a>"
@@ -205,6 +205,10 @@ class GatewayFixture:
         self.base_python = self.root / "runtime-source"
         shutil.copy2(SUPERVISOR_SOURCE, self.binary)
         shutil.copy2(RUNTIME_SOURCE, self.base_python)
+        # The package user must be able to read the installer locks even when
+        # the runner's checkout is private. Use the normal app lookup path.
+        patch = ROOT / "patches" / f"qwenpaw-{verified_version}-base-path"
+        shutil.copytree(patch, self.appdest / "www/patches" / patch.name)
         self.binary_sha256 = sha256(SUPERVISOR_SOURCE)
         self.runtime_sha256 = sha256(RUNTIME_SOURCE)
         self.web_sha256 = sha256(WEB_SOURCE)
@@ -274,7 +278,7 @@ class GatewayFixture:
                 "HTTPS", "REQUEST_SCHEME", "QUERY_STRING", "REQUEST_URI", "SCRIPT_NAME",
                 "PATH_INFO", "REQUEST_METHOD", "CONTENT_LENGTH", "CONTENT_TYPE",
                 "QWENPAW_CRASH_POINT", "QWENPAW_ENABLE_CRASH_POINT",
-                "QWENPAW_TEST_RUNTIME_INSTALL_VERSION",
+                "QWENPAW_TEST_RUNTIME_INSTALL_VERSION", "QWENPAW_BASE_PATH_PATCH",
             ):
                 self.env.pop(name, None)
         for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
@@ -285,7 +289,6 @@ class GatewayFixture:
             "TRIM_PKGETC": str(self.etc),
             "TRIM_DATA_SHARE_PATHS": str(self.share_root),
             "TRIM_APPDEST": str(self.appdest),
-            "QWENPAW_BASE_PATH_PATCH": str(ROOT / "patches" / f"qwenpaw-{(ROOT / 'patches/verified-version').read_text(encoding='ascii').strip()}-base-path"),
             "TRIM_SERVICE_PORT": str(self.app_port),
             "SUPERVISOR_PORT": str(self.supervisor_port),
             "SUPERVISOR_AUTOSTART": "0",
