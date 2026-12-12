@@ -464,32 +464,15 @@ mod tests {
             ))
             .unwrap();
 
-        let snapshot_state = state.clone();
-        // Drive completion with the server's release signal. Otherwise the 300 ms
-        // display timeout races the settings transaction's durable writes on CI.
-        let snapshot = tokio::task::spawn_blocking(move || {
-            crate::api::status::render_snapshot_with_auth_timeout(
-                &snapshot_state,
-                Duration::from_secs(10),
-            )
-        });
-        auth_started_rx
-            .recv_timeout(Duration::from_secs(2))
-            .unwrap();
-
-        let save = tokio::spawn(settings(State(state.clone()), request));
-        let response = tokio::time::timeout(Duration::from_secs(3), save).await;
-        let snapshot_was_blocked = !snapshot.is_finished();
-        release_auth_tx.send(()).unwrap();
-        let body: serde_json::Value = serde_json::from_str(&snapshot.await.unwrap()).unwrap();
-
-        let response = response
-            .expect("settings must complete before releasing auth")
-            .unwrap();
-        assert!(snapshot_was_blocked, "snapshot must remain blocked on auth");
+        let response = crate::api::test_support::save_during_auth_probe(
+            &state,
+            auth_started_rx,
+            release_auth_tx,
+            || tokio::spawn(settings(State(state.clone()), request)),
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::OK);
         assert!(events.has_changed().unwrap());
-        assert_eq!(body["authStatus"], "protected");
     }
 
     #[tokio::test]

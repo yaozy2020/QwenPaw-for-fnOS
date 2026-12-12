@@ -275,6 +275,36 @@ pub(crate) mod test_support {
         management::ManagementCore,
     };
 
+    pub(crate) async fn save_during_auth_probe<T>(
+        state: &AppState,
+        auth_started: std::sync::mpsc::Receiver<()>,
+        release_auth: std::sync::mpsc::Sender<()>,
+        save: impl FnOnce() -> tokio::task::JoinHandle<T>,
+    ) -> T {
+        use std::time::Duration;
+
+        // The fixture releases auth after the settings response. The normal 300 ms
+        // display timeout can expire during durable writes on a busy runner.
+        let state = state.clone();
+        let snapshot = tokio::task::spawn_blocking(move || {
+            super::status::render_snapshot_with_auth_timeout(&state, Duration::from_secs(10))
+        });
+        auth_started
+            .recv_timeout(Duration::from_secs(2))
+            .expect("snapshot must reach the auth probe before saving settings");
+
+        let response = tokio::time::timeout(Duration::from_secs(3), save()).await;
+        let snapshot_was_blocked = !snapshot.is_finished();
+        release_auth.send(()).unwrap();
+        let body: serde_json::Value = serde_json::from_str(&snapshot.await.unwrap()).unwrap();
+        let response = response
+            .expect("settings must complete before releasing auth")
+            .unwrap();
+        assert!(snapshot_was_blocked, "snapshot must remain blocked on auth");
+        assert_eq!(body["authStatus"], "protected");
+        response
+    }
+
     struct PortReservation {
         id: u64,
         listener: TcpListener,
