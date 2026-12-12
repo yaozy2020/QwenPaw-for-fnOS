@@ -241,27 +241,31 @@ fn process_is_alive(observed: crate::procfs::ProcessIdentity) -> std::io::Result
     }
 }
 
-fn confirm_registration_executable(
+/// Return false only for a confirmed exit. Missing /proc/PID/exe alone is
+/// insufficient because a live process may also have an unreadable image.
+fn confirm_executable(
     observed: crate::procfs::ProcessIdentity,
     expected: ExecutableIdentity,
-) -> std::io::Result<()> {
-    match executable_identity(observed.pid as u32) {
-        Ok(actual) if actual == expected => Ok(()),
-        Ok(_) => Err(identity_error(
-            "process executable changed during identity registration",
-        )),
+    read_executable: impl FnOnce(u32) -> std::io::Result<ExecutableIdentity>,
+) -> std::io::Result<bool> {
+    match read_executable(observed.pid as u32) {
+        Ok(actual) if actual == expected => Ok(true),
+        Ok(_) => Err(identity_error(format!(
+            "process {} executable changed",
+            observed.pid
+        ))),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             // Linux can drop /proc/PID/exe just before publishing the zombie state.
             for _ in 0..5 {
                 if !process_is_alive(observed)? {
-                    return Ok(());
+                    return Ok(false);
                 }
                 std::thread::sleep(Duration::from_millis(1));
             }
             if process_is_alive(observed)? {
                 Err(error)
             } else {
-                Ok(())
+                Ok(false)
             }
         }
         Err(error) => Err(error),
@@ -299,7 +303,7 @@ fn capture_process_identity(pid: u32, pgid: i32) -> std::io::Result<ProcessIdent
     }
     let second_alive = process_is_alive(second)?;
     if let Some(expected) = executable.filter(|_| second_alive) {
-        confirm_registration_executable(second, expected)?;
+        confirm_executable(second, expected, executable_identity)?;
     }
     Ok(ProcessIdentity {
         pid,
@@ -311,6 +315,13 @@ fn capture_process_identity(pid: u32, pgid: i32) -> std::io::Result<ProcessIdent
 }
 
 fn verify_process_identity(identity: ProcessIdentity) -> std::io::Result<bool> {
+    verify_process_identity_with(identity, executable_identity)
+}
+
+fn verify_process_identity_with(
+    identity: ProcessIdentity,
+    mut read_executable: impl FnMut(u32) -> std::io::Result<ExecutableIdentity>,
+) -> std::io::Result<bool> {
     let Some(first) = current_process_identity(identity.pid)? else {
         return Ok(false);
     };
@@ -326,25 +337,14 @@ fn verify_process_identity(identity: ProcessIdentity) -> std::io::Result<bool> {
             identity.pid
         )));
     }
-    match crate::procfs::identity_status(first) {
-        crate::procfs::IdentityStatus::Gone => return Ok(false),
-        crate::procfs::IdentityStatus::Reused => {
-            return Err(identity_error(format!(
-                "process {} PID was reused",
-                identity.pid
-            )));
-        }
-        crate::procfs::IdentityStatus::Unknown(error) => return Err(identity_error(error)),
-        crate::procfs::IdentityStatus::Alive => {}
+    if !process_is_alive(first)? {
+        return Ok(false);
     }
     let executable = identity
         .executable
         .ok_or_else(|| identity_error("registered executable identity is unavailable"))?;
-    if executable_identity(identity.pid)? != executable {
-        return Err(identity_error(format!(
-            "process {} executable changed",
-            identity.pid
-        )));
+    if !confirm_executable(first, executable, &mut read_executable)? {
+        return Ok(false);
     }
     let Some(second) = current_process_identity(identity.pid)? else {
         return Ok(false);
@@ -358,24 +358,10 @@ fn verify_process_identity(identity: ProcessIdentity) -> std::io::Result<bool> {
             identity.pid
         )));
     }
-    match crate::procfs::identity_status(second) {
-        crate::procfs::IdentityStatus::Alive => {}
-        crate::procfs::IdentityStatus::Gone => return Ok(false),
-        crate::procfs::IdentityStatus::Reused => {
-            return Err(identity_error(format!(
-                "process {} PID was reused",
-                identity.pid
-            )));
-        }
-        crate::procfs::IdentityStatus::Unknown(error) => return Err(identity_error(error)),
+    if !process_is_alive(second)? {
+        return Ok(false);
     }
-    if executable_identity(identity.pid)? != executable {
-        return Err(identity_error(format!(
-            "process {} executable changed",
-            identity.pid
-        )));
-    }
-    Ok(true)
+    confirm_executable(second, executable, read_executable)
 }
 
 fn process_group_empty(pgid: i32, session: i32) -> std::io::Result<bool> {
@@ -810,10 +796,51 @@ mod identity_registration_tests {
             ino: expected.ino ^ 1,
             ..expected
         };
-        assert!(confirm_registration_executable(observed, different).is_err());
+        assert!(confirm_executable(observed, expected, executable_identity).unwrap());
+        assert!(confirm_executable(observed, different, executable_identity).is_err());
         drop(child.stdin.take());
         child.wait().unwrap();
-        confirm_registration_executable(observed, expected).unwrap();
+        assert!(!confirm_executable(observed, expected, executable_identity).unwrap());
+    }
+
+    #[test]
+    fn cleanup_confirms_exit_during_either_executable_read() {
+        for exit_on in [1, 2] {
+            let mut child = Command::new("/bin/cat")
+                .stdin(Stdio::piped())
+                .process_group(0)
+                .spawn()
+                .unwrap();
+            let identity = capture_process_identity(child.id(), child.id() as i32).unwrap();
+            let mut reads = 0;
+            let result = verify_process_identity_with(identity, |pid| {
+                reads += 1;
+                if reads == exit_on {
+                    drop(child.stdin.take());
+                    child.wait().unwrap();
+                }
+                executable_identity(pid)
+            });
+            assert_eq!(reads, exit_on);
+            assert!(!result.unwrap(), "exited process must not be signalled");
+            terminate_process_group(&mut child, Some(identity)).unwrap();
+        }
+    }
+
+    #[test]
+    fn cleanup_rejects_a_missing_executable_while_the_leader_is_alive() {
+        let mut child = Command::new("/bin/cat")
+            .stdin(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let identity = capture_process_identity(child.id(), child.id() as i32).unwrap();
+        let result =
+            verify_process_identity_with(identity, |_| Err(std::io::ErrorKind::NotFound.into()));
+        assert!(child.try_wait().unwrap().is_none());
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::NotFound);
     }
 
     #[test]
