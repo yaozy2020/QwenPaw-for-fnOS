@@ -1317,23 +1317,24 @@ touch "$QWENPAW_WORKING_DIR/config.json"
         )
         .unwrap();
 
-        let snapshot_state = state.clone();
-        let snapshot = thread::spawn(move || crate::api::render_snapshot(&snapshot_state));
-        auth_started_rx
-            .recv_timeout(Duration::from_secs(2))
-            .unwrap();
-
         let path = socket_path(&dir, "control");
         let listener = bind_private_socket(&path).unwrap();
         let runtime = tokio::runtime::Handle::current();
         let events = state.events.subscribe();
-        let response = exchange_request(&listener, &state, &runtime, br#"{"log_level":"info"}"#);
-        let snapshot_was_blocked = !snapshot.is_finished();
-        release_auth_tx.send(()).unwrap();
-        snapshot.join().unwrap();
+        let response = crate::api::test_support::save_during_auth_probe(
+            &state,
+            auth_started_rx,
+            release_auth_tx,
+            || {
+                let state = state.clone();
+                tokio::task::spawn_blocking(move || {
+                    exchange_request(&listener, &state, &runtime, br#"{"log_level":"info"}"#)
+                })
+            },
+        )
+        .await;
         server.join().unwrap();
 
-        assert!(snapshot_was_blocked, "snapshot must remain blocked on auth");
         assert_eq!(response["status"], 200);
         assert!(events.has_changed().unwrap());
         assert_eq!(
