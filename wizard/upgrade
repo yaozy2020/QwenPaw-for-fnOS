@@ -1,21 +1,25 @@
 [
     {
-        "stepTitle": "QwenPaw 升级",
+        "stepTitle": "升级 QwenPaw 外壳",
         "items": [
             {
                 "type": "tips",
-                "helpText": "升级前请备份需要保留的数据。外壳升级保留已安装的内核版本，不会切换到默认版本。运行环境缺损或同版本补丁需要更新时，按原版本钉重建。外壳升级不会自动切换账号的登录方式。"
+                "helpText": "<strong>升级期间服务会暂时中断。</strong> 请先等待任务结束，并备份重要数据。"
             },
             {
                 "type": "tips",
-                "helpText": "重建运行环境或应用匹配版本的兼容补丁时可能需要下载；已有下载源会继续沿用，下方选择仅在尚未配置时用于初始化。可在控制台查看或更换。"
+                "helpText": "升级会保留当前内核版本和登录方式。修复运行环境或更新适配补丁时，NAS 可能需要联网重新下载原版本。"
             },
             {
                 "type": "select",
                 "field": "wizard_pypi_mirror",
-                "label": "PyPI 安装源（已有配置会保留）",
-                "initValue": "aliyun",
+                "label": "内核下载源",
+                "initValue": "keep",
                 "options": [
+                    {
+                        "label": "沿用已有源（未配置时用阿里云）",
+                        "value": "keep"
+                    },
                     {
                         "label": "阿里云镜像源",
                         "value": "aliyun"
@@ -40,9 +44,14 @@
                 "rules": [
                     {
                         "required": true,
-                        "message": "请选择安装源"
+                        "message": "请选择内核下载源或沿用已有源"
                     }
-                ]
+                ],
+                "helpText": "仅在未保存下载源且需要下载时使用此选择。已有源会继续使用，如需更换，请在升级前打开「QwenPaw控制台 → 配置」。"
+            },
+            {
+                "type": "tips",
+                "helpText": "升级完成后，可在「QwenPaw控制台 → 概览」查看服务状态和内核版本。"
             }
         ]
     }

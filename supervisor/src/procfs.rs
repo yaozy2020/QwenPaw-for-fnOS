@@ -246,94 +246,167 @@ pub fn started_wall(pid: i32) -> Option<std::time::SystemTime> {
     Some(boot + std::time::Duration::from_secs_f64(start_ticks as f64 / 100.0))
 }
 
-pub fn rediscover_all_in_venv(port: u16, exclude: i32, venv_dir: &str) -> Result<Vec<i32>, String> {
-    use std::os::unix::fs::MetadataExt;
+enum Discovery<'a> {
+    Running(u16),
+    Uninstall {
+        markers: &'a [String; 2],
+        verify: bool,
+    },
+}
 
-    let owner_path = std::path::Path::new(venv_dir)
+pub fn rediscover_all_in_venv(port: u16, venv_dir: &str) -> Result<Vec<ProcessIdentity>, String> {
+    discover(venv_dir, Discovery::Running(port))
+}
+
+// The persisted port can be stale after a crash or a settings rollback.
+pub fn uninstall_processes(
+    cfg: &crate::kernel::KernelConfig,
+    verify: bool,
+) -> Result<Vec<ProcessIdentity>, String> {
+    let record = crate::entry_login::path(std::path::Path::new(&cfg.pid_file));
+    let markers = [
+        format!("QWENPAW_WORKING_DIR={}", cfg.share_dir),
+        format!("QWENPAW_FNOS_ENTRY_RECORD={}", record.display()),
+    ];
+    discover(
+        &cfg.venv_dir,
+        Discovery::Uninstall {
+            markers: &markers,
+            verify,
+        },
+    )
+}
+
+fn discover(venv_dir: &str, scope: Discovery<'_>) -> Result<Vec<ProcessIdentity>, String> {
+    use std::{os::unix::fs::MetadataExt, path::Path};
+    let venv = Path::new(venv_dir);
+    let home = venv
         .parent()
         .ok_or_else(|| "kernel venv has no parent directory".to_string())?;
-    let expected_uid = fs::metadata(venv_dir)
-        .or_else(|error| {
-            if error.kind() == io::ErrorKind::NotFound {
-                fs::metadata(owner_path)
-            } else {
-                Err(error)
-            }
-        })
-        .map_err(|error| format!("inspect kernel venv owner: {error}"))?
-        .uid();
-    let entries = fs::read_dir("/proc").map_err(|error| format!("scan /proc: {error}"))?;
+    let owner = match fs::symlink_metadata(venv).or_else(|e| {
+        if e.kind() == io::ErrorKind::NotFound {
+            fs::symlink_metadata(home)
+        } else {
+            Err(e)
+        }
+    }) {
+        Ok(meta) if meta.is_dir() => Some(meta.uid()),
+        Ok(_) => return Err("kernel venv or home is not a real directory".into()),
+        // A partial remove may have deleted both. Never infer authority to signal
+        // from the caller's UID. Still check for live users of the missing venv.
+        Err(e)
+            if matches!(scope, Discovery::Uninstall { .. })
+                && e.kind() == io::ErrorKind::NotFound =>
+        {
+            None
+        }
+        Err(e) => return Err(format!("inspect kernel venv owner: {e}")),
+    };
     let mut out = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(|error| format!("read /proc entry: {error}"))?;
+    let bin = venv.join("bin");
+    for entry in fs::read_dir("/proc").map_err(|e| format!("scan /proc: {e}"))? {
+        let entry = entry.map_err(|e| format!("read /proc entry: {e}"))?;
         let Ok(pid) = entry.file_name().to_string_lossy().parse::<i32>() else {
             continue;
         };
-        if pid == exclude || pid == std::process::id() as i32 {
+        if pid <= 1 || pid == std::process::id() as i32 {
             continue;
         }
-        let raw = match fs::read_to_string(format!("/proc/{pid}/cmdline")) {
-            Ok(raw) => raw,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(format!("read /proc/{pid}/cmdline: {error}")),
+        let dir = entry.path();
+        let inspect = || -> io::Result<Option<ProcessIdentity>> {
+            let Some((identity, _)) = read_stat(pid).map_err(io::Error::other)? else {
+                return Ok(None);
+            };
+            if matches!(identity.state, 'Z' | 'X') {
+                return Ok(None);
+            }
+            let uid = fs::metadata(&dir)?.uid();
+            if owner.is_some_and(|expected| uid != expected) {
+                return Ok(None);
+            }
+            let bytes = fs::read(dir.join("cmdline"))?;
+            let raw = String::from_utf8_lossy(&bytes);
+            let argv: Vec<_> = raw.trim_end_matches('\0').split('\0').collect();
+            match scope {
+                Discovery::Running(port) => {
+                    if !is_kernel_argv_in_venv(&argv, Some(port), venv_dir) {
+                        return Ok(None);
+                    }
+                }
+                Discovery::Uninstall { markers, verify } => {
+                    let program = Path::new(argv[0]);
+                    let in_bin = program.parent() == Some(bin.as_path());
+                    if is_kernel_argv_in_venv(&argv, None, venv_dir) {
+                        let actual = fs::metadata(dir.join("exe"))?;
+                        let expected = fs::metadata(program)
+                            .map_err(|e| io::Error::other(format!("无法核验内核解释器: {e}")))?;
+                        if (actual.dev(), actual.ino()) != (expected.dev(), expected.ino()) {
+                            return Err(io::Error::other("内核解释器身份不匹配"));
+                        }
+                    } else {
+                        // Only inspect the package user's processes. A different command
+                        // may be a detached worker or a user's own venv session.
+                        let inherited = owner.is_some()
+                            && match fs::read(dir.join("environ")) {
+                                Ok(env) => markers.iter().all(|m| {
+                                    env.split(|b| *b == 0).any(|field| field == m.as_bytes())
+                                }),
+                                Err(e)
+                                    if !in_bin && e.kind() == io::ErrorKind::PermissionDenied =>
+                                {
+                                    false
+                                }
+                                Err(e) => return Err(e),
+                            };
+                        if !inherited {
+                            if in_bin && verify {
+                                return Err(io::Error::other(
+                                    "仍有进程使用内核运行环境，无法确认归属，请先结束该任务",
+                                ));
+                            }
+                            return Ok(None);
+                        }
+                    }
+                    if owner.is_none() {
+                        return Err(io::Error::other("无法确认运行环境属主"));
+                    }
+                }
+            }
+            match identity_status(identity) {
+                IdentityStatus::Alive => Ok(Some(identity)),
+                IdentityStatus::Gone => Ok(None),
+                _ => Err(io::Error::other(
+                    "process identity changed during discovery",
+                )),
+            }
         };
-        if raw.is_empty() {
-            continue;
-        }
-        let argv: Vec<&str> = raw.trim_end_matches('\0').split('\0').collect();
-        if !is_kernel_argv_in_venv(&argv, port, venv_dir) {
-            continue;
-        }
-        let process_uid = match fs::metadata(format!("/proc/{pid}")) {
-            Ok(metadata) => metadata.uid(),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(format!("inspect /proc/{pid} owner: {error}")),
-        };
-        if process_uid == expected_uid {
-            out.push(pid);
+        if let Some(Some(identity)) =
+            process_entry(inspect()).map_err(|e| format!("inspect /proc/{pid}: {e}"))?
+        {
+            out.push(identity);
         }
     }
     Ok(out)
 }
 
-fn is_kernel_argv_in_venv(argv: &[&str], port: u16, venv_dir: &str) -> bool {
-    let Some(program) = argv.first() else {
+fn is_kernel_argv_in_venv(argv: &[&str], port: Option<u16>, venv_dir: &str) -> bool {
+    let [program, "-m", "qwenpaw", "app", args @ ..] = argv else {
         return false;
     };
     let program = std::path::Path::new(program);
-    let venv = std::path::Path::new(venv_dir);
-    let in_venv_bin = program
-        .parent()
-        .is_some_and(|parent| parent == venv.join("bin"));
-    let python_program = program
-        .file_name()
-        .is_some_and(|name| name.to_string_lossy().starts_with("python3"));
-    in_venv_bin && python_program && is_kernel_argv(argv, port)
-}
-
-fn is_kernel_argv(argv: &[&str], port: u16) -> bool {
-    let mut ok_base = false;
-    let mut ok_mod = false;
-    let mut ok_app = false;
-    let mut ok_port = false;
-    for (i, a) in argv.iter().enumerate() {
-        if std::path::Path::new(a)
+    let bin = std::path::Path::new(venv_dir).join("bin");
+    if program.parent() != Some(bin.as_path())
+        || !program
             .file_name()
-            .map(|f| f.to_string_lossy().starts_with("python3"))
-            .unwrap_or(false)
-        {
-            ok_base = true;
-        }
-        match *a {
-            "-m" => ok_mod = argv.get(i + 1) == Some(&"qwenpaw"),
-            "app" => ok_app = true,
-            "--port" => {
-                ok_port = argv.get(i + 1).and_then(|p| p.parse::<u16>().ok()) == Some(port);
-            }
-            _ => {}
-        }
+            .is_some_and(|name| name.to_string_lossy().starts_with("python3"))
+    {
+        return false;
     }
-    ok_base && ok_mod && ok_app && ok_port
+    let mut ports = args.windows(2).filter(|pair| pair[0] == "--port");
+    let Some(actual) = ports.next().and_then(|pair| pair[1].parse::<u16>().ok()) else {
+        return false;
+    };
+    actual != 0 && ports.next().is_none() && port.is_none_or(|p| actual == p)
 }
 
 #[cfg(test)]
@@ -389,9 +462,21 @@ mod tests {
             "--port",
             "18088",
         ];
-        assert!(is_kernel_argv_in_venv(&valid, 18088, "/srv/home/venv"));
-        assert!(!is_kernel_argv_in_venv(&valid, 18088, "/srv/other/venv"));
-        assert!(!is_kernel_argv_in_venv(&valid, 18089, "/srv/home/venv"));
+        assert!(is_kernel_argv_in_venv(
+            &valid,
+            Some(18088),
+            "/srv/home/venv"
+        ));
+        assert!(!is_kernel_argv_in_venv(
+            &valid,
+            Some(18088),
+            "/srv/other/venv"
+        ));
+        assert!(!is_kernel_argv_in_venv(
+            &valid,
+            Some(18089),
+            "/srv/home/venv"
+        ));
         let external = [
             "/usr/bin/python3",
             "-m",
@@ -400,6 +485,10 @@ mod tests {
             "--port",
             "18088",
         ];
-        assert!(!is_kernel_argv_in_venv(&external, 18088, "/srv/home/venv"));
+        assert!(!is_kernel_argv_in_venv(
+            &external,
+            Some(18088),
+            "/srv/home/venv"
+        ));
     }
 }

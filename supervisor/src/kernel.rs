@@ -140,6 +140,131 @@ fn merge_identity(
     processes.entry(identity.pid).or_insert(identity);
 }
 
+// Snapshot every tree before sending the first TERM. Once a leader exits,
+// detached workers no longer have a parent edge back to that leader.
+fn stop_trees(processes: &mut BTreeMap<i32, procfs::ProcessIdentity>) -> Result<(), String> {
+    if processes.is_empty() {
+        return Ok(());
+    }
+    let roots: Vec<_> = processes.values().copied().collect();
+    let groups: Vec<_> = roots
+        .iter()
+        .copied()
+        .filter(|id| id.pid == id.pgrp)
+        .collect();
+    let collect = |processes: &mut BTreeMap<i32, procfs::ProcessIdentity>| -> Result<(), String> {
+        for &root in &roots {
+            match procfs::identity_status(root) {
+                procfs::IdentityStatus::Gone => continue,
+                procfs::IdentityStatus::Alive => {}
+                _ => return Err(format!("cannot verify PID {} during stop", root.pid)),
+            }
+            match procfs::descendants_of_checked(root) {
+                Ok(children) => {
+                    for child in children {
+                        merge_identity(processes, child);
+                    }
+                }
+                Err(_) if procfs::identity_status(root) == procfs::IdentityStatus::Gone => {}
+                Err(error) => return Err(error),
+            }
+        }
+        for group in &groups {
+            for member in procfs::processes_in_group(group.pid, group.session)? {
+                merge_identity(processes, member);
+            }
+        }
+        Ok(())
+    };
+    collect(processes)?;
+    let mut diagnostics = Vec::new();
+    for &group in &groups {
+        if let Err(e) = signal_group_verified(group, libc::SIGTERM) {
+            diagnostics.push(e);
+        }
+    }
+    let mut notified = std::collections::BTreeSet::new();
+    for _ in 0..10 {
+        for &id in processes.values() {
+            if notified.insert(id.pid) {
+                if let Err(e) = signal_verified(id, libc::SIGTERM) {
+                    diagnostics.push(e);
+                }
+            }
+        }
+        if roots
+            .iter()
+            .all(|id| procfs::identity_status(*id) != procfs::IdentityStatus::Alive)
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+        if let Err(e) = collect(processes) {
+            diagnostics.push(e);
+            break;
+        }
+    }
+    for &id in &roots {
+        if let Err(e) = signal_verified(id, libc::SIGKILL) {
+            diagnostics.push(e);
+        }
+    }
+    for &group in &groups {
+        if let Err(e) = signal_group_verified(group, libc::SIGKILL) {
+            diagnostics.push(e);
+        }
+    }
+    let detached: Vec<_> = processes
+        .values()
+        .copied()
+        .filter(|id| {
+            !groups.iter().any(|g| g.pid == id.pgrp)
+                && procfs::identity_status(*id) == procfs::IdentityStatus::Alive
+        })
+        .collect();
+    if !detached.is_empty() {
+        for &id in &detached {
+            if let Err(e) = signal_verified(id, libc::SIGTERM) {
+                diagnostics.push(e);
+            }
+        }
+        std::thread::sleep(Duration::from_secs(1));
+        for id in detached {
+            if let Err(e) = signal_verified(id, libc::SIGKILL) {
+                diagnostics.push(e);
+            }
+        }
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let mut unresolved = Vec::new();
+        for &id in processes.values() {
+            match procfs::identity_status(id) {
+                procfs::IdentityStatus::Gone => {}
+                status => unresolved.push(format!("PID {} unresolved: {status:?}", id.pid)),
+            }
+        }
+        for group in &groups {
+            for member in procfs::processes_in_group(group.pid, group.session)? {
+                unresolved.push(format!(
+                    "process group {} still contains PID {}",
+                    group.pid, member.pid
+                ));
+            }
+        }
+        if unresolved.is_empty() || Instant::now() >= deadline {
+            diagnostics.extend(unresolved);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if diagnostics.is_empty() {
+        Ok(())
+    } else {
+        Err(diagnostics.join("; "))
+    }
+}
+
 fn available_loopback_port(requested: u16) -> Result<u16, String> {
     #[cfg(test)]
     if crate::api::test_support::is_fixture_port(requested) {
@@ -611,8 +736,22 @@ impl KernelManager {
     }
 
     pub fn stop_sync(&self) {
+        self.stop_processes(false);
+    }
+
+    pub fn stop_for_uninstall(&self) -> Result<(), String> {
+        self.stop_processes(true);
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.last_stop_clean {
+            Ok(())
+        } else {
+            Err(state.stop_diagnostics.join("; "))
+        }
+    }
+
+    fn stop_processes(&self, uninstall: bool) {
         let _lifecycle = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
-        let (mut target, mut target_identity, pending) = {
+        let (target, tracked, pending) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             state.last_stop_clean = false;
             state.stop_diagnostics.clear();
@@ -622,370 +761,61 @@ impl KernelManager {
                 state.pending_stop.clone(),
             )
         };
-        let mut diagnostics = Vec::new();
         let mut processes = BTreeMap::new();
-        for identity in pending {
-            merge_identity(&mut processes, identity);
-        }
-
-        if target > 0 && target_identity.is_none() {
-            match procfs::process_identity(target) {
-                Ok(Some(identity)) => target_identity = Some(identity),
-                Ok(None) => {}
-                Err(error) => diagnostics.push(error),
-            }
-        }
-        if let Some(identity) = target_identity {
-            match procfs::identity_status(identity) {
-                procfs::IdentityStatus::Alive => merge_identity(&mut processes, identity),
-                procfs::IdentityStatus::Gone => {}
-                procfs::IdentityStatus::Reused => diagnostics.push(format!(
-                    "tracked PID {} identity changed: recorded starttime {} no longer matches the current process",
-                    identity.pid, identity.starttime
-                )),
-                procfs::IdentityStatus::Unknown(error) => diagnostics.push(error),
-            }
-        }
-        match procfs::rediscover_all_in_venv(self.port(), target, &self.cfg.venv_dir) {
-            Ok(candidates) => {
-                for candidate in candidates {
-                    match procfs::process_identity(candidate) {
-                        Ok(Some(identity)) => merge_identity(&mut processes, identity),
-                        Ok(None) => diagnostics.push(format!(
-                            "rediscovered kernel PID {candidate} exited before identity check"
-                        )),
-                        Err(error) => diagnostics.push(error),
-                    }
-                }
-            }
-            Err(error) => diagnostics.push(error),
-        }
-        target = processes.keys().copied().max().unwrap_or(0);
-        target_identity = processes.get(&target).copied();
-        if !diagnostics.is_empty() {
-            self.record_stop_failure(
-                target,
-                target_identity,
-                processes.values().copied().collect(),
-                diagnostics,
-            );
-            return;
-        }
-        if target <= 0 {
-            processes.retain(|_, identity| match procfs::identity_status(*identity) {
-                procfs::IdentityStatus::Gone => false,
-                procfs::IdentityStatus::Alive => true,
-                procfs::IdentityStatus::Reused => {
-                    diagnostics.push(format!("pending PID {} identity changed", identity.pid));
-                    true
-                }
-                procfs::IdentityStatus::Unknown(error) => {
-                    diagnostics.push(error);
-                    true
-                }
-            });
-            if !diagnostics.is_empty() {
-                self.record_stop_failure(
-                    0,
-                    None,
-                    processes.values().copied().collect(),
-                    diagnostics,
-                );
-                return;
-            }
-            for identity in processes.values().copied() {
-                if let Err(error) = signal_verified(identity, libc::SIGTERM) {
-                    diagnostics.push(error);
-                }
-            }
-            if !processes.is_empty() {
-                std::thread::sleep(Duration::from_secs(1));
-            }
-            for identity in processes.values().copied() {
-                if procfs::identity_status(identity) == procfs::IdentityStatus::Alive {
-                    if let Err(error) = signal_verified(identity, libc::SIGKILL) {
-                        diagnostics.push(error);
-                    }
-                }
-            }
-            for identity in processes.values().copied() {
+        let result = (|| -> Result<(), String> {
+            for identity in pending.into_iter().chain(tracked) {
                 match procfs::identity_status(identity) {
-                    procfs::IdentityStatus::Gone => {}
-                    procfs::IdentityStatus::Alive => {
-                        diagnostics.push(format!("pending PID {} still alive", identity.pid))
-                    }
-                    procfs::IdentityStatus::Reused => diagnostics.push(format!(
-                        "pending PID {} identity changed during verification",
-                        identity.pid
-                    )),
-                    procfs::IdentityStatus::Unknown(error) => diagnostics.push(error),
+                    procfs::IdentityStatus::Alive => merge_identity(&mut processes, identity),
+                    procfs::IdentityStatus::Gone => {},
+                    procfs::IdentityStatus::Reused => return Err(format!("tracked PID {} identity changed: recorded starttime {} no longer matches the current process",identity.pid,identity.starttime)),
+                    procfs::IdentityStatus::Unknown(error) => return Err(error),
                 }
             }
-            if !diagnostics.is_empty() {
-                self.record_stop_failure(
-                    0,
-                    None,
-                    processes.values().copied().collect(),
-                    diagnostics,
-                );
-                return;
-            }
-            if let Err(error) = std::fs::remove_file(&self.cfg.pid_file) {
-                if error.kind() != std::io::ErrorKind::NotFound {
-                    self.record_stop_failure(
-                        0,
-                        None,
-                        Vec::new(),
-                        vec![format!("remove stale kernel PID file: {error}")],
-                    );
-                    return;
-                }
-            }
-            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            state.tracked = 0;
-            state.tracked_identity = None;
-            state.pending_stop.clear();
-            state.cache_pid = 0;
-            state.started_wall = None;
-            state.stop_diagnostics.clear();
-            state.last_stop_clean = true;
-            return;
-        }
-
-        let target_identity = target_identity.expect("verified kernel target identity");
-        let group_ok = target_identity.pgrp == target;
-        let group = if group_ok {
-            match procfs::processes_in_group(target, target_identity.session) {
-                Ok(members) => {
-                    for identity in members {
-                        merge_identity(&mut processes, identity);
-                    }
-                    true
-                }
-                Err(error) => {
-                    diagnostics.push(error);
-                    false
-                }
-            }
-        } else {
-            false
-        };
-        match procfs::descendants_of_checked(target_identity) {
-            Ok(descendants) => {
-                for identity in descendants {
-                    merge_identity(&mut processes, identity);
-                }
-            }
-            Err(error) => diagnostics.push(error),
-        }
-        if !diagnostics.is_empty() {
-            self.record_stop_failure(
-                target,
-                Some(target_identity),
-                processes.values().copied().collect(),
-                diagnostics,
-            );
-            return;
-        }
-
-        // 第一阶段:进程组 TERM + 身份核验后的 leader/后代 TERM,宽限期最多 10 秒。
-        if group {
-            if let Err(error) = signal_group_verified(target_identity, libc::SIGTERM) {
-                diagnostics.push(error);
-            }
-        }
-        let initial: Vec<_> = processes.values().copied().collect();
-        for identity in &initial {
-            if let Err(error) = signal_verified(*identity, libc::SIGTERM) {
-                diagnostics.push(error);
-            }
-        }
-        for _ in 0..10 {
-            if procfs::identity_status(target_identity) != procfs::IdentityStatus::Alive {
-                break;
-            }
-            match procfs::descendants_of_checked(target_identity) {
-                Ok(descendants) => {
-                    for identity in descendants {
-                        if !processes.contains_key(&identity.pid) {
-                            merge_identity(&mut processes, identity);
-                            if let Err(error) = signal_verified(identity, libc::SIGTERM) {
-                                diagnostics.push(error);
-                            }
-                        }
-                    }
-                }
-                Err(error)
-                    if procfs::identity_status(target_identity) != procfs::IdentityStatus::Gone =>
-                {
-                    diagnostics.push(error)
-                }
-                Err(_) => {}
-            }
-            if group {
-                match procfs::processes_in_group(target, target_identity.session) {
-                    Ok(members) => {
-                        for identity in members {
-                            if !processes.contains_key(&identity.pid) {
-                                merge_identity(&mut processes, identity);
-                            }
-                        }
-                    }
-                    Err(error) => diagnostics.push(error),
-                }
-            }
-            let all_gone = processes
-                .values()
-                .all(|identity| procfs::identity_status(*identity) == procfs::IdentityStatus::Gone);
-            let group_empty = if group {
-                procfs::processes_in_group(target, target_identity.session)
-                    .map(|members| members.is_empty())
-                    .unwrap_or(false)
+            let candidates = if uninstall {
+                procfs::uninstall_processes(&self.cfg, false)?
             } else {
-                true
+                procfs::rediscover_all_in_venv(self.port(), &self.cfg.venv_dir)?
             };
-            if all_gone && group_empty {
-                break;
+            for identity in candidates {
+                merge_identity(&mut processes, identity);
             }
-            std::thread::sleep(Duration::from_secs(1));
-        }
-
-        // 第二阶段:leader KILL;第三阶段:进程组 KILL,保留原有分层边界。
-        if procfs::identity_status(target_identity) == procfs::IdentityStatus::Alive {
-            if let Err(error) = signal_verified(target_identity, libc::SIGKILL) {
-                diagnostics.push(error);
+            if target > 0
+                && tracked.is_none()
+                && !processes.contains_key(&target)
+                && procfs::process_identity(target)?.is_some()
+            {
+                return Err(format!("cannot verify tracked PID {target}"));
             }
-        }
-        if group {
-            if let Err(error) = signal_group_verified(target_identity, libc::SIGKILL) {
-                diagnostics.push(error);
-            }
-        }
-
-        // 组外(含双 setsid 后代)继续 TERM → 1 秒 → KILL,逐个用 pidfd 锁定身份。
-        let mut detached = Vec::new();
-        for identity in processes.values().copied() {
-            if group && identity.pgrp == target {
-                continue;
-            }
-            if procfs::identity_status(identity) == procfs::IdentityStatus::Alive {
-                detached.push(identity);
-                if let Err(error) = signal_verified(identity, libc::SIGTERM) {
-                    diagnostics.push(error);
+            stop_trees(&mut processes)?;
+            if uninstall {
+                let remaining = procfs::uninstall_processes(&self.cfg, true)?;
+                if !remaining.is_empty() {
+                    return Err(format!("卸载前仍有受管进程存活: {remaining:?}"));
                 }
             }
-        }
-        if !detached.is_empty() {
-            std::thread::sleep(Duration::from_secs(1));
-        }
-        for identity in detached {
-            if procfs::identity_status(identity) == procfs::IdentityStatus::Alive {
-                if let Err(error) = signal_verified(identity, libc::SIGKILL) {
-                    diagnostics.push(error);
-                }
+            match std::fs::remove_file(&self.cfg.pid_file) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(format!("remove kernel PID file: {e}")),
             }
-        }
-
-        // 必须实际确认收集到的每个进程身份及整个目标组均消失;无法读/proc 也按失败处理。
-        let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            let mut unresolved = Vec::new();
-            for identity in processes.values().copied() {
-                match procfs::identity_status(identity) {
-                    procfs::IdentityStatus::Gone => {}
-                    procfs::IdentityStatus::Alive => {
-                        unresolved.push(format!("PID {} still alive", identity.pid))
-                    }
-                    procfs::IdentityStatus::Reused => unresolved.push(format!(
-                        "PID {} identity changed during stop verification",
-                        identity.pid
-                    )),
-                    procfs::IdentityStatus::Unknown(error) => unresolved.push(error),
-                }
-            }
-            if group {
-                match procfs::processes_in_group(target, target_identity.session) {
-                    Ok(members) if members.is_empty() => {}
-                    Ok(members) => unresolved.extend(members.into_iter().map(|member| {
-                        format!("process group {target} still contains PID {}", member.pid)
-                    })),
-                    Err(error) => unresolved.push(error),
-                }
-            }
-            if unresolved.is_empty() {
-                break;
-            }
-            if Instant::now() >= deadline {
-                diagnostics.extend(unresolved);
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        if !diagnostics.is_empty() {
+        })();
+        if let Err(error) = result {
             self.record_stop_failure(
                 target,
-                Some(target_identity),
-                processes.values().copied().collect(),
-                diagnostics,
+                tracked,
+                processes.into_values().collect(),
+                vec![error],
             );
             return;
-        }
-
-        if let Err(error) = std::fs::remove_file(&self.cfg.pid_file) {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                self.record_stop_failure(
-                    target,
-                    Some(target_identity),
-                    processes.values().copied().collect(),
-                    vec![format!("remove kernel PID file: {error}")],
-                );
-                return;
-            }
         }
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.tracked = 0;
         state.tracked_identity = None;
         state.pending_stop.clear();
         state.cache_pid = 0;
+        state.cache_at = None;
         state.started_wall = None;
-        state.stop_diagnostics.clear();
         state.last_stop_clean = true;
-    }
-
-    pub fn stop_for_uninstall(&self) -> Result<(), String> {
-        let candidates = procfs::rediscover_all_in_venv(self.port(), 0, &self.cfg.venv_dir)?;
-        for pid in candidates {
-            let Some(identity) = procfs::process_identity(pid)? else {
-                continue;
-            };
-            {
-                let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-                state.tracked = pid;
-                state.tracked_identity = Some(identity);
-                state.pending_stop.clear();
-                state.cache_pid = 0;
-                state.cache_at = None;
-            }
-            self.stop_sync();
-            if !self.last_stop_clean() {
-                let diagnostics = self
-                    .state
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .stop_diagnostics
-                    .join("; ");
-                return Err(format!("停止孤儿内核 PID {pid} 失败: {diagnostics}"));
-            }
-        }
-        let remaining = procfs::rediscover_all_in_venv(self.port(), 0, &self.cfg.venv_dir)?;
-        if !remaining.is_empty() {
-            return Err(format!("卸载前仍有内核进程存活: {remaining:?}"));
-        }
-        match std::fs::remove_file(&self.cfg.pid_file) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(format!("清理内核 PID 文件失败: {error}")),
-        }
     }
 
     pub fn metrics_now(&self) -> (i32, Option<SystemTime>, Option<f64>, i64) {
@@ -1011,19 +841,10 @@ impl KernelManager {
         let mut adopted = false;
         let pid;
         if !cache_valid {
-            let discovered = procfs::rediscover_all_in_venv(self.port(), 0, &self.cfg.venv_dir)
-                .and_then(|all| {
-                    let best = all.iter().copied().max().unwrap_or(0);
-                    if best == 0 {
-                        return Ok((0, None));
-                    }
-                    match procfs::process_identity(best) {
-                        Ok(Some(identity)) => Ok((best, Some(identity))),
-                        Ok(None) => Err(format!(
-                            "rediscovered kernel PID {best} exited before status identity check"
-                        )),
-                        Err(error) => Err(error),
-                    }
+            let discovered =
+                procfs::rediscover_all_in_venv(self.port(), &self.cfg.venv_dir).map(|all| {
+                    let best = all.into_iter().max_by_key(|id| id.pid);
+                    (best.map_or(0, |id| id.pid), best)
                 });
             let (best, identity) = match discovered {
                 Ok(discovered) => discovered,
@@ -1798,6 +1619,16 @@ time.sleep(3600)
         let port = crate::api::test_support::free_port();
         let state = dir.state(port);
         let python = install_discoverable_python(&dir, &state);
+        std::fs::write(
+            dir.0.join("qwenpaw/__main__.py"),
+            r#"import os, pathlib, subprocess, time
+worker = subprocess.Popen(['/bin/sleep','30'], start_new_session=True)
+root = pathlib.Path(os.environ['QWENPAW_TEST_ROOT'])
+(root / ('ready-' + str(os.getpid()))).write_text(str(worker.pid))
+time.sleep(30)
+"#,
+        )
+        .unwrap();
         let first = spawn_discoverable_kernel(&dir, &python, port);
         let second = spawn_discoverable_kernel(&dir, &python, port);
         let first_identity = procfs::process_identity(first.0.id() as i32)
@@ -1806,22 +1637,34 @@ time.sleep(3600)
         let second_identity = procfs::process_identity(second.0.id() as i32)
             .unwrap()
             .expect("second fixture identity");
-        let mut discovered = procfs::rediscover_all_in_venv(
+        let discovered = procfs::rediscover_all_in_venv(
             port,
-            0,
             &std::path::Path::new(&state.home_dir)
                 .join("venv")
                 .to_string_lossy(),
         )
         .unwrap();
+        let mut discovered: Vec<_> = discovered.into_iter().map(|id| id.pid).collect();
         discovered.sort_unstable();
         let mut expected = vec![first.0.id() as i32, second.0.id() as i32];
         expected.sort_unstable();
         assert_eq!(discovered, expected);
-
+        let workers = [first_identity, second_identity].map(|parent| {
+            let children = procfs::descendants_of_checked(parent).unwrap();
+            assert_eq!(children.len(), 1);
+            assert_eq!(children[0].session, children[0].pid);
+            children[0]
+        });
         state.kernel.stop_sync();
 
         assert!(state.kernel.last_stop_clean());
+        for worker in workers {
+            let status = procfs::identity_status(worker);
+            if status == procfs::IdentityStatus::Alive {
+                super::signal_verified(worker, libc::SIGKILL).unwrap();
+            }
+            assert_eq!(status, procfs::IdentityStatus::Gone);
+        }
         assert_eq!(
             procfs::identity_status(first_identity),
             procfs::IdentityStatus::Gone
@@ -1830,6 +1673,51 @@ time.sleep(3600)
             procfs::identity_status(second_identity),
             procfs::IdentityStatus::Gone
         );
+    }
+
+    #[test]
+    fn uninstall_handles_changed_port_and_detached_workers_without_guessing() {
+        use crate::api::test_support::{ChildGuard, TestDir};
+        use std::os::unix::process::CommandExt;
+        let dir = TestDir::new("uninstall-workers");
+        let state = dir.state(0);
+        let python = install_discoverable_python(&dir, &state);
+        let port = crate::api::test_support::free_port();
+        state.kernel.set_port(0);
+        let kernel = spawn_discoverable_kernel(&dir, &python, port);
+        let worker = |managed: bool| {
+            let mut cmd = std::process::Command::new(&python);
+            cmd.args(["-c", "import time; time.sleep(30)"])
+                .process_group(0);
+            if managed {
+                cmd.env("QWENPAW_WORKING_DIR", &state.kernel.cfg.share_dir)
+                    .env("QWENPAW_FNOS_ENTRY_RECORD", state.kernel.entry_record());
+            }
+            ChildGuard(cmd.spawn().unwrap())
+        };
+        let owned = worker(true);
+        let unknown = worker(false);
+        let identity = |child: &ChildGuard| {
+            procfs::process_identity(child.0.id() as i32)
+                .unwrap()
+                .unwrap()
+        };
+        let targets = [identity(&kernel), identity(&owned)];
+        let sentinel = identity(&unknown);
+        let result = state.kernel.stop_for_uninstall();
+        assert!(result.unwrap_err().contains("无法确认归属"));
+        for target in targets {
+            assert_eq!(
+                procfs::identity_status(target),
+                procfs::IdentityStatus::Gone
+            );
+        }
+        assert_eq!(
+            procfs::identity_status(sentinel),
+            procfs::IdentityStatus::Alive
+        );
+        drop(unknown);
+        state.kernel.stop_for_uninstall().unwrap();
     }
 
     #[test]

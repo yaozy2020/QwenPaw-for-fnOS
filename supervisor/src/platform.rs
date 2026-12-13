@@ -361,18 +361,22 @@ fn read_pin_state(var_dir: &str) -> Result<PinState, String> {
     }
 }
 
+fn wizard_mirror_url(seed: &str) -> Result<String, String> {
+    match seed {
+        "official" => Ok("https://pypi.org/simple".into()),
+        // The upgrade wizard's keep option only needs a default if no record exists.
+        "keep" => crate::install::resolve_mirror("aliyun"),
+        _ => crate::install::resolve_mirror(seed),
+    }
+}
+
 fn mirror_seed_if_needed(cfg: &Config, raw_seed: &str) -> Result<(), String> {
     let path = Path::new(&cfg.var_dir).join("pip-mirror");
     match fs::symlink_metadata(&path) {
         Ok(metadata) if metadata.file_type().is_file() => Ok(()),
         Ok(_) => Err("pip-mirror 不是普通文件，拒绝覆盖".into()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let seed = if raw_seed == "official" {
-                "https://pypi.org/simple"
-            } else {
-                raw_seed
-            };
-            let resolved = crate::install::resolve_mirror(seed)?;
+            let resolved = wizard_mirror_url(raw_seed)?;
             crate::mirror::write(&cfg.var_dir, &resolved)
                 .map_err(|error| format!("初始化 pip-mirror 失败: {error:?}"))
         }
@@ -914,13 +918,21 @@ fn config_init(var_dir: &str) -> (String, Vec<String>) {
 fn upgrade_init(var_dir: &str) -> String {
     let path = Path::new(var_dir).join("pip-mirror");
     let mirror = match first_line_without_ascii_whitespace(&path) {
-        None => "aliyun".to_string(),
-        Some(value) if value.contains("tsinghua") => "tsinghua".into(),
-        Some(value) if value.contains("aliyun") => "aliyun".into(),
-        Some(value) if value.contains("ustc") => "ustc".into(),
-        Some(value) if value.contains("tencent") => "tencent".into(),
-        Some(value) if value.contains("pypi.org") || value.is_empty() => "official".into(),
-        Some(value) => value,
+        None => "aliyun",
+        Some(value) if value.is_empty() => "official",
+        Some(value) => {
+            // Match the complete index address, never a provider name inside a custom URL.
+            let index = value.replacen("http://", "https://", 1);
+            ["aliyun", "tsinghua", "ustc", "tencent", "official"]
+                .into_iter()
+                .find(|&name| {
+                    value == name
+                        || wizard_mirror_url(name).is_ok_and(|url| {
+                            url.trim_end_matches('/') == index.trim_end_matches('/')
+                        })
+                })
+                .unwrap_or("keep")
+        }
     };
     format!("wizard_pypi_mirror={mirror}\n")
 }
@@ -1219,42 +1231,85 @@ mod tests {
         let var = temp_var("config-init");
         fs::create_dir_all(&var).unwrap();
         fs::write(var.join("service_port"), " 18 088 \nignored\n").unwrap();
-        fs::write(var.join("qwenpaw-log-level"), "trace\n").unwrap();
-        let before = fs::read(var.join("qwenpaw-log-level")).unwrap();
-        let (output, diagnostics) = config_init(var.to_str().unwrap());
+        let path = var.join("qwenpaw-log-level");
+        for level in ["critical", "error", "warning", "info", "debug", "trace"] {
+            let saved = format!("{level}\n");
+            fs::write(&path, &saved).unwrap();
+            let (output, diagnostics) = config_init(var.to_str().unwrap());
+            assert_eq!(
+                output,
+                format!("wizard_port=18088\nservice_port=18088\nwizard_log_level={level}\n")
+            );
+            assert!(diagnostics.is_empty());
+            assert_eq!(fs::read_to_string(&path).unwrap(), saved);
+        }
         assert_eq!(
-            output,
-            "wizard_port=18088\nservice_port=18088\nwizard_log_level=trace\n"
+            fs::read_to_string(var.join("service_port")).unwrap(),
+            " 18 088 \nignored\n"
         );
-        assert!(diagnostics.is_empty());
-        assert_eq!(fs::read(var.join("qwenpaw-log-level")).unwrap(), before);
-
-        fs::write(var.join("qwenpaw-log-level"), "critical\n").unwrap();
-        let (output, diagnostics) = config_init(var.to_str().unwrap());
-        assert!(output.ends_with("wizard_log_level=critical\n"));
-        assert!(diagnostics.is_empty());
         fs::remove_dir_all(var).unwrap();
     }
 
     #[test]
     fn wizard_choices_cover_shared_mirrors_and_all_supported_log_levels() {
-        for wizard in [
-            include_str!("../../wizard/install"),
-            include_str!("../../wizard/upgrade"),
-        ] {
+        use serde_json::Value;
+
+        fn field<'a>(steps: &'a [Value], name: &str) -> &'a Value {
+            let mut matches = steps
+                .iter()
+                .flat_map(|step| step["items"].as_array().unwrap())
+                .filter(|item| item["field"] == name);
+            let item = matches.next().unwrap_or_else(|| panic!("missing {name}"));
+            assert!(matches.next().is_none(), "duplicate {name}");
+            item
+        }
+
+        let install: Vec<Value> =
+            serde_json::from_str(include_str!("../../wizard/install")).unwrap();
+        let config: Vec<Value> = serde_json::from_str(include_str!("../../wizard/config")).unwrap();
+        let upgrade: Vec<Value> =
+            serde_json::from_str(include_str!("../../wizard/upgrade")).unwrap();
+        for wizard in [&install, &upgrade] {
+            let options = field(wizard, "wizard_pypi_mirror")["options"]
+                .as_array()
+                .unwrap();
             for mirror in ["aliyun", "tsinghua", "ustc", "tencent", "official"] {
                 assert!(
-                    wizard.contains(&format!("\"value\": \"{mirror}\"")),
-                    "wizard is missing mirror {mirror}"
+                    options.iter().any(|option| option["value"] == mirror),
+                    "missing {mirror}"
                 );
             }
         }
-        let config = include_str!("../../wizard/config");
+
+        let upgrade_source = field(&upgrade, "wizard_pypi_mirror");
+        assert_eq!(upgrade_source["initValue"], "keep");
+        let sources = upgrade_source["options"].as_array().unwrap();
+        assert!(sources.iter().any(|option| option["value"] == "keep"));
+        for option in sources {
+            let url = wizard_mirror_url(option["value"].as_str().unwrap()).unwrap();
+            assert!(url.starts_with("https://"));
+        }
+
+        let port = field(&install, "wizard_port");
+        let log = field(&install, "wizard_log_level");
+        assert_eq!(port["rules"], field(&config, "wizard_port")["rules"]);
+        assert_eq!(
+            log["options"],
+            field(&config, "wizard_log_level")["options"]
+        );
+        for wizard in [&install, &config] {
+            assert_eq!(field(wizard, "wizard_port")["initValue"], "0");
+            assert_eq!(field(wizard, "wizard_log_level")["initValue"], "info");
+        }
+        let options = log["options"].as_array().unwrap();
+        assert_eq!(options.len(), 6);
         for level in ["critical", "error", "warning", "info", "debug", "trace"] {
             assert!(
-                config.contains(&format!("\"value\": \"{level}\"")),
-                "config wizard is missing log level {level}"
+                options.iter().any(|option| option["value"] == level),
+                "missing {level}"
             );
+            let patch = configure_patch("0", level, 18091).unwrap().unwrap();
+            assert_eq!(patch.log_level.as_deref(), Some(level));
         }
     }
 
@@ -1282,7 +1337,7 @@ mod tests {
     }
 
     #[test]
-    fn upgrade_init_preserves_legacy_mirror_mapping_and_custom_values() {
+    fn upgrade_init_selects_a_wizard_option_without_exposing_or_changing_custom_urls() {
         let var = temp_var("upgrade-init");
         fs::create_dir_all(&var).unwrap();
         assert_eq!(
@@ -1295,19 +1350,25 @@ mod tests {
             ("https://pypi.mirrors.ustc.edu.cn/simple/", "ustc"),
             ("https://mirrors.cloud.tencent.com/pypi/simple", "tencent"),
             ("https://pypi.org/simple", "official"),
-            ("https://pypi.org/aliyun", "aliyun"),
+            ("http://mirrors.aliyun.com/pypi/simple", "aliyun"),
+            ("https://pypi.org/simple/", "official"),
+            ("tsinghua", "tsinghua"),
             ("", "official"),
-            (
-                "https://mirror.example/simple",
-                "https://mirror.example/simple",
-            ),
+            ("https://pypi.org/aliyun", "keep"),
+            ("https://mirror.example/simple", "keep"),
+            ("https://mirror.example/tsinghua/simple", "keep"),
+            ("https://pypi.org.example/simple", "keep"),
         ];
+        let path = var.join("pip-mirror");
+        assert!(!path.exists());
         for (input, expected) in cases {
-            fs::write(var.join("pip-mirror"), format!("{input}\nignored\n")).unwrap();
+            let saved = format!("{input}\nignored\n");
+            fs::write(&path, &saved).unwrap();
             assert_eq!(
                 upgrade_init(var.to_str().unwrap()),
                 format!("wizard_pypi_mirror={expected}\n")
             );
+            assert_eq!(fs::read_to_string(&path).unwrap(), saved);
         }
         fs::remove_dir_all(var).unwrap();
     }
@@ -1688,13 +1749,20 @@ mod tests {
             gateway_socket: None,
         };
 
-        mirror_seed_if_needed(&cfg, "official").unwrap();
         let path = var.join("pip-mirror");
+        mirror_seed_if_needed(&cfg, "keep").unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "https://mirrors.aliyun.com/pypi/simple/\n"
+        );
+        fs::remove_file(&path).unwrap();
+        mirror_seed_if_needed(&cfg, "official").unwrap();
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
             "https://pypi.org/simple\n"
         );
         fs::write(&path, "https://custom.example/simple\n").unwrap();
+        mirror_seed_if_needed(&cfg, "keep").unwrap();
         mirror_seed_if_needed(&cfg, "aliyun").unwrap();
         assert_eq!(
             fs::read_to_string(&path).unwrap(),

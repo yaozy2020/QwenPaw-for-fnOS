@@ -526,13 +526,13 @@ time.sleep(3600)
         }
         let candidates = crate::procfs::rediscover_all_in_venv(
             old_port,
-            0,
             &std::path::Path::new(&state.home_dir)
                 .join("venv")
                 .to_string_lossy(),
         )
         .unwrap();
-        assert_eq!(candidates, vec![old.0.id() as i32]);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].pid, old.0.id() as i32);
         let old_identity = crate::procfs::process_identity(old.0.id() as i32)
             .unwrap()
             .expect("fixture process identity must be readable before signaling");

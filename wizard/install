@@ -1,28 +1,15 @@
 [
     {
-        "stepTitle": "欢迎使用 QwenPaw",
+        "stepTitle": "安装 QwenPaw",
         "items": [
             {
                 "type": "tips",
-                "helpText": "<strong>QwenPaw for fnOS</strong> 是面向飞牛 NAS 的第三方部署外壳，适配飞牛统一网关双入口、飞牛管理员入口登录与密码重置、飞牛目录授权及五源按需事务安装。安装完成后，请打开飞牛桌面的「QwenPaw 控制台」，在「概览 → 部署版本」选择并安装内核。"
-            },
-            {
-                "type": "tips",
-                "helpText": "项目开源主页：<a target=\"_blank\" href=\"https://github.com/yaozy2020/QwenPaw-for-fnOS\">github.com/yaozy2020/QwenPaw-for-fnOS</a>"
-            }
-        ]
-    },
-    {
-        "stepTitle": "安装源设置",
-        "items": [
-            {
-                "type": "tips",
-                "helpText": "选择 NAS 下载 QwenPaw 内核时使用的源，仅首次安装或尚未配置下载源时生效；保留数据重装会沿用已有下载源。安装后可在控制台查看或更换。"
+                "helpText": "<strong>首次安装后，还需部署内核。</strong> 打开飞牛桌面的「QwenPaw控制台」，在「概览 → 部署版本」点击「检查更新」，选择版本并安装内核。"
             },
             {
                 "type": "select",
                 "field": "wizard_pypi_mirror",
-                "label": "PyPI 安装源",
+                "label": "内核下载源",
                 "initValue": "aliyun",
                 "options": [
                     {
@@ -49,40 +36,40 @@
                 "rules": [
                     {
                         "required": true,
-                        "message": "请选择安装源"
+                        "message": "请选择内核下载源"
                     }
-                ]
+                ],
+                "helpText": "NAS 需联网下载内核和依赖。保留数据重装时会沿用已保存的下载源，可在控制台更换。"
+            },
+            {
+                "type": "tips",
+                "helpText": "QwenPaw for fnOS 是第三方适配项目。<a target=\"_blank\" rel=\"noopener noreferrer\" href=\"https://github.com/yaozy2020/QwenPaw-for-fnOS\">查看项目主页</a>"
             }
         ]
     },
     {
-        "stepTitle": "服务端口设置",
+        "stepTitle": "内核设置",
         "items": [
             {
                 "type": "tips",
-                "helpText": "QwenPaw 内核仅监听本机回环地址。0 表示启动时自动选择空闲端口，也可输入 1024~65535 指定端口；实际端口以控制台显示为准。"
+                "helpText": "使用飞牛桌面入口可直接保留默认值。需要从其他设备访问时，请在安装后前往控制台「配置」设置独立 Web 反代。"
             },
             {
                 "type": "text",
                 "field": "wizard_port",
-                "label": "服务端口",
+                "label": "内核回环端口",
                 "initValue": "0",
                 "rules": [
                     {
                         "required": true,
-                        "message": "请输入服务端口"
+                        "message": "请输入端口号，自动分配请填 0"
+                    },
+                    {
+                        "pattern": "^(0{1,5}|0?(102[4-9]|10[3-9][0-9]|1[1-9][0-9]{2}|[2-9][0-9]{3})|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$",
+                        "message": "请输入 0 或 1024–65535 之间的整数，不要包含空格"
                     }
                 ],
-                "helpText": "0 表示自动分配；指定端口被占用时也会自动选择其他空闲回环端口。"
-            }
-        ]
-    },
-    {
-        "stepTitle": "日志级别",
-        "items": [
-            {
-                "type": "tips",
-                "helpText": "选择内核运行日志级别，决定日志输出的详细程度。"
+                "helpText": "仅供 NAS 本机使用。填 0 自动分配，或指定 1024–65535。端口被占用时会另选空闲端口。"
             },
             {
                 "type": "select",
@@ -91,20 +78,28 @@
                 "initValue": "info",
                 "options": [
                     {
-                        "label": "Info - 常规信息",
+                        "label": "常规信息（Info）",
                         "value": "info"
                     },
                     {
-                        "label": "Debug - 调试信息",
+                        "label": "调试信息（Debug）",
                         "value": "debug"
                     },
                     {
-                        "label": "Warning - 警告信息",
+                        "label": "详细跟踪（Trace）",
+                        "value": "trace"
+                    },
+                    {
+                        "label": "警告（Warning）",
                         "value": "warning"
                     },
                     {
-                        "label": "Error - 错误信息",
+                        "label": "错误（Error）",
                         "value": "error"
+                    },
+                    {
+                        "label": "严重错误（Critical）",
+                        "value": "critical"
                     }
                 ],
                 "rules": [
@@ -112,7 +107,8 @@
                         "required": true,
                         "message": "请选择日志级别"
                     }
-                ]
+                ],
+                "helpText": "日常使用建议选 Info。排查问题时可临时切换到 Debug 或 Trace，日志量会增加。"
             }
         ]
     }

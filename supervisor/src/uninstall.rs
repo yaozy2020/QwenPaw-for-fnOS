@@ -46,13 +46,7 @@ pub fn run(cfg: &Config) -> i32 {
             share_paths.as_deref(),
             log_path.as_deref(),
             preserve_runtime,
-            || match service::stop_for_uninstall(cfg, expected_exe) {
-                Ok(()) => 0,
-                Err(error) => {
-                    eprintln!("service stop during uninstall failed: {error}");
-                    1
-                }
-            },
+            || service::stop_for_uninstall(cfg, expected_exe),
             remove_tree,
         )
     }) {
@@ -74,7 +68,7 @@ fn run_with<FStop, FRemove>(
     remove: FRemove,
 ) -> i32
 where
-    FStop: FnOnce() -> i32,
+    FStop: FnOnce() -> Result<(), String>,
     FRemove: FnMut(&Path) -> io::Result<()>,
 {
     run_with_runtime(cfg, option, share_paths, log_path, false, stop, remove)
@@ -90,7 +84,7 @@ fn run_with_runtime<FStop, FRemove>(
     remove: FRemove,
 ) -> i32
 where
-    FStop: FnOnce() -> i32,
+    FStop: FnOnce() -> Result<(), String>,
     FRemove: FnMut(&Path) -> io::Result<()>,
 {
     let (mode, unknown_option) = parse_mode(option);
@@ -137,16 +131,25 @@ where
         Mode::Remove => log_message("用户选择完整删除；该操作不可回滚。", log_path, &guards),
     }
 
-    let stop_status = stop();
-    if stop_status != 0 {
+    if let Err(error) = stop() {
         log_message(
-            &format!("原生 service stop 失败，退出码 {stop_status}；未执行删除。"),
+            &format!("停止服务失败，未执行删除。{error}"),
             log_path,
             &guards,
         );
         return 1;
     }
 
+    if mode == Mode::Keep && !preserve_runtime {
+        if let Err(error) = prepare_keep(cfg) {
+            log_message(
+                &format!("保留数据卸载未完成，已停止清理: {error}"),
+                log_path,
+                &guards,
+            );
+            return 1;
+        }
+    }
     let report = remove_targets(&plan.targets, remove);
     for failure in &report.failures {
         log_message(&format!("删除失败: {failure}"), log_path, &guards);
@@ -172,6 +175,55 @@ where
 
     log_message("卸载清理完成。", log_path, &guards);
     0
+}
+
+// Called only under the lifecycle lock after every managed process has stopped.
+// Keep the lock inode, caches, backups, diagnostics and user authentication.
+fn prepare_keep(cfg: &Config) -> io::Result<()> {
+    let var = Path::new(&cfg.var_dir);
+    let home = Path::new(&cfg.home_dir);
+    if home.try_exists()? {
+        // Startup recovery also sweeps orphan generations. Never extend keep
+        // uninstall to unrelated directories that only share the prefix.
+        for entry in fs::read_dir(home)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if let Some(id) = name
+                .strip_prefix(".venv.staging.")
+                .or_else(|| name.strip_prefix(".venv.rollback."))
+            {
+                if !id.split_once('.').is_some_and(|(pid, seq)| {
+                    pid.parse::<u32>().is_ok() && seq.parse::<u64>().is_ok()
+                }) || !entry.file_type()?.is_dir()
+                {
+                    return Err(io::Error::other(format!(
+                        "无法确认环境目录归属，保留 {name}"
+                    )));
+                }
+            }
+        }
+        let report = crate::install::recover_pending_transactions(
+            Path::new(&cfg.kernel_venv),
+            &var.join("qwenpaw-version"),
+            None,
+            &|| service::stop_uninstall_kernel(cfg),
+        )?;
+        if !report.is_ready() {
+            return Err(io::Error::other(report.pending.join("; ")));
+        }
+    }
+    crate::control::remove_stale_socket(&crate::control::socket_path(&cfg.var_dir))?;
+    for name in ["supervisor-token", "shutdown-generation.json"] {
+        let path = var.join(name);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() => fs::remove_file(&path)?,
+            Ok(_) => return Err(io::Error::other(format!("运行状态文件类型异常: {name}"))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 fn parse_mode(option: &str) -> (Mode, bool) {
@@ -690,7 +742,7 @@ mod tests {
     }
 
     fn execute(cfg: &Config, option: &str, share_paths: Option<&str>) -> i32 {
-        run_with(cfg, option, share_paths, None, || 0, remove_tree)
+        run_with(cfg, option, share_paths, None, || Ok(()), remove_tree)
     }
 
     #[test]
@@ -707,7 +759,7 @@ mod tests {
                 "remove",
                 Some(&share_paths),
                 None,
-                || 1,
+                || Err("stop failed".into()),
                 |path| {
                     removed.push(path.to_path_buf());
                     remove_tree(path)
@@ -750,16 +802,105 @@ mod tests {
     }
 
     #[test]
+    fn keep_recovers_staging_and_removes_only_stale_runtime_state() {
+        let root = TempTrimRoot::new();
+        let cfg = root.config();
+        root.populate(&cfg);
+        let home = Path::new(&cfg.home_dir);
+        let var = Path::new(&cfg.var_dir);
+        let socket = crate::control::socket_path(&cfg.var_dir);
+        drop(crate::control::bind_private_socket(&socket).unwrap());
+        for name in [".venv.staging.55.1", ".venv.rollback.55.1"] {
+            fs::create_dir(home.join(name)).unwrap();
+        }
+        for name in [
+            "supervisor-token",
+            "shutdown-generation.json",
+            "preinstall-data.tar",
+        ] {
+            fs::write(var.join(name), "fixture").unwrap();
+        }
+        assert_eq!(execute(&cfg, "keep", None), 0);
+        assert!(!socket.exists());
+        assert!(!home.join(".venv.staging.55.1").exists());
+        assert!(!home.join(".venv.rollback.55.1").exists());
+        assert!(!var.join("supervisor-token").exists());
+        assert!(!var.join("shutdown-generation.json").exists());
+        assert_eq!(
+            fs::read(var.join("preinstall-data.tar")).unwrap(),
+            b"fixture"
+        );
+    }
+
+    #[test]
+    fn keep_refuses_ambiguous_runtime_and_preserves_evidence() {
+        let root = TempTrimRoot::new();
+        let cfg = root.config();
+        root.populate(&cfg);
+        let home = Path::new(&cfg.home_dir);
+        let transaction = home.join(".venv.transaction.55.1.json");
+        fs::write(&transaction, "{").unwrap();
+        fs::create_dir(home.join(".venv.rollback.55.1")).unwrap();
+        assert_eq!(execute(&cfg, "keep", None), 1);
+        assert!(transaction.exists());
+        assert!(home.join(".venv.rollback.55.1").exists());
+        assert!(home.join("venv/bin/python").exists());
+    }
+
+    #[test]
+    fn remove_retries_after_home_was_already_deleted() {
+        let root = TempTrimRoot::new();
+        let cfg = root.config();
+        root.populate(&cfg);
+        let share = Path::new(&cfg.share_dir);
+        assert_eq!(
+            run_with(
+                &cfg,
+                "remove",
+                None,
+                None,
+                || Ok(()),
+                |path| {
+                    if path == share {
+                        Err(io::ErrorKind::PermissionDenied.into())
+                    } else {
+                        remove_tree(path)
+                    }
+                }
+            ),
+            1
+        );
+        assert!(!Path::new(&cfg.home_dir).exists());
+        assert!(share.join("config.json").exists());
+        let status = crate::service::with_lifecycle_lock(&cfg, |exe| {
+            run_with(
+                &cfg,
+                "remove",
+                None,
+                None,
+                || crate::service::stop_for_uninstall(&cfg, exe),
+                remove_tree,
+            )
+        })
+        .unwrap();
+        assert_eq!(status, 0);
+        assert!(!share.exists());
+        assert!(!Path::new(&cfg.var_dir).exists());
+    }
+
+    #[test]
     fn upgrade_preserves_runtime_without_environment_mutation() {
         let root = TempTrimRoot::new();
         let cfg = root.config();
         root.populate(&cfg);
 
+        fs::write(&cfg.token_file, "preserve").unwrap();
         assert_eq!(
-            run_with_runtime(&cfg, "keep", None, None, true, || 0, remove_tree),
+            run_with_runtime(&cfg, "keep", None, None, true, || Ok(()), remove_tree),
             0
         );
 
+        assert_eq!(fs::read(&cfg.token_file).unwrap(), b"preserve");
         assert!(Path::new(&cfg.home_dir).join("venv").exists());
         assert!(Path::new(&cfg.var_dir).join("qwenpaw-version").exists());
         assert!(Path::new(&cfg.share_dir).join("config.json").exists());
@@ -782,7 +923,7 @@ mod tests {
                 true,
                 || {
                     stopped = true;
-                    0
+                    Ok(())
                 },
                 |path| {
                     removed.push(path.to_path_buf());
@@ -893,7 +1034,7 @@ mod tests {
                 None,
                 || {
                     stopped = true;
-                    0
+                    Ok(())
                 },
                 |path| {
                     removed.push(path.to_path_buf());
@@ -933,7 +1074,7 @@ mod tests {
                 None,
                 || {
                     stopped = true;
-                    0
+                    Ok(())
                 },
                 |path| {
                     removed.push(path.to_path_buf());
@@ -1016,7 +1157,7 @@ mod tests {
                 None,
                 || {
                     stopped = true;
-                    0
+                    Ok(())
                 },
                 remove_tree,
             ),
@@ -1061,7 +1202,7 @@ mod tests {
                 None,
                 || {
                     stopped = true;
-                    0
+                    Ok(())
                 },
                 remove_tree
             ),
@@ -1117,7 +1258,7 @@ mod tests {
                 "remove",
                 Some(&share_paths),
                 None,
-                || 0,
+                || Ok(()),
                 |path| {
                     if path == home {
                         Err(io::Error::new(io::ErrorKind::PermissionDenied, "injected"))
@@ -1147,7 +1288,7 @@ mod tests {
                 "remove",
                 Some(&share_paths),
                 Some(&log_path),
-                || 0,
+                || Ok(()),
                 |path| {
                     if path == Path::new(&cfg.var_dir) {
                         log_was_absent_during_deletion.set(!log_path.exists());

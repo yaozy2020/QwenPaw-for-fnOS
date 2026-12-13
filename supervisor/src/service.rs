@@ -22,6 +22,7 @@ const START_WAIT: Duration = Duration::from_secs(30);
 /// The actual fnOS outer grace may be shorter and remains subject to on-device measurement.
 const STOP_GRACE: Duration = Duration::from_secs(30);
 const KILL_WAIT: Duration = Duration::from_secs(2);
+const INSTANCE_LOCK_WAIT: Duration = Duration::from_secs(2);
 const HTTP_TIMEOUT: Duration = Duration::from_millis(500);
 
 pub struct LifecycleLock {
@@ -148,6 +149,11 @@ pub fn acquire_lifecycle_lock(path: &Path, timeout: Duration) -> io::Result<Life
         .truncate(false)
         .mode(0o600)
         .open(path)?;
+    lock_exclusive(&file, timeout, "service lifecycle lock")?;
+    Ok(LifecycleLock { _file: file })
+}
+
+fn lock_exclusive(file: &File, timeout: Duration, name: &str) -> io::Result<()> {
     let fd = file.as_raw_fd();
     let fd_flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
     if fd_flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFD, fd_flags | libc::FD_CLOEXEC) } < 0 {
@@ -158,20 +164,49 @@ pub fn acquire_lifecycle_lock(path: &Path, timeout: Duration) -> io::Result<Life
     loop {
         let result = unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) };
         if result == 0 {
-            return Ok(LifecycleLock { _file: file });
+            return Ok(());
         }
         let error = io::Error::last_os_error();
         if error.kind() != io::ErrorKind::WouldBlock && error.raw_os_error() != Some(libc::EINTR) {
             return Err(error);
         }
-        if Instant::now() >= deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
-                "timed out waiting for service lifecycle lock",
+                format!("timed out waiting for {name}"),
             ));
         }
-        thread::sleep(Duration::from_millis(25));
+        thread::sleep(remaining.min(Duration::from_millis(25)));
     }
+}
+
+// A disappearing /proc entry does not guarantee the last lock reference is gone.
+// Probe the existing file under the lifecycle lock, without creating or replacing it.
+fn wait_for_instance_unlock(cfg: &Config, deadline: Instant) -> Result<(), String> {
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(Path::new(&cfg.var_dir).join("supervisor.lock"))
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("open supervisor instance lock: {error}")),
+    };
+    if !file
+        .metadata()
+        .map_err(|e| format!("stat supervisor instance lock: {e}"))?
+        .is_file()
+    {
+        return Err("supervisor instance lock is not a regular file".into());
+    }
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    lock_exclusive(
+        &file,
+        remaining.min(INSTANCE_LOCK_WAIT),
+        "supervisor instance lock",
+    )
+    .map_err(|error| error.to_string())
 }
 
 fn read_markers(cfg: &Config) -> Result<Option<(i32, u64)>, String> {
@@ -538,9 +573,9 @@ fn orphan_supervisor(
     }
 }
 
-fn stop_orphan_supervisor(cfg: &Config) -> Result<bool, String> {
+fn stop_orphan_supervisor(cfg: &Config) -> Result<Option<crate::procfs::ProcessIdentity>, String> {
     let Some((identity, executable)) = orphan_supervisor(cfg)? else {
-        return Ok(false);
+        return Ok(None);
     };
     if check_identity(identity.pid, identity.starttime, &executable) != IdentityState::Match {
         return Err("orphan supervisor identity changed before SIGTERM".into());
@@ -554,7 +589,10 @@ fn stop_orphan_supervisor(cfg: &Config) -> Result<bool, String> {
     let deadline = Instant::now() + STOP_GRACE;
     loop {
         match crate::procfs::identity_status(identity) {
-            crate::procfs::IdentityStatus::Gone => return Ok(true),
+            crate::procfs::IdentityStatus::Gone => {
+                wait_for_instance_unlock(cfg, deadline)?;
+                return Ok(Some(identity));
+            }
             crate::procfs::IdentityStatus::Reused => {
                 return Err("orphan supervisor PID was reused during shutdown".into());
             }
@@ -577,7 +615,7 @@ pub(crate) fn stop_for_reinstall(cfg: &Config) -> Result<(), String> {
         }
         return stop_locked(cfg, &executable);
     }
-    if stop_orphan_supervisor(cfg)? {
+    if stop_orphan_supervisor(cfg)?.is_some() {
         return stop_locked(cfg, &cfg.supervisor_binary);
     }
     Ok(())
@@ -585,7 +623,16 @@ pub(crate) fn stop_for_reinstall(cfg: &Config) -> Result<(), String> {
 
 pub(crate) fn stop_for_uninstall(cfg: &Config, expected_exe: &Path) -> Result<(), String> {
     stop_locked(cfg, expected_exe)?;
-    stop_orphan_supervisor(cfg)?;
+    if let Some(identity) = stop_orphan_supervisor(cfg)? {
+        let phase = read_shutdown_generation(cfg, identity.pid, identity.starttime)?;
+        validate_stop_result(false, phase == Some(ShutdownPhase::Clean))?;
+    }
+    // A crashed supervisor can leave a registered installer writing into staging.
+    crate::cleanup_orphan_install(&cfg.var_dir)?;
+    stop_uninstall_kernel(cfg)
+}
+
+pub(crate) fn stop_uninstall_kernel(cfg: &Config) -> Result<(), String> {
     let kernel = crate::kernel::KernelManager::new(
         crate::kernel::KernelConfig {
             venv_dir: cfg.kernel_venv.clone(),
@@ -861,8 +908,10 @@ fn stop_locked(cfg: &Config, expected_exe: &Path) -> Result<(), String> {
         println!("management service is not running");
         return Ok(());
     };
+    let deadline = Instant::now() + STOP_GRACE;
     match check_identity(pid, starttime, expected_exe) {
         IdentityState::Gone => {
+            wait_for_instance_unlock(cfg, deadline)?;
             remove_matching_markers(cfg, pid, starttime)?;
             remove_matching_shutdown_generation(cfg, pid, starttime)?;
             println!("management service is not running (stale registration cleared)");
@@ -880,6 +929,7 @@ fn stop_locked(cfg: &Config, expected_exe: &Path) -> Result<(), String> {
         Some(ShutdownPhase::Clean)
     );
     validate_stop_result(forced_kill, clean_generation)?;
+    wait_for_instance_unlock(cfg, deadline)?;
     remove_matching_markers(cfg, pid, starttime)?;
     println!("management service stopped (pid {pid})");
     Ok(())
@@ -1061,18 +1111,17 @@ mod tests {
         assert!(super::validate_stop_result(false, false).is_err());
     }
 
-    #[test]
-    fn start_and_stop_clean_matching_registration_for_crashed_supervisor() {
-        let root = test_path("crashed-supervisor");
+    fn registered_config(root: &Path, pid: i32, starttime: u64) -> Config {
         let var = root.join("var");
         fs::create_dir_all(&var).unwrap();
-        let pid = i32::MAX;
-        let starttime = 123_456;
         let pid_path = var.join("supervisor.pid");
-        let starttime_path = var.join("supervisor.pid.starttime");
         fs::write(&pid_path, format!("{pid}\n")).unwrap();
-        fs::write(&starttime_path, format!("{starttime}\n")).unwrap();
-        let cfg = Config {
+        fs::write(
+            var.join("supervisor.pid.starttime"),
+            format!("{starttime}\n"),
+        )
+        .unwrap();
+        Config {
             var_dir: var.to_string_lossy().into_owned(),
             etc_dir: root.join("etc").to_string_lossy().into_owned(),
             home_dir: root.join("home").to_string_lossy().into_owned(),
@@ -1091,7 +1140,51 @@ mod tests {
             listen_port: crate::api::test_support::free_port(),
             auto_start: false,
             gateway_socket: None,
-        };
+        }
+    }
+
+    #[test]
+    fn stop_requires_instance_lock_release_even_after_clean_exit() {
+        let root = test_path("instance-lock");
+        let mut child = crate::api::test_support::ChildGuard(
+            Command::new("/bin/sleep").arg("30").spawn().unwrap(),
+        );
+        let pid = child.0.id() as i32;
+        let starttime = wait_for_process_starttime(pid, Instant::now() + KILL_WAIT).unwrap();
+        let executable = fs::read_link(format!("/proc/{pid}/exe")).unwrap();
+        assert_eq!(
+            check_identity(pid, starttime, &executable),
+            IdentityState::Match
+        );
+        let cfg = registered_config(&root, pid, starttime);
+        mark_shutdown_generation(&cfg, pid, starttime, true).unwrap();
+        // Keep the last lock reference alive after the registered process exits.
+        let held = crate::acquire_instance_lock(&cfg.var_dir).unwrap();
+        let error = stop_locked(&cfg, &executable).unwrap_err();
+        assert!(error.contains("instance lock"), "{error}");
+        assert!(child.0.try_wait().unwrap().is_some());
+        assert_eq!(read_markers(&cfg).unwrap(), Some((pid, starttime)));
+        assert_eq!(
+            read_shutdown_generation(&cfg, pid, starttime).unwrap(),
+            Some(ShutdownPhase::Clean)
+        );
+        assert!(crate::acquire_instance_lock(&cfg.var_dir).is_err());
+
+        drop(held);
+        stop_locked(&cfg, &executable).unwrap();
+        assert_eq!(read_markers(&cfg).unwrap(), None);
+        assert!(!shutdown_generation_path(&cfg).exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn start_and_stop_clean_matching_registration_for_crashed_supervisor() {
+        let root = test_path("crashed-supervisor");
+        let pid = i32::MAX;
+        let starttime = 123_456;
+        let cfg = registered_config(&root, pid, starttime);
+        let pid_path = root.join("var/supervisor.pid");
+        let starttime_path = root.join("var/supervisor.pid.starttime");
         mark_shutdown_generation(&cfg, pid, starttime, false).unwrap();
         let expected_exe = std::env::current_exe().unwrap();
         clear_stale_registration(&cfg, &expected_exe).unwrap();

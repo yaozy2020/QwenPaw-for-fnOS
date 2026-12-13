@@ -1373,6 +1373,63 @@ def case_fnos_layout_uninstall(parent, hashes, choice):
                     "keep uninstall changed authentication data")
 
 
+def case_keep_reinstall(parent, hashes):
+    with Fixture(parent, "keep-reinstall", hashes, fnos_layout=True) as fixture:
+        fixture.create_runtime("2.4.1")
+        fixture.stage_installed_helper()
+        mirror = fixture.var / "pip-mirror"
+        preserved = {
+            fixture.pin: b"2.4.1\n",
+            mirror: b"https://mirror.example/tsinghua/simple\n",
+            fixture.user_data / "config.json": b'{"language":"en"}\n',
+            fixture.user_data / "memory.db": b"memory\0\xff",
+            fixture.user_secret / "auth.json": b'{"users":["fixture"]}\n',
+            fixture.var / "preinstall-data.tar": b"backup\0\xff",
+        }
+        for path, contents in preserved.items():
+            path.write_bytes(contents)
+        preserved[fixture.sentinel] = fixture.sentinel.read_bytes()
+
+        def check_preserved(stage):
+            for path, contents in preserved.items():
+                require(path.read_bytes() == contents, f"{stage} changed {path.name}")
+
+        code, output = fixture.upgrade_init(directory=fixture.candidate_cmd)
+        require(code == 0 and output.strip() == "wizard_pypi_mirror=keep",
+                f"upgrade wizard exposed or replaced a custom source: {output}")
+        check_preserved("upgrade wizard")
+        code, output = fixture.callback("upgrade", wizard_pypi_mirror="keep")
+        require(code == 0, f"keep upgrade failed: {output}")
+        manager = fixture.manager_identity()
+        kernel = fixture.wait_kernel()
+        require(not (fixture.control / "pip-started").exists(), "upgrade rebuilt a healthy runtime")
+        check_preserved("upgrade")
+        control = fixture.var / "supervisor-control.sock"
+        token = fixture.var / "supervisor-token"
+        generation = fixture.var / "shutdown-generation.json"
+        require(control.is_socket() and token.is_file() and generation.is_file(),
+                "running supervisor did not establish its control socket, token and generation")
+
+        code, output = fixture.callback("uninstall", wizard_keep_data="keep")
+        require(code == 0, f"keep uninstall failed: {output}")
+        require(not alive(manager) and not alive(kernel), "keep uninstall left a managed process alive")
+        for path in (fixture.venv, control, token, generation):
+            require(not os.path.lexists(path), f"keep uninstall left stale runtime state: {path}")
+        check_preserved("keep uninstall")
+
+        code, output = fixture.callback("install", wizard_pypi_mirror="official")
+        require(code == 0, f"reinstall failed: {output}")
+        fixture.manager_identity()
+        task = fixture.wait_task()
+        require(task["phase"] == "done" and not task["recovery_required"],
+                f"reinstall did not commit cleanly: {task}")
+        fixture.wait_kernel()
+        require((fixture.control / "pip-started").exists(), "reinstall never invoked the installer")
+        require((fixture.venv / "installed").read_bytes() == preserved[fixture.pin],
+                "reinstall started a different version from the saved pin")
+        check_preserved("reinstall")
+
+
 def case_fnos_layout_upgrade_callback(parent, hashes):
     with Fixture(parent, "fnos-upgrade-callback", hashes, fnos_layout=True) as fixture:
         fixture.stage_installed_helper()
@@ -1978,6 +2035,8 @@ def main():
         for choice in ("keep", "remove"):
             run_case(f"real fnOS roots uninstall {choice} with the exact deletion scope",
                      lambda choice=choice: case_fnos_layout_uninstall(parent, hashes, choice), failures)
+        run_case("keep-reinstall restores the pinned runtime, custom source and user data after upgrade",
+                 lambda: case_keep_reinstall(parent, hashes), failures)
         run_case("real fnOS roots pass the formal upgrade callback",
                  lambda: case_fnos_layout_upgrade_callback(parent, hashes), failures)
         run_case("candidate upgrade readiness verifies the target instead of the download executable",
