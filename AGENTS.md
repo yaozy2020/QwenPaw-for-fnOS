@@ -20,12 +20,13 @@ QwenPaw for fnOS 是将 QwenPaw 部署到飞牛 NAS 的轻量外壳包。Rust �
 - 先运行 `git status --short`，保留用户及前序会话的未提交修改，不用 reset、checkout 或 clean 覆盖。
 - 主会话编写代码和回归用例并执行核心测试。子代理仅在获得授权时用于探索、讨论、独立测试及复测，不代写或修改代码。
 - 不在工作区外创建目录。测试前确认临时目录、缓存、截图和构建输出位置；无法隔离的检查不运行，也不报告通过。
-- `patches/verified-version` 只跟进上游正式版，当前为 `2.3.0.post1`。`patches/retained-versions` 列出额外兼容版本，当前为 `2.3.1b2`、`2.3.1b3`。Beta 仅预适配，不推进正式基线，不推荐、不预选。`scripts/shipping_patch.py` 枚举全部随包载荷，构建和 FPK 审计逐版校验。`2.3.0` 不属于完整载荷范围。跟进官方版本参见[PR 8719 合入后的内核适配](docs/session-handoff-2026-11-04.md#pr-8719-合入后的内核适配)。
+- 上游内核按需手动适配。只有明确要求跟进时才准备目标版本。仓库无定时查新任务，也不自动建单或改写版本钉和载荷。外壳升级和日常 CI 只验证已有适配。上游 PR 与本地适配分开处理。
+- 正式基线读 [`patches/verified-version`](patches/verified-version)，额外兼容版本读 [`patches/retained-versions`](patches/retained-versions)。Beta 仅预适配，不推进正式基线，不推荐、不预选。`python3 -B scripts/shipping_patch.py` 列出完整随包清单，历史目录不能作为出货依据。手动跟进参见[PR 8719 合入后的内核适配](docs/session-handoff-2026-11-04.md#pr-8719-合入后的内核适配)。
 - 不自动 commit、push、tag、发布或部署；不执行真实卸载、删除用户数据或修改真实 NAS 服务。
 
 ## 项目专用 skill
 
-- [qwenpaw-cleanup-review](.agents/skills/qwenpaw-cleanup-review/SKILL.md)：用于冗余、过度设计、模块化、异步竞态、遗漏模块及 CI 去重任务；按需加载其模块地图和验证参考。只要求审查时不自动修改代码。
+- [qwenpaw-cleanup-review](.agents/skills/qwenpaw-cleanup-review/SKILL.md) 用于代码清理、竞态审查、回归有效性、CI 和项目指引维护。按需查阅[模块地图](.agents/skills/qwenpaw-cleanup-review/references/module-map.md)和[验证参考](.agents/skills/qwenpaw-cleanup-review/references/validation.md)。只要求审查时不自动修改代码。
 - 客户端未注册名称时可直接读取该文件遵循流程；skill 不扩大用户授权范围，也不替代项目契约。
 
 ## 工程边界
@@ -56,36 +57,12 @@ QwenPaw for fnOS 是将 QwenPaw 部署到飞牛 NAS 的轻量外壳包。Rust �
 
 ## 开发命令
 
-在仓库根目录执行，依赖使用锁文件：
+常用构建入口见 [README](README.md#开发与构建)。先按[验证参考](.agents/skills/qwenpaw-cleanup-review/references/validation.md)准备隔离环境，再从主仓根目录运行相应检查。依赖遵循锁文件。
 
-```bash
-npm ci --prefix web
-npm test --prefix web
-npm run typecheck --prefix web
-npm run build --prefix web
-
-cargo test --locked --manifest-path supervisor/Cargo.toml
-cargo clippy --locked --manifest-path supervisor/Cargo.toml --all-targets -- -D warnings
-cargo build --locked --release --manifest-path supervisor/Cargo.toml
-
-python3 scripts/sync-version.py --check
-python3 scripts/gen-audit.py --check
-bash scripts/preflight.sh
-STRICT_CI=1 bash scripts/lint.sh
-bash build.sh
-```
-
-`STRICT_CI=1` 不允许因缺少 shellcheck、Node 或 Vite 静默跳过门禁。不要无意更新依赖和锁文件。前端浏览器入口为 `test:e2e`、`test:e2e:gateway` 和 `test:e2e:gateway:webkit`，运行前确认环境就绪。
-
-故障恢复使用独立构建：
-
-```bash
-CARGO_TARGET_DIR="$PWD/supervisor/target/test-hooks" cargo build --locked --release --features test-hooks --bin qwenpaw-supervisor --manifest-path supervisor/Cargo.toml
-bash scripts/test-venv-recovery.sh
-python3 scripts/test-supervisor-api.py
-```
-
-API 回归使用普通 release；SIGKILL 恢复使用 test-hooks release，二者均须隔离目录和进程。SIGKILL 不等于断电验证。
+- 仓库检查用 `bash scripts/preflight.sh`、`STRICT_CI=1 bash scripts/lint.sh` 和 `python3 -B scripts/gen-audit.py --check`。preflight 已含版本一致性检查。
+- 浏览器行为测试用 `STRICT_CI=1` 并设置工作区内的 `QWENPAW_UI_ARTIFACT_DIR`。`test:e2e` 和 `test:e2e:gateway` 是同一入口，WebKit 单独验证。
+- 管理 API 使用普通 release，SIGKILL 恢复使用独立 test-hooks 监督者与普通测试运行时。二者均需隔离目录和进程。SIGKILL 不等于断电验证。
+- 日常打包显式使用 `FPK_MODE=debug bash build.sh`。脚本默认走签名模式，仅在明确要求签名时按[本机签名](README.md#本机签名)执行，分开存放调试包和签名包。
 
 ## 跨层变更与验证
 
@@ -95,7 +72,7 @@ API 回归使用普通 release；SIGKILL 恢复使用 test-hooks release，二�
 - `/status` 首帧不等版本探测；安装或恢复后须在明确时限内确认实际版本，不能只检查 HTTP 成功。浏览器只允许同一条已建立 SSE 因预期切页取消，不按 URL 批量忽略新请求失败。
 - 平台前置失败、端口不可用、就绪超时及未触发注入点均使测试失败。记录二进制来源与摘要；目录隔离不等于 `/proc` 隔离。发信号前登记核验目标身份，健康端点由替身自身持有，清理后无关哨兵仍存活。
 - 先查失败任务的首个断言、期望与实际值；修复后先复跑原失败用例，不靠自动重试、随意延时或跳过换取通过。区分通过、失败、未运行和条件跳过。
-- CI 仅串行有真实依赖的步骤。仓库检查、前端、Gateway E2E、Rust、运行时五项独立报告，全部通过后 `candidate` 构建审计无签名 FPK，资产保留 14 天；不自动发布或生成上架包。上游工作流只为新版创建适配 Issue，不自动改 pin 或载荷。
+- [CI](.github/workflows/ci.yml) 的 `validate`、`web`、`gateway`、`rust`、`runtime` 独立报告。全部通过后 `candidate` 才构建、审计和上传无签名 FPK，保留 14 天。CI 不签名、不发布。保留各项的失败阻断和独立反馈，不为节约运行时间跳过行为检查。
 - 正式包在作者本机签名，经审计、验签及对应真机验收后提交开发者中心。`developer.key` 不进入仓库、GitHub Secrets、Actions、Issue、聊天、截图或 FPK；泄露须注销重签。证书可公开。
 
 ## 版本与更新日志

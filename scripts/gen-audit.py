@@ -246,8 +246,7 @@ def render() -> str:
         a("| Workflow | 触发 |")
         a("|:---------|:-----|")
         wf_desc = {
-            "ci.yml": "PR、main 或手动触发完整门禁；五项检查通过后上传未签名候选 FPK",
-            "upstream.yml": "每日或手动核对 PyPI stable；仅为新版创建适配 Issue，不自动修改版本钉或发布",
+            "ci.yml": "面向 main 的 PR、推送到 main 或手动触发。五项检查通过后上传无签名候选 FPK，保留 14 天。",
         }
         for w in workflows:
             a(f"| `{w}` | {wf_desc.get(w, '-')} |")

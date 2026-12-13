@@ -142,25 +142,27 @@ WebSocket 代理当前返回 `501`；HTTP、原生鉴权与 SSE 按现有入口�
 
 ## 开发与构建
 
-架构、事务和隔离要求见 [AGENTS.md](AGENTS.md)、[管理契约](docs/management-contract-inventory.md)及[分层验证](docs/management-refactor-plan.md)。常用命令：
+架构与事务约束见 [AGENTS.md](AGENTS.md)、[管理契约](docs/management-contract-inventory.md)和[分层验证](docs/management-refactor-plan.md)。先按[验证参考](.agents/skills/qwenpaw-cleanup-review/references/validation.md)准备隔离环境，再从仓库根目录按需执行。
 
 ```bash
 npm ci --prefix web
-npm test --prefix web
+QWENPAW_UI_ARTIFACT_DIR="$PWD/build/ui-screenshots" STRICT_CI=1 npm test --prefix web
 npm run typecheck --prefix web
 npm run build --prefix web
+cargo fmt --manifest-path supervisor/Cargo.toml --all -- --check
 cargo test --locked --manifest-path supervisor/Cargo.toml
 cargo clippy --locked --manifest-path supervisor/Cargo.toml --all-targets -- -D warnings
-python3 scripts/sync-version.py --check
-python3 scripts/gen-audit.py --check
+python3 -B scripts/gen-audit.py --check
 bash scripts/preflight.sh
 STRICT_CI=1 bash scripts/lint.sh
-bash build.sh
+FPK_MODE=debug bash build.sh
 ```
 
 测试须使用隔离目录和进程。`build.sh` 执行 musl 静态构建、前端打包和内容审计，不替代完整 CI 或真机验证；Rust 版本由 `rust-toolchain.toml` 固定。npm registry 可用 `NPM_REGISTRY` 或 `NPM_CONFIG_REGISTRY` 覆盖。
 
-Actions 的仓库检查、前端、Gateway E2E、Rust 和运行时五项全部通过后，`candidate` 只生成无签名复验包。**本仓库不提供 GitHub Release，也不由 Actions 生成上架包。** 新版由维护者本机签名验收后到开发者中心提交。
+**新内核按需手动适配。** 仓库不再定时查询上游版本，也不会自动创建适配 Issue。维护者选定目标版本，按[适配与切换条件](docs/session-handoff-2026-11-04.md#正式发行后的切换条件)验证正式 wheel 后再推进正式基线。管理台的「检查更新」和手动选版功能保持不变。
+
+[CI](.github/workflows/ci.yml) 在面向 `main` 的 PR、推送到 `main` 或手动触发时运行。仓库检查、前端、Gateway E2E、Rust 和运行时五项全部通过后，`candidate` 上传无签名 FPK、SHA256 和工具记录，保留 14 天。维护者在本机签名并验收后，到开发者中心提交。本仓库不提供 GitHub Release。
 
 `manifest` 是 FPK 版本来源；Cargo 可保留 SemVer 预发布后缀，由版本脚本核对主干与锁文件。fnpack 从官方来源下载并校验固定摘要；当前已核验 1.3.4，新版本未录入摘要前拒绝执行，工具记录写在 `.fpk.fnpack.json`。
 
@@ -170,12 +172,9 @@ Actions 的仓库检查、前端、Gateway E2E、Rust 和运行时五项全部�
 
 ```bash
 # 本机引用路径，不输出或上传私钥内容
-export FNPACK_KEY=/path/to/private/developer.key
-export FNPACK_CERT=/path/to/developer.crt
-FPK_OUT="$PWD/build/candidates/1.7.0-signed" bash build.sh
-
-# 无签名本地调试包，不可上架
-FPK_MODE=debug bash build.sh
+FNPACK_KEY=/path/to/private/developer.key \
+FNPACK_CERT=/path/to/developer.crt \
+FPK_MODE=signed FPK_OUT="$PWD/build/candidates/1.7.0-signed" bash build.sh
 ```
 
 正式包须核对物料、签名及相应真机安装/升级/卸载范围。连续签名的整包摘要可能不同，应检查应用内容和签名有效性，不强求签名包字节相同。

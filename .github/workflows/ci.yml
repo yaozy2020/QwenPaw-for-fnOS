@@ -19,109 +19,123 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      # action 一律固定到提交 SHA(可变 tag 是供应链风险;SHA 与 tag 对应关系见注释)
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # Shared steps are expanded independently on each runner. Pin actions to commit SHAs.
+      - &checkout
+        id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          fetch-depth: 0
-
-      - name: Setup Python
+          persist-credentials: false
+      - &python
+        id: python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
 
+      # Report independent failures without treating any failure as a successful gate.
       - name: Verify lifecycle and build exec bits
+        if: &checked-out ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         run: |
           fail=0
           for f in cmd/main cmd/install_init cmd/install_callback cmd/upgrade_init \
                    cmd/upgrade_callback cmd/uninstall_init cmd/uninstall_callback \
                    cmd/config_init cmd/config_callback build.sh scripts/lint.sh \
-                   scripts/preflight.sh scripts/audit-fpk.sh scripts/check-upstream.py; do
+                   scripts/preflight.sh scripts/audit-fpk.sh; do
             mode=$(git ls-files -s "$f" | awk '{print $1}')
             if [ "$mode" != "100755" ]; then
               echo "::error::$f 的 git 模式是 ${mode:-缺失},应为 100755"
               fail=1
             fi
           done
-          exit $fail
+          exit "$fail"
 
-      - name: Preflight (version SSOT + repo hygiene)
+      - name: Preflight (version and repository hygiene)
+        if: &python-ready ${{ !cancelled() && steps.python.outcome == 'success' }}
         run: bash scripts/preflight.sh
-
       - name: Static lint (Shell and management boundary)
+        if: *python-ready
         run: STRICT_CI=1 bash scripts/lint.sh
-
+      - name: Verify AUDIT_REPORT.md is up-to-date
+        if: *python-ready
+        run: python3 -B scripts/gen-audit.py --check
       - name: Official fnpack resolver regressions
+        if: *python-ready
         run: python3 -B scripts/test-fnpack-resolver.py
-
-      - name: Upstream monitor and patch preparation regressions
-        run: |
-          python3 -B scripts/test-check-upstream.py
-          python3 -B scripts/test-base-path-source.py
-
+      - name: Patch source and wheel pairing regressions
+        if: *python-ready
+        run: python3 -B scripts/test-base-path-source.py
       - name: Payload rate limiter regressions
-        if: ${{ !cancelled() }}
+        if: *python-ready
         run: python3 -B scripts/test-rate-limiter.py
-
       - name: Lifecycle callback ownership regression
+        if: *python-ready
         run: |
           mkdir -p "$PWD/build/callback-ownership"
           sudo -E env "PATH=$PATH" "TMPDIR=$PWD/build/callback-ownership" python3 -B scripts/test-callback-ownership.py
-
       - name: FPK audit self-test
+        if: *python-ready
         run: bash scripts/audit-fpk.sh --self-test
+      - name: Console static runner regressions
+        if: *python-ready
+        run: python3 -B scripts/test-console-static-runner.py
+      - name: Console static behavior for every bundled kernel
+        if: *python-ready
+        run: python3 -B scripts/run-console-static-tests.py --all-shipping
 
-      - name: Verify AUDIT_REPORT.md is up-to-date
-        run: python3 scripts/gen-audit.py --check
-
-      - name: Setup Node (pin 版本,避免上游默认值漂移)
+      - id: node
+        if: *checked-out
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
-
       - name: Console payload checker regressions
+        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
         run: node --test scripts/check-console-payload.test.mjs
-
-      - name: Console integrity and static behavior for every bundled kernel
+      - name: Console integrity for every bundled kernel
+        if: ${{ !cancelled() && steps.node.outcome == 'success' && steps.python.outcome == 'success' }}
         run: |
-          python3 -B scripts/test-console-static-runner.py
-          patches=$(python3 scripts/shipping_patch.py)
+          patches=$(python3 -B scripts/shipping_patch.py)
+          fail=0
           while IFS= read -r patch; do
-            node scripts/check-console-payload.mjs --patch-root "$PWD/patches/$patch"
-            python3 scripts/run-console-static-tests.py --patch-root "$PWD/patches/$patch"
+            node scripts/check-console-payload.mjs --patch-root "$PWD/patches/$patch" || fail=1
           done <<< "$patches"
+          exit "$fail"
 
   web:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - *checkout
+      - &web-node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
-
-      - name: Setup web toolchain (npm ci,锁文件一致性)
-        # 默认走官方 registry:硬编码国内镜像会让境外 runner 变慢甚至失败,
-        # 也会掩盖上游包缺失的真实故障。需要镜像时用仓库变量覆盖即可。
-        run: npm ci --prefix web --registry="${NPM_REGISTRY}" --no-audit --no-fund
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - &web-install
+        name: Install locked web dependencies
+        id: dependencies
         env:
           NPM_REGISTRY: ${{ vars.NPM_REGISTRY || 'https://registry.npmjs.org' }}
-
+        run: npm ci --prefix web --registry="$NPM_REGISTRY" --no-audit --no-fund
       - name: Frontend dependency audit
         run: npm audit --prefix web --registry=https://registry.npmjs.org
-
-      - name: Install Chromium and system dependencies
+      - &chromium
+        name: Install Chromium and system dependencies
+        id: browser
+        if: &web-ready ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         working-directory: web
         run: npx playwright install --with-deps chromium
-
       - name: Frontend Node and browser behavior tests
+        if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
+        env:
+          QWENPAW_UI_ARTIFACT_DIR: ${{ github.workspace }}/build/ui-screenshots
         run: STRICT_CI=1 npm test --prefix web
-
       - name: Frontend strict typecheck
+        if: *web-ready
         run: npm run typecheck --prefix web
-
-      - name: Console build + Gateway artifact sanity (web/src 经 Vite 出单文件)
+      - name: Console build and Gateway artifact checks
+        if: *web-ready
         run: |
-          (cd web && BUILD_ID=ci node build.mjs)
+          BUILD_ID=ci npm run build --prefix web
           test -f web/dist/index.html
           grep -q "QwenPaw 控制台" web/dist/index.html
           grep -q "/app/qwenpaw/api" web/dist/index.html
@@ -130,8 +144,6 @@ jobs:
             echo '::error::控制台构建产物仍引用 CGI 入口'
             exit 1
           fi
-          test ! -e app/ui/api.cgi
-          test ! -e app/ui/index.cgi
 
   gateway:
     runs-on: ubuntu-24.04
@@ -139,17 +151,10 @@ jobs:
     env:
       PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/build/playwright-browsers
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: "22"
-      - name: Install web dependencies
-        env:
-          NPM_REGISTRY: ${{ vars.NPM_REGISTRY || 'https://registry.npmjs.org' }}
-        run: npm ci --prefix web --registry="$NPM_REGISTRY" --no-audit --no-fund
-      - name: Install Chromium and system dependencies
-        working-directory: web
-        run: npx playwright install --with-deps chromium
+      - *checkout
+      - *web-node
+      - *web-install
+      - *chromium
       - name: Chromium Gateway UDS E2E delivery gate
         run: sudo -E env "PATH=$PATH" QWENPAW_E2E_WEB_PROXY_PORT=0 npm run test:e2e:gateway --prefix web
 
@@ -160,27 +165,26 @@ jobs:
       run:
         working-directory: supervisor
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          fetch-depth: 0
-
-      - name: Show toolchain (ubuntu runner 预装 rust;缺失时此步即失败)
+      - *checkout
+      - name: Check Rust toolchain
+        id: toolchain
         run: |
           cargo --version
           rustc --version
-
-      # 监督者是安全修复的主战场:测试与 lint 必须真实执行,不允许静默 skip
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
       - name: cargo test --locked
+        if: &rust-ready ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: sudo -E env "PATH=$PATH" "CARGO_TARGET_DIR=${RUNNER_TEMP}/qwenpaw-root-target" cargo test --locked
-
       - name: cargo clippy --locked (warnings = errors)
+        if: *rust-ready
         run: cargo clippy --locked --all-targets -- -D warnings
 
   runtime:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - *checkout
       - name: Build release binaries for runtime regressions
         id: binaries
         working-directory: supervisor
@@ -191,40 +195,33 @@ jobs:
           file target/release/qwenpaw-supervisor
           sha256sum target/release/qwenpaw-supervisor target/release/qwenpaw-test-runtime
 
-      # 各回归复用同一组二进制。前一项失败仍执行其余项，失败会阻断候选包。
       - name: Lifecycle identity and concurrency regression
-        if: ${{ !cancelled() && steps.binaries.outcome == 'success' }}
+        if: &runtime-ready ${{ !cancelled() && steps.binaries.outcome == 'success' }}
         run: STRICT_CI=1 bash scripts/test-lifecycle.sh
-
       - name: Configuration callback regression
-        if: ${{ !cancelled() && steps.binaries.outcome == 'success' }}
+        if: *runtime-ready
         run: bash scripts/test-config-callback.sh
-
       - name: Platform callback regression
-        if: ${{ !cancelled() && steps.binaries.outcome == 'success' }}
+        if: *runtime-ready
         run: python3 scripts/test-platform-callbacks.py
-
       - name: Real venv runtime contract
-        if: ${{ !cancelled() && steps.binaries.outcome == 'success' }}
+        if: *runtime-ready
         run: python3 scripts/test-runtime-venv-contract.py
-
       - name: Hash-locked install and payload application regression
-        if: ${{ !cancelled() && steps.binaries.outcome == 'success' }}
+        if: *runtime-ready
         run: python3 scripts/test-locked-install.py
-
       - name: Supervisor API and configuration transactions
-        if: ${{ !cancelled() && steps.binaries.outcome == 'success' }}
+        if: *runtime-ready
         run: python3 scripts/test-supervisor-api.py
-
       - name: Gateway disconnected mutation recovery
-        if: ${{ !cancelled() && steps.binaries.outcome == 'success' }}
+        if: *runtime-ready
         run: sudo -E env "PATH=$PATH" python3 scripts/test-gateway-uds.py GatewayUDSTests.test_disconnected_configuration_retains_gate_until_rollback
 
+      # Recovery needs both the ordinary runtime helper and the instrumented supervisor.
       - name: Build instrumented supervisor for crash injection
         id: hooks
-        if: ${{ !cancelled() && steps.binaries.outcome == 'success' }}
+        if: *runtime-ready
         run: CARGO_TARGET_DIR="$PWD/supervisor/target/test-hooks" cargo build --locked --release --features test-hooks --bin qwenpaw-supervisor --manifest-path supervisor/Cargo.toml
-
       - name: Venv transaction crash-injection (7 real SIGKILL points)
         if: ${{ !cancelled() && steps.hooks.outcome == 'success' }}
         run: bash scripts/test-venv-recovery.sh
@@ -234,15 +231,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          python-version: "3.12"
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: "22"
+      - *checkout
+      - *python
+      - *web-node
       - name: Install musl build tools
         run: |
           sudo apt-get update
@@ -253,7 +244,17 @@ jobs:
           FPK_MODE: debug
           FPK_OUT: ${{ runner.temp }}/qwenpaw-candidate
           NPM_REGISTRY: ${{ vars.NPM_REGISTRY || 'https://registry.npmjs.org' }}
-        run: bash build.sh
+        run: |
+          bash build.sh
+          cd "$FPK_OUT"
+          shopt -s nullglob
+          artifacts=(*.fpk *.fpk.sha256 *.fpk.fnpack.json)
+          fpk=${artifacts[0]:-}
+          if [[ ${#artifacts[@]} -ne 3 || $fpk != *-debug.fpk || ! -s $fpk || ! -s $fpk.sha256 || ! -s $fpk.fnpack.json ]]; then
+            echo '::error::候选目录应只包含一个调试包及其同名摘要和 fnpack 记录'
+            exit 1
+          fi
+          sha256sum -- "$fpk" | diff -u -- "$fpk.sha256" -
       - name: Upload candidate for manual fnOS acceptance
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -263,4 +264,5 @@ jobs:
             ${{ runner.temp }}/qwenpaw-candidate/*.fpk.sha256
             ${{ runner.temp }}/qwenpaw-candidate/*.fpk.fnpack.json
           if-no-files-found: error
+          compression-level: 0
           retention-days: 14

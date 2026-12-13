@@ -9,7 +9,7 @@
 | 请求与响应 | `web/src/api.ts`、`web/src/apiResult.ts` | 超时是否覆盖响应体；CSRF；错误分类；写请求是否意外重放 | `web/test/apiClient.test.mjs` |
 | 状态与资源指标 | `web/src/statusPanel.ts`、`web/src/statusStore.ts` | 单一写入；未知鉴权；快照淘汰旧 GET；PID/启动时刻匹配；销毁后不再写入 | `web/test/statusSnapshot.test.mjs` |
 | 服务与配置 | `web/src/serviceActions.ts`、`web/src/settingsPanel.ts` | 确认后的条件复核；重复提交；读取与保存竞争；延迟刷新清理 | `web/test/serviceActions.test.mjs`、`web/test/ui-1.2-behavior.test.mjs` |
-| 版本与安装 | `web/src/versionPanel.ts`、`web/src/installCoordinator.ts`、`web/src/installProgressPanel.ts`、`web/src/installTask.mjs` | 确认目标固定；版本动作时效；seq + instance；迟到响应；观察失败不等于安装失败 | `web/test/versionPanel.test.mjs`、`web/test/installTask.test.mjs`、`web/test/installProgressPanel.test.mjs` |
+| 版本与安装 | `web/src/versionPanel.ts`、`web/src/installCoordinator.ts`、`web/src/installProgressPanel.ts`、`web/src/installTask.mjs` | 确认目标固定；版本动作时效；seq + instance；迟到响应；观察失败不等于安装失败 | `web/test/versionPanel.test.mjs`、`web/test/installCoordinator.test.mjs`、`web/test/installTask.test.mjs`、`web/test/installProgressPanel.test.mjs` |
 | 日志与轮询 | `web/src/logPanel.ts`、`web/src/pollingLifecycle.ts` | 单窗口合并；前台订阅；清空须确认成功；销毁和切页淘汰旧请求 | `web/test/pollingLifecycle.test.mjs`、浏览器行为测试 |
 | 目录授权与回调 | `web/src/authorizedDirs.ts`、`web/src/authorizedDirsPanel.ts`、`web/src/auth-callback.html` | 列表读取失败禁止写回；state 匹配；关闭与结果查询竞争；监听器收尾；页面恢复 | `web/test/authorizedDirs.test.mjs`、浏览器授权场景 |
 | 装配、导航与宿主 | `web/src/main.ts`、`web/src/navigation.ts`、`web/src/hostTitle.ts`、`web/src/modal.ts` | 业务是否堆积在入口；完整单页降级；历史与焦点；事件解绑 | `web/test/main-type-safety.test.mjs`、`web/test/hostTitle.test.mjs`、`web/test/webEntry.test.mjs`、浏览器导航场景 |
@@ -24,10 +24,11 @@
 | HTTP 与控制通道 | `supervisor/src/api/`、`supervisor/src/control.rs`、`supervisor/src/management.rs` | 传输适配共用管理核心；输入约束不能在不同通道漏检 | Rust 对应模块测试、`scripts/test-supervisor-api.py` |
 | 服务和进程 | `supervisor/src/service.rs`、`supervisor/src/procfs.rs`、`supervisor/src/kernel.rs` | PID/starttime/executable 核对；互斥；进程组；监督者关闭期间禁止新启动 | Rust 对应模块测试、`scripts/test-lifecycle.sh` |
 | 配置与认证事务 | `supervisor/src/runtime_settings.rs`、`supervisor/src/settings_transaction.rs`、`supervisor/src/auth_reset.rs`、`supervisor/src/entry_login.rs` | 回滚和通知标记；凭据原子写；缓存失效与通道收尾 | Rust 对应模块测试、`scripts/test-config-callback.sh`、Supervisor API 回归 |
-| 安装与运行适配 | `supervisor/src/install/`、`supervisor/src/runtime.rs` | staging/rollback/pin；失败后先停新实例；恢复受阻；固定 argv | Rust 对应模块测试、`scripts/test-venv-recovery.sh`、`scripts/test-runtime-venv-contract.py` |
-| 网关与静态载荷 | `supervisor/src/gateway.rs`、`supervisor/src/gateway/`、`supervisor/src/web_static.rs`、`patches/verified-version` | 管理鉴权与上游原生鉴权区分；UDS；缓存与路径前缀；实际出货版本 | `scripts/test-gateway-uds.py`、Gateway 浏览器测试、`scripts/check-console-payload.mjs` |
-| fnOS 薄入口 | `cmd/`、`wizard/`、`config/`、`supervisor/src/platform.rs` | Shell 不承载业务；可执行位；TRIM 路径；向导如实回显 | `scripts/test-platform-callbacks.py`、生命周期与配置回归、preflight |
-| 构建与 CI | `.github/workflows/`、`scripts/lint.sh`、`build.sh`、`scripts/audit-fpk.sh`、`tools/` | 展开嵌套调用；检查归属；产物身份；签名与双构建；发布阻断 | actionlint、静态 lint、构建工具对应回归、包级审计 |
+| 安装与恢复 | `supervisor/src/install/`、`supervisor/src/runtime.rs` | staging、版本钉和实际版本一致。失败先停新实例，确认恢复后才允许变更 | `scripts/test-venv-recovery.sh`、`scripts/test-runtime-venv-contract.py`、`scripts/test-locked-install.py` |
+| 版本与载荷 | `supervisor/src/version_index.rs`、`supervisor/src/install/base_path_patch.rs`、`scripts/shipping_patch.py`、`patches/verified-version`、`patches/retained-versions` | 正式基线与手动预适配分开。按版本核对 wheel、锁、清单、共享资源还原和对应 Console | `scripts/test-base-path-source.py`、`scripts/check-console-payload.mjs`、`scripts/run-console-static-tests.py`、`web/test/versionPanel.test.mjs` |
+| 网关与静态资源 | `supervisor/src/gateway.rs`、`supervisor/src/gateway/`、`supervisor/src/web_static.rs` | 区分管理鉴权与原生鉴权。核对 UDS、缓存、路径前缀和文件预览 | `scripts/test-gateway-uds.py`、`scripts/test-entry-migration.py`、Gateway 浏览器测试 |
+| fnOS 薄入口与卸载 | `cmd/`、`wizard/`、`config/`、`supervisor/src/platform.rs`、`supervisor/src/uninstall.rs` | 回调执行位和属主、向导选项、进程归属、目录边界、保留数据重装与完整删除重试 | `scripts/test-callback-ownership.py`、`scripts/test-platform-callbacks.py`、`scripts/test-config-callback.sh` |
+| 构建与 CI | `.github/workflows/ci.yml`、`scripts/lint.sh`、`build.sh`、`scripts/audit-fpk.sh`、`tools/` | 展开共享步骤与脚本调用。核对失败传播、产物身份、无签名候选包和本机签名边界 | actionlint、严格 lint、`scripts/test-fnpack-resolver.py`、包级审计 |
 
 核对依赖与分发边界时再查看 `web/package.json`、`web/package-lock.json`、`supervisor/Cargo.toml`、`supervisor/Cargo.lock` 和 `rust-toolchain.toml`。不要把上游 Python/Node 运行依赖误删为外壳冗余。
 

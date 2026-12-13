@@ -215,6 +215,8 @@
 
 ## PR 8719 合入后的内核适配
 
+当前工作树已移除上游定时监测与自动建单。新内核由维护者按需选择和适配。日常 CI 按 `python3 -B scripts/shipping_patch.py` 列出的版本验证现有补丁。正式基线与额外兼容版本分别由 `patches/verified-version` 和 `patches/retained-versions` 指定。下方交叉实验和调试候选记录只描述当时的测试范围。
+
 [上游 PR #8719](https://github.com/agentscope-ai/QwenPaw/pull/8719) 与 fnOS 出货载荷分开。2026-12-11 核对时 PR 仍开放，头为 `85d2cb884a234337142970c74ab2640a73768ddd`；本次 fnos_native_proxy 访客分支属于本地适配，未据此认定 PR 存在同一 401。PR 后续状态需实时核对，不能把历史阻碍原因写成当前事实。
 
 原双版基线保留 `2.3.0.post1` 和 `2.3.1b2` 两套适配，已安装实例继续按原 pin 恢复。首次切换以**正式发行 wheel 的实际能力**为准。PR 合入本身不会改变旧 wheel 的行为。

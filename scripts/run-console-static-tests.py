@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Run the 34 Console static/auth regressions in an external, isolated venv.
+"""Run Console static/auth regressions in an external, isolated venv.
 
+    python3 scripts/run-console-static-tests.py --all-shipping
     python3 scripts/run-console-static-tests.py
     python3 scripts/run-console-static-tests.py --work-dir /tmp/console-static-ci
     python3 scripts/run-console-static-tests.py --prepare-only --work-dir /tmp/console-static-src
@@ -34,7 +35,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 # The suite re-enters this script under python -I, without the script directory on sys.path.
 sys.path.insert(0, str(ROOT / "scripts"))
-from shipping_patch import SOURCE_COMMITS, shipping_patch
+from shipping_patch import SOURCE_COMMITS, shipping_patch, shipping_patches
 
 _, PATCH_ROOT = shipping_patch()
 REQUIREMENTS = ROOT / "scripts" / "requirements-console-static.txt"
@@ -162,8 +163,11 @@ def main(argv=None) -> int:
     parser.add_argument("--work-dir", type=Path, help="new external directory to retain after testing")
     parser.add_argument("--hub-source", type=Path, default=HUB_FIXTURE,
                         help="unmodified hub/static_files.py from the pinned upstream source checkout")
-    parser.add_argument("--patch-root", type=Path, default=PATCH_ROOT,
-                        help="version-matched payload to test")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--patch-root", type=Path, default=PATCH_ROOT,
+                           help="version-matched payload to test (default: stable baseline)")
+    selection.add_argument("--all-shipping", action="store_true",
+                           help="test all bundled versions in separate processes with one dependency install")
     parser.add_argument("--prepare-only", action="store_true", help="assemble source only; requires --work-dir")
     parser.add_argument("--wheelhouse", type=Path, help="install only from this prepopulated wheel directory")
     parser.add_argument("--_run-suite", type=Path, help=argparse.SUPPRESS)
@@ -175,10 +179,22 @@ def main(argv=None) -> int:
     if sys.version_info[:2] != (3, 12):
         parser.error("use Python 3.12 to match the locked test environment")
     locked_versions()
+    targets = shipping_patches() if args.all_shipping else [("", args.patch_root.resolve())]
     with external_work_directory(args.work_dir) as work:
-        package = prepare_package(work, args.hub_source.resolve(), args.patch_root.resolve())
+        packages = []
+        failed = False
+        for version, patch_root in targets:
+            try:
+                package = prepare_package(work / version, args.hub_source.resolve(), patch_root)
+            except (OSError, ValueError) as error:
+                print(f"{patch_root.name}: {error}", file=sys.stderr)
+                failed = True
+                continue
+            packages.append((patch_root.name, work / version, package))
+        if not packages:
+            return 1
         if args.prepare_only:
-            return 0
+            return int(failed)
         if importlib.util.find_spec("venv") is None or importlib.util.find_spec("ensurepip") is None:
             raise ValueError("Python venv/ensurepip are required; use a complete Python 3.12 installation")
         environment = dict(os.environ)
@@ -197,9 +213,19 @@ def main(argv=None) -> int:
         subprocess.run([*pip, "install", *source, "--only-binary=:all:", "--no-deps", "-r", str(REQUIREMENTS)],
                        env=environment, cwd=work, check=True)
         subprocess.run([*pip, "check"], env=environment, cwd=work, check=True)
-        return subprocess.run([str(python), "-I", "-B", str(Path(__file__).resolve()),
-                               "--_run-suite", str(package)], env=environment, cwd=work,
-                              check=False).returncode
+        # Isolate imports, working directories and temporary files across payloads.
+        for name, directory, package in packages:
+            print(f"Testing {name}", flush=True)
+            temp = directory / "tmp"
+            temp.mkdir(exist_ok=True)
+            result = subprocess.run(
+                [str(python), "-I", "-B", str(Path(__file__).resolve()), "--_run-suite", str(package)],
+                env=dict(environment, TMPDIR=temp, TEMP=temp, TMP=temp), cwd=directory, check=False,
+            )
+            if result.returncode:
+                print(f"{name}: Console static suite failed ({result.returncode})", file=sys.stderr)
+                failed = True
+        return int(failed)
 
 
 if __name__ == "__main__":
