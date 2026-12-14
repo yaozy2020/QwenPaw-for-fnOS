@@ -57,7 +57,7 @@ fn parse_process_identity(pid: i32, stat: &str) -> Result<(ProcessIdentity, i32)
     ))
 }
 
-fn process_entry<T>(read: io::Result<T>) -> io::Result<Option<T>> {
+pub(crate) fn process_entry<T>(read: io::Result<T>) -> io::Result<Option<T>> {
     match read {
         Ok(value) => Ok(Some(value)),
         // procfs may return ESRCH on read if the task vanished after open.

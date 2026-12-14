@@ -30,6 +30,11 @@ pub fn run(action: PlatformAction, cfg: &Config) -> i32 {
             0
         }
         PlatformAction::UpgradeInit => {
+            if preflight_var(cfg, Lifecycle::Upgrade).is_ok() {
+                if let Err(error) = service::prepare_legacy_stop(cfg) {
+                    eprintln!("保留原监督者登记: {error}");
+                }
+            }
             print!("{}", upgrade_init(&cfg.var_dir));
             0
         }
@@ -107,6 +112,15 @@ enum Lifecycle {
 }
 
 fn install_callback(cfg: &Config, existing: bool) -> Result<(), String> {
+    if env::var("TRIM_APP_STATUS").is_ok_and(|status| status == "UPGRADE") {
+        let pin = read_pin_state(&cfg.var_dir)?;
+        if matches!(&pin, PinState::Exact(version) if crate::version::has_bundled_patch(version))
+            || upgrade_patch_pending(cfg, &pin)?
+        {
+            log_message(cfg, "已识别适配内核，延至升级回调检查并启动", false);
+            return Ok(());
+        }
+    }
     let port = env::var("wizard_port").unwrap_or_else(|_| "0".into());
     let log_level = env::var("wizard_log_level").unwrap_or_default();
     configure_patch(&port, &log_level, crate::config::current_listen_port(cfg))?;
@@ -126,6 +140,18 @@ fn install_callback(cfg: &Config, existing: bool) -> Result<(), String> {
 
 fn upgrade_callback(cfg: &Config) -> Result<(), String> {
     log_message(cfg, "开始升级回调", false);
+    if cfg.auto_start && service::current_manager_ready(cfg) {
+        let socket = control::socket_path(&cfg.var_dir);
+        let health = control::upgrade_health(&socket)?;
+        let runtime = &health["runtime"];
+        if runtime["running"] == true && runtime["initialized"] == true {
+            let pin = read_pin_state(&cfg.var_dir)?;
+            if matches!(pin, PinState::Exact(_)) && !upgrade_patch_pending(cfg, &pin)? {
+                control::ensure_initialized(&socket)?;
+                return verify_upgraded_kernel(cfg, &socket, &health);
+            }
+        }
+    }
     if service::run(ServiceAction::Stop, cfg) != 0 {
         log_message(cfg, "ERROR: stop失败", true);
         return Err("升级前停止监督者失败".into());
@@ -151,7 +177,12 @@ fn upgrade_callback(cfg: &Config) -> Result<(), String> {
             false,
         ),
     }
-    let start_status = std::process::Command::new(&cfg.supervisor_binary)
+    let mut start = std::process::Command::new(&cfg.supervisor_binary);
+    if upgrade_patch_pending(cfg, &read_pin_state(&cfg.var_dir)?).unwrap_or(true) {
+        log_message(cfg, "补丁待更新，先启动管理服务，待安装事务启动内核", false);
+        start.env("SUPERVISOR_AUTOSTART", "0");
+    }
+    let start_status = start
         .args(["service", "start"])
         .status()
         .map_err(|error| format!("升级后启动监督者失败: {error}"))?;
@@ -168,34 +199,57 @@ fn upgrade_callback(cfg: &Config) -> Result<(), String> {
     result
 }
 
+fn upgrade_patch_pending(cfg: &Config, pin: &PinState) -> Result<bool, String> {
+    let PinState::Exact(version) = pin else {
+        return Ok(false);
+    };
+    let channel = crate::install::InstallChannel::Exact(version.clone());
+    match crate::install::base_path_patch::for_channel(&channel)? {
+        Some(patch) => patch.needs_apply(Path::new(&cfg.kernel_venv)),
+        None => Ok(false),
+    }
+}
+
 fn run_runtime_install_flow(cfg: &Config, lifecycle: Lifecycle) -> Result<(), String> {
     let socket = control::socket_path(&cfg.var_dir);
-    let health = control::runtime_health(&socket)?;
-    let active_venv = Path::new(&cfg.kernel_venv).exists();
-    let installed = match runtime_is_installed(&health) {
-        Ok(installed) => installed,
-        Err(_) if active_venv && health["runtime"]["installed"].as_bool() == Some(true) => false,
-        Err(error) => return Err(error),
+    let health = if lifecycle == Lifecycle::Upgrade {
+        control::upgrade_health(&socket)?
+    } else {
+        control::runtime_health(&socket)?
     };
+    let active_venv = Path::new(&cfg.kernel_venv).exists();
+    let installed = runtime_is_installed(&health)?;
     let pin = read_pin_state(&cfg.var_dir)?;
     let plan = if installed {
-        let mut plan = RuntimePlan::Keep;
-        if lifecycle == Lifecycle::Upgrade {
-            if let PinState::Exact(version) = &pin {
-                let channel = crate::install::InstallChannel::Exact(version.clone());
-                if let Some(patch) = crate::install::base_path_patch::for_channel(&channel)? {
-                    if patch.needs_apply(Path::new(&cfg.kernel_venv))? {
-                        plan = RuntimePlan::Repair(version.clone());
-                    }
-                }
+        if lifecycle == Lifecycle::Install {
+            RuntimePlan::Keep
+        } else {
+            let PinState::Exact(expected) = &pin else {
+                return Err("无法核对已安装内核的版本钉，请在控制台确认内核版本".into());
+            };
+            if health["runtime"]["version"].as_str() != Some(expected.as_str()) {
+                return Err("运行环境版本与版本钉不一致，已暂停自动重装".into());
+            }
+            if upgrade_patch_pending(cfg, &pin)? {
+                RuntimePlan::Repair(expected.clone())
+            } else {
+                RuntimePlan::Keep
             }
         }
-        plan
     } else {
         let plan = runtime_plan(false, active_venv, pin)?;
         if let RuntimePlan::Repair(version) = &plan {
-            if running_import_failure_matches_pin(&health, version) {
-                return Ok(());
+            if health["runtime"]["running"] == true {
+                let live = running_version(&health).ok_or_else(|| {
+                    "无法确认运行中内核的版本，已暂停自动重装。请在控制台检查内核状态和磁盘空间"
+                        .to_string()
+                })?;
+                if &live == version {
+                    return Ok(());
+                }
+                if health["runtime"]["metadata_repairable"] != true {
+                    return Err("版本探测结果不确定，已暂停自动重装".into());
+                }
             }
         }
         plan
@@ -203,6 +257,11 @@ fn run_runtime_install_flow(cfg: &Config, lifecycle: Lifecycle) -> Result<(), St
     match plan {
         RuntimePlan::Keep => {
             control::ensure_initialized(&socket)?;
+            if lifecycle == Lifecycle::Upgrade
+                && (cfg.auto_start || health["runtime"]["running"] == true)
+            {
+                verify_upgraded_kernel(cfg, &socket, &health)?;
+            }
             Ok(())
         }
         RuntimePlan::FirstInstall => {
@@ -219,14 +278,68 @@ fn run_runtime_install_flow(cfg: &Config, lifecycle: Lifecycle) -> Result<(), St
         }
         RuntimePlan::Repair(version) => {
             let mirror = mirror_for_install(cfg)?;
-            log_message(
-                cfg,
-                &format!("运行环境缺损，按精确版本钉 {version} 恢复"),
-                false,
-            );
+            let message = if installed {
+                format!("保留内核版本 {version}，更新适配补丁")
+            } else {
+                format!("运行环境缺损，按精确版本钉 {version} 恢复")
+            };
+            log_message(cfg, &message, false);
             control::install_and_wait(&socket, &version, &mirror)
         }
     }
+}
+
+fn verify_upgraded_kernel(
+    cfg: &Config,
+    socket: &Path,
+    health: &serde_json::Value,
+) -> Result<(), String> {
+    use std::time::{Duration, Instant};
+    // Initialization may have restarted the kernel and changed its loopback port.
+    let refreshed;
+    let runtime = if health["runtime"]["initialized"] == true {
+        &health["runtime"]
+    } else {
+        refreshed = control::upgrade_health(socket)?;
+        &refreshed["runtime"]
+    };
+    if runtime["autostart_paused"] == true {
+        return Err("内核自动启动已暂停，请在控制台检查后手动启动".into());
+    }
+    if runtime["running"] != true {
+        return Err("升级后内核未运行，请检查日志与可用内存".into());
+    }
+    let port = runtime["port"]
+        .as_u64()
+        .and_then(|n| u16::try_from(n).ok())
+        .filter(|p| *p > 0)
+        .ok_or("无法确认升级后的内核端口")?;
+    let expected = runtime["version"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("无法确认升级后的内核版本")?;
+    if let PinState::Exact(pin) = read_pin_state(&cfg.var_dir)? {
+        if pin != expected {
+            return Err("运行环境版本与版本钉不一致，已暂停自动重装".into());
+        }
+    }
+    if !crate::install::wait_for_version_deadline_at(
+        port,
+        expected,
+        Instant::now() + Duration::from_secs(45),
+        crate::runtime::web_base_path(Path::new(&cfg.kernel_venv)),
+    ) {
+        return Err("升级后内核版本检查未通过，请检查运行日志与可用内存".into());
+    }
+    let final_health = control::upgrade_health(socket)?;
+    let current = &final_health["runtime"];
+    if current["running"] != true
+        || current["pid"] != runtime["pid"]
+        || current["port"] != runtime["port"]
+    {
+        return Err("升级检查期间内核已退出或切换".into());
+    }
+    Ok(())
 }
 
 fn runtime_is_installed(response: &serde_json::Value) -> Result<bool, String> {
@@ -262,7 +375,7 @@ fn runtime_is_installed(response: &serde_json::Value) -> Result<bool, String> {
     Ok(installed)
 }
 
-fn running_import_failure_matches_pin(response: &serde_json::Value, pin: &str) -> bool {
+fn running_version(response: &serde_json::Value) -> Option<String> {
     use std::io::Read;
     use std::time::Duration;
 
@@ -281,47 +394,36 @@ fn running_import_failure_matches_pin(response: &serde_json::Value, pin: &str) -
             .and_then(serde_json::Value::as_bool)
             != Some(true)
     {
-        return false;
+        return None;
     }
-    let Some(port) = runtime
-        .get("port")
-        .and_then(serde_json::Value::as_u64)
+    let port = runtime
+        .get("port")?
+        .as_u64()
         .and_then(|port| u16::try_from(port).ok())
-        .filter(|port| *port != 0)
-    else {
-        return false;
-    };
-    let Ok(client) = reqwest::blocking::Client::builder()
+        .filter(|port| *port != 0)?;
+    let response = reqwest::blocking::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(1))
         .build()
-    else {
-        return false;
-    };
-    let Ok(response) = client
+        .ok()?
         .get(format!("http://127.0.0.1:{port}/api/version"))
         .send()
-    else {
-        return false;
-    };
+        .ok()?;
     if !response.status().is_success() {
-        return false;
+        return None;
     }
     let mut body = Vec::new();
-    if response.take(64 * 1024 + 1).read_to_end(&mut body).is_err() || body.len() > 64 * 1024 {
-        return false;
+    response.take(64 * 1024 + 1).read_to_end(&mut body).ok()?;
+    if body.len() > 64 * 1024 {
+        return None;
     }
-    serde_json::from_slice::<serde_json::Value>(&body)
-        .ok()
-        .and_then(|payload| {
-            payload
-                .get("version")
-                .and_then(|value| value.as_str())
-                .map(str::to_owned)
-        })
-        .as_deref()
-        == Some(pin)
+    let payload = serde_json::from_slice::<serde_json::Value>(&body).ok()?;
+    let version = payload.get("version")?.as_str()?;
+    match crate::install::InstallChannel::parse(version)? {
+        crate::install::InstallChannel::Exact(value) if value == version => Some(value),
+        _ => None,
+    }
 }
 
 fn runtime_plan(installed: bool, active_venv: bool, pin: PinState) -> Result<RuntimePlan, String> {
@@ -951,6 +1053,10 @@ fn log_message(cfg: &Config, message: &str, is_error: bool) {
     if let Err(error) = append_line(&log_path, &line) {
         eprintln!("cannot append platform configuration log: {error}");
     }
+    // Callbacks may run before the supervisor starts, including when the volume is full.
+    if let Err(error) = crate::storage::trim_log(&log_path) {
+        eprintln!("cannot trim platform configuration log: {error}");
+    }
     write_temp_error(message, is_error);
 }
 
@@ -1528,7 +1634,7 @@ mod tests {
         });
         let started = Instant::now();
         let kept =
-            running_import_failure_matches_pin(&serde_json::json!({"runtime": runtime}), "2.4.1");
+            running_version(&serde_json::json!({"runtime": runtime})).as_deref() == Some("2.4.1");
         let elapsed = started.elapsed();
         stop.store(true, std::sync::atomic::Ordering::Release);
         (kept, server.join().unwrap(), elapsed)

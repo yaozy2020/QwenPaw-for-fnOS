@@ -245,6 +245,8 @@ pub(crate) fn atomic_write_0600(path: &str, content: &str) -> std::io::Result<()
 
 fn managed_tmp_name(name: &str) -> bool {
     const BASES: &[&str] = &[
+        "autostart-attempts.json",
+        "repair-attempts.json",
         "entry-login-default.v1",
         "fnos-init-token",
         "install.pid",

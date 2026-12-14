@@ -167,6 +167,7 @@ pub(super) fn render_snapshot_with_auth_timeout(
         "startAt": start_epoch,
         "version": version,
         "installed": installed,
+        "autostartPaused": installed && !st.running && state.kernel.autostart_paused(),
         // 内核由 /proc 重新收养(监督者曾被 SIGKILL)时为 true,排障用
         "adopted": st.adopted,
         "authEnabled": auth,

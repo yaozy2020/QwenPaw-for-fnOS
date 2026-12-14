@@ -164,9 +164,18 @@ fn wait_with_drained_output(
 
 /// 在独立进程组中运行短命命令；超时后必须回收整个进程组并 wait 子进程。
 pub(crate) fn run_with_timeout(
+    cmd: Command,
+    timeout: Duration,
+    label: &str,
+) -> std::io::Result<Output> {
+    run_with_output_limit(cmd, timeout, label, u64::MAX)
+}
+
+pub(crate) fn run_with_output_limit(
     mut cmd: Command,
     timeout: Duration,
     label: &str,
+    limit: u64,
 ) -> std::io::Result<Output> {
     use std::os::unix::process::CommandExt;
     cmd.stdin(Stdio::null())
@@ -174,8 +183,14 @@ pub(crate) fn run_with_timeout(
         .stderr(Stdio::piped())
         .process_group(0);
     let mut child = cmd.spawn()?;
-    let stdout_reader = child.stdout.take().map(spawn_pipe_reader);
-    let stderr_reader = child.stderr.take().map(spawn_pipe_reader);
+    let stdout_reader = child
+        .stdout
+        .take()
+        .map(|pipe| spawn_pipe_reader(pipe.take(limit)));
+    let stderr_reader = child
+        .stderr
+        .take()
+        .map(|pipe| spawn_pipe_reader(pipe.take(limit)));
     let pid = child.id() as i32;
     let mut identity = capture_process_identity(child.id(), pid).ok();
     let started = std::time::Instant::now();
@@ -190,6 +205,19 @@ pub(crate) fn run_with_timeout(
                 return wait_with_drained_output(&mut child, stdout_reader, stderr_reader);
             }
             None if started.elapsed() >= timeout => {
+                // A version wrapper can exec another binary. Only refresh the executable
+                // of this still-unreaped child with the same process, group and session.
+                if let (Some(original), Ok(current)) =
+                    (identity, capture_process_identity(child.id(), pid))
+                {
+                    if current.starttime == original.starttime
+                        && current.pgid == original.pgid
+                        && current.session == original.session
+                        && current.executable.is_some()
+                    {
+                        identity = Some(current);
+                    }
+                }
                 terminate_process_group(&mut child, identity)?;
                 child.wait_with_output()?;
                 return Err(std::io::Error::new(

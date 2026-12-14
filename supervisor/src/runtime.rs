@@ -21,9 +21,11 @@ pub(crate) fn web_base_path(venv: &Path) -> &'static str {
 
 const METADATA_TIMEOUT: Duration = Duration::from_secs(15);
 const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(60);
+const VERSION_PROBE: &str =
+    "import importlib.metadata as metadata; print(metadata.version('qwenpaw'))";
 const INIT_PROBE: &str =
     "import importlib.metadata as metadata; import qwenpaw; print(metadata.version('qwenpaw'))";
-const NODE_PATH: &str = "/var/apps/nodejs_v24/target/bin:/usr/local/bin:/usr/bin:/bin";
+mod environment;
 
 #[derive(Debug)]
 pub(crate) struct MetadataError {
@@ -62,10 +64,35 @@ impl RuntimeAdapter {
         &self.venv_dir
     }
 
+    pub(crate) fn qwenpaw_command(&self) -> Result<Command, String> {
+        let mut command = Command::new(self.python());
+        environment::apply(&mut command, &self.venv_dir, Path::new("/"))?;
+        command
+            .args(["-m", "qwenpaw"])
+            .current_dir(&self.share_dir)
+            .env("HOME", &self.etc_dir)
+            .env("QWENPAW_WORKING_DIR", &self.share_dir)
+            .env("QWENPAW_LOG_LEVEL", &self.log_level)
+            .env("QWENPAW_AUTH_ENABLED", "true")
+            .env(
+                "QWENPAW_DEPENDENCY_STATE_DIR",
+                self.share_dir.join("dependency-environments"),
+            );
+        Ok(command)
+    }
+
     pub(crate) fn metadata_command_for(&self, python: &Path) -> Command {
+        self.probe_command(python, INIT_PROBE)
+    }
+
+    pub(crate) fn version_command(&self) -> Command {
+        self.probe_command(&self.python(), VERSION_PROBE)
+    }
+
+    fn probe_command(&self, python: &Path, probe: &str) -> Command {
         let mut command = Command::new(python);
         command
-            .args(["-c", INIT_PROBE])
+            .args(["-c", probe])
             .current_dir(&self.share_dir)
             .env("HOME", &self.etc_dir)
             .env("QWENPAW_WORKING_DIR", &self.share_dir)
@@ -87,8 +114,11 @@ impl RuntimeAdapter {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(MetadataError {
                 message: format!("读取内核版本失败: {}", output.status),
-                repairable: stderr.contains("ModuleNotFoundError")
-                    || stderr.contains("ImportError"),
+                repairable: output.status.code() == Some(1)
+                    && stderr.lines().any(|line| {
+                        line.starts_with("ModuleNotFoundError: ")
+                            || line.starts_with("ImportError: ")
+                    }),
             });
         }
         let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -160,18 +190,8 @@ impl RuntimeAdapter {
         {
             return Ok(());
         }
-        let mut command = Command::new(self.python());
-        command
-            .args(["-m", "qwenpaw", "init", "--defaults"])
-            .current_dir(&self.share_dir)
-            .env("QWENPAW_WORKING_DIR", &self.share_dir)
-            .env("QWENPAW_LOG_LEVEL", &self.log_level)
-            .env("QWENPAW_AUTH_ENABLED", "true")
-            .env(
-                "QWENPAW_DEPENDENCY_STATE_DIR",
-                self.share_dir.join("dependency-environments"),
-            )
-            .env("PATH", NODE_PATH);
+        let mut command = self.qwenpaw_command()?;
+        command.args(["init", "--defaults"]);
         let output = state
             .run_cancellable_command_with_input(
                 command,
@@ -204,18 +224,8 @@ impl RuntimeAdapter {
             return Ok(());
         }
 
-        let mut command = Command::new(self.python());
-        command
-            .args(["-m", "qwenpaw", "init", "--defaults"])
-            .current_dir(&self.share_dir)
-            .env("QWENPAW_WORKING_DIR", &self.share_dir)
-            .env("QWENPAW_LOG_LEVEL", &self.log_level)
-            .env("QWENPAW_AUTH_ENABLED", "true")
-            .env(
-                "QWENPAW_DEPENDENCY_STATE_DIR",
-                self.share_dir.join("dependency-environments"),
-            )
-            .env("PATH", NODE_PATH);
+        let mut command = self.qwenpaw_command()?;
+        command.args(["init", "--defaults"]);
         run_init_command(command, timeout, cancelled)
     }
 }
@@ -412,14 +422,106 @@ mod tests {
             share.join("dependency-environments").display().to_string()
         );
         assert_eq!(
-            env[4],
-            "/var/apps/nodejs_v24/target/bin:/usr/local/bin:/usr/bin:/bin"
+            std::env::split_paths(&env[4]).next().unwrap(),
+            fixture.python.parent().unwrap()
         );
+        assert!(env[4].ends_with(":/usr/local/bin:/usr/bin:/bin"));
         assert_eq!(
             std::fs::read_to_string(fixture.root.join("cwd"))
                 .unwrap()
                 .trim(),
             share.to_string_lossy()
+        );
+    }
+
+    #[test]
+    fn tools_use_venv_and_registered_fnos_suites_across_volumes() {
+        use std::{fs, os::unix::fs::symlink, process::Command};
+        let fixture = RuntimeFixture::new("fnos-tools");
+        let root = &fixture.root;
+        let venv = fixture.adapter.venv_dir();
+        let tool = |dir: &std::path::Path, name: &str, result: &str| {
+            fs::create_dir_all(dir.join("bin")).unwrap();
+            let file = dir.join("bin").join(name);
+            fs::write(&file, format!("#!/bin/sh\necho {result}\n")).unwrap();
+            fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        for name in ["python", "python3", "pip", "uv"] {
+            tool(venv, name, name);
+        }
+        let node = root.join("vol2/@appcenter/nodejs_v24");
+        let registered = root.join("var/apps/nodejs_v24");
+        fs::create_dir_all(&registered).unwrap();
+        symlink(&node, registered.join("target")).unwrap();
+        tool(&node, "node", "node24");
+        tool(&node, "npm", "npm24");
+        tool(&node, "npx", "npx24");
+        tool(&root.join("vol1/@appcenter/nodejs_v24"), "node", "stale");
+        tool(&root.join("var/apps/nodejs_v25/target"), "node", "node25");
+        let python = root.join("var/apps/python312/target");
+        tool(&python, "python3", "base");
+        tool(&python, "python3-config", "py312");
+        tool(&root.join("vol1/@appcenter/python313"), "python3", "py313");
+        fs::create_dir(python.join("lib")).unwrap();
+        for (package, binary) in [
+            ("git", "git"),
+            ("golang", "go"),
+            ("rust", "rustc"),
+            ("jdk21", "java"),
+            ("php83", "php"),
+        ] {
+            tool(&root.join("vol3/@appcenter").join(package), binary, binary);
+        }
+        let mut cmd = Command::new("/bin/sh");
+        super::environment::apply(&mut cmd, venv, root).unwrap();
+        let out = cmd.args(["-ec", "python; python3; pip; uv; node; npm; npx; python3-config; git; go; rustc; java; php; echo \"$VIRTUAL_ENV\"; echo \"$PATH\"; echo \"$LD_LIBRARY_PATH\""]).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        let lines: Vec<_> = text.lines().collect();
+        assert_eq!(
+            &lines[..13],
+            [
+                "python", "python3", "pip", "uv", "node24", "npm24", "npx24", "py312", "git", "go",
+                "rustc", "java", "php"
+            ]
+        );
+        assert_eq!(lines[13], venv.to_string_lossy());
+        assert_eq!(lines[14].matches("nodejs_v").count(), 1);
+        assert!(!lines[14].contains("python313"));
+        let libs: Vec<_> = std::env::split_paths(lines[15]).collect();
+        assert_eq!(libs[0], PathBuf::from("/usr/lib/x86_64-linux-gnu"));
+        assert_eq!(libs[2], python.join("lib"));
+    }
+
+    #[test]
+    fn tools_ignore_missing_unrelated_or_redirected_suites() {
+        use std::{fs, os::unix::fs::symlink, process::Command};
+        let fixture = RuntimeFixture::new("ignored-tools");
+        let root = &fixture.root;
+        let venv = fixture.adapter.venv_dir();
+        fixture.write_python("#!/bin/sh\necho managed\n");
+        let fake = root.join("vol1/@appcenter/python312-extra");
+        fs::create_dir_all(fake.join("bin")).unwrap();
+        fs::copy(&fixture.python, fake.join("bin/python3")).unwrap();
+        fs::create_dir_all(root.join("var/apps/python312")).unwrap();
+        symlink(&fake, root.join("var/apps/python312/target")).unwrap();
+        let node = root.join("vol1/@appcenter/nodejs_v24");
+        fs::create_dir(&node).unwrap();
+        symlink(&fixture.python, fake.join("bin/node")).unwrap();
+        symlink(fake.join("bin"), node.join("bin")).unwrap();
+        let mut cmd = Command::new("/bin/sh");
+        super::environment::apply(&mut cmd, venv, root).unwrap();
+        let out = cmd
+            .args(["-ec", "python3; echo \"$PATH\""])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            format!(
+                "managed\n{}/bin:/usr/local/bin:/usr/bin:/bin\n",
+                venv.display()
+            )
         );
     }
 

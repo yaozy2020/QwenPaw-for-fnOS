@@ -251,6 +251,7 @@ enum ControlRequest {
     },
     InstallStatus {},
     RuntimeHealth {},
+    UpgradeHealth {},
     EnsureInitialized {},
     // Platform settings requests predate the operation tag. SettingsPatch rejects
     // unknown fields, so an invalid operation cannot fall through to a mutation.
@@ -341,12 +342,18 @@ fn handle_connection(mut stream: UnixStream, state: AppState, runtime: tokio::ru
                 "error": snapshot.error,
             }))
         }
-        ControlRequest::RuntimeHealth {} => Ok(serde_json::json!({
-            "status": 200,
-            "ok": true,
-            "success": true,
-            "runtime": state.core.runtime_health(),
-        })),
+        ControlRequest::RuntimeHealth {} | ControlRequest::UpgradeHealth {} => {
+            Ok(serde_json::json!({
+                "status": 200,
+                "ok": true,
+                "success": true,
+                "runtime": if matches!(request, ControlRequest::UpgradeHealth {}) {
+                    state.core.upgrade_health()
+                } else {
+                    state.core.runtime_health()
+                },
+            }))
+        }
         ControlRequest::EnsureInitialized {} => {
             runtime.block_on(state.core.ensure_initialized()).map(|()| {
                 serde_json::json!({
@@ -628,6 +635,11 @@ fn install_status_with_timeout(
 pub fn runtime_health(path: &Path) -> Result<serde_json::Value, String> {
     let body = br#"{"operation":"runtime-health"}"#.to_vec();
     successful_request(path, body, "runtime health")
+}
+
+pub fn upgrade_health(path: &Path) -> Result<serde_json::Value, String> {
+    let body = br#"{"operation":"upgrade-health"}"#.to_vec();
+    successful_request(path, body, "upgrade health")
 }
 
 pub fn ensure_initialized(path: &Path) -> Result<(), String> {

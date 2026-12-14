@@ -317,6 +317,7 @@ struct State {
     cache_rss_kb: i64,
     display_probe_pending: bool,
     version_generation: u64,
+    autostart_paused: bool,
     version_cache: String,
     version_cache_at: Option<Instant>,
 }
@@ -441,14 +442,15 @@ impl KernelManager {
         }
         let generation = state.version_generation;
         drop(state);
-        let bin = format!("{}/bin/python3", self.cfg.venv_dir);
         let runtime = crate::runtime::RuntimeAdapter::new(
             &self.cfg.venv_dir,
             &self.cfg.share_dir,
             &self.cfg.etc_dir,
             log_level,
         );
-        let cmd = runtime.metadata_command_for(Path::new(&bin));
+        // Status, startup and the upgrade callback share this probe. Importing the
+        // whole application here competes with the kernel for hundreds of MiB.
+        let cmd = runtime.version_command();
         let version =
             match crate::install::run_with_timeout(cmd, timeout, "读取内核版本(缓存失效路径)")
             {
@@ -510,6 +512,20 @@ impl KernelManager {
         state.version_generation = state.version_generation.wrapping_add(1);
         state.version_cache.clear();
         state.version_cache_at = None;
+    }
+
+    pub fn pause_autostart(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .autostart_paused = true;
+    }
+
+    pub fn autostart_paused(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .autostart_paused
     }
 
     pub fn prevent_start(&self) {
@@ -585,10 +601,14 @@ impl KernelManager {
                 return Err(format!("kernel already running pid={}", st.tracked));
             }
         }
-        let bin = format!("{}/bin/python3", self.cfg.venv_dir);
-        if !Path::new(&bin).exists() {
+        if !self.installed() {
             return Err("kernel not installed".into());
         }
+        crate::storage::check_space(
+            Path::new(&self.cfg.venv_dir),
+            Path::new(&self.cfg.log_file),
+            256,
+        )?;
         let requested_port = self.port();
         let port = available_loopback_port(requested_port)?;
         if port != requested_port {
@@ -609,11 +629,15 @@ impl KernelManager {
         // std::process::Command:spawn 可从任意线程调用(安装线程的失败自愈/
         // on_success 都在裸线程上,tokio Command 在无 runtime 上下文会 panic ——
         // 审计 B2 实测:panic + 日志锁毒化,一次 pip 失败砖死安装子系统)
-        let mut cmd = std::process::Command::new(&bin);
         let log_level = self.log_level();
+        let mut cmd = crate::runtime::RuntimeAdapter::new(
+            &self.cfg.venv_dir,
+            &self.cfg.share_dir,
+            &self.cfg.etc_dir,
+            &log_level,
+        )
+        .qwenpaw_command()?;
         cmd.args([
-            "-m",
-            "qwenpaw",
             "app",
             "--host",
             "127.0.0.1",
@@ -622,20 +646,7 @@ impl KernelManager {
             "--log-level",
             &log_level,
         ])
-        .current_dir(&self.cfg.share_dir)
-        .env("HOME", &self.cfg.etc_dir)
-        .env("QWENPAW_WORKING_DIR", &self.cfg.share_dir)
-        .env("QWENPAW_AUTH_ENABLED", "true")
-        .env("QWENPAW_LOG_LEVEL", &log_level)
-        .env(
-            "QWENPAW_DEPENDENCY_STATE_DIR",
-            format!("{}/dependency-environments", self.cfg.share_dir),
-        )
         .env("PLAYWRIGHT_DOWNLOAD_HOST", playwright_host)
-        .env(
-            "PATH",
-            "/var/apps/nodejs_v24/target/bin:/usr/local/bin:/usr/bin:/bin",
-        )
         .process_group(0); // 独立进程组:停止时组信号可连带浏览器/MCP 子进程
         let log = std::fs::OpenOptions::new()
             .create(true)
@@ -688,6 +699,7 @@ impl KernelManager {
         });
         {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.autostart_paused = false;
             st.tracked = pid;
             st.tracked_identity = procfs::process_identity(pid).ok().flatten();
             st.native_proxy_identity = st.tracked_identity.filter(|_| compatible);

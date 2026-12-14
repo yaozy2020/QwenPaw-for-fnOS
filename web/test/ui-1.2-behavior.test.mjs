@@ -101,6 +101,10 @@ async function fixture(t, options = {}) {
       if (path === "web-proxy/port") return route.fulfill({ json: { success: true, port: req.postDataJSON().port } });
       return route.fulfill({ json: { success: true } });
     }
+    if (path === 'kernel/environment' && state.environmentReply) {
+      if (state.environmentHeld) await state.environmentHeld;
+      return route.fulfill(state.environmentReply);
+    }
     if (path === "kernel/versions" && state.versionsHeld) await state.versionsHeld;
     if (path === "status") {
       state.statusRequests++;
@@ -139,6 +143,49 @@ async function openInstall(page) {
   await page.locator("#modalConfirmBtn").click();
   await expect(page.locator("#upgradeModal")).toHaveClass(/active/);
 }
+
+browserTest('local environment checks only on demand, handles missing tools and retries without writes', async t => {
+  let release;
+  const { page, state } = await fixture(t, {
+    viewport: { width: 390, height: 844 },
+    environmentHeld: new Promise(resolve => { release = resolve; }),
+    environmentReply: { json: { venv: false, tools: [
+      { name: 'python3', status: 'ready', source: 'fnos', version: '3.12.4' },
+      { name: 'git', status: 'ready', source: 'system', version: '2.47.0' },
+      { name: 'go', status: 'missing' },
+      { name: 'java', status: 'timeout', source: 'fnos' },
+    ] } },
+  });
+  const requests = () => state.requestPaths.filter(r => r.path === 'kernel/environment');
+  await page.goto(origin + prefix);
+  await expect(page.locator('#kernelInstallTip')).toBeVisible();
+  const panel = page.locator('#version .environment');
+  const summary = panel.locator('summary');
+  await expect(summary).toHaveText('本机环境');
+  assert.equal(requests().length, 0);
+  await summary.click();
+  await expect(panel.locator('button')).toBeDisabled();
+  release();
+  await expect(panel).toContainText('未找到内核虚拟环境的 Python');
+  await expect(panel.locator('dl')).toContainText('飞牛套件');
+  await expect(panel.locator('dl')).toContainText('系统');
+  await expect(panel.locator('dl')).toContainText('未检测到');
+  await expect(panel.locator('dl')).toContainText('检测超时');
+  assert.equal(await panel.evaluate(el => el.scrollWidth > el.clientWidth), false);
+  await panel.screenshot({ path: join(screenshotDirectory, 'environment-mobile.png') });
+  state.environmentReply = { status: 429, json: { error: 'busy' } };
+  await panel.getByText('重新检测').click();
+  await expect(panel).toContainText('请稍后重试');
+  await expect(panel.locator('dl')).toHaveCount(0);
+  state.environmentReply = { json: { venv: true, tools: [{ name: 'python3', source: 'venv', status: 'ready', version: '3.12.4' }] } };
+  await panel.getByText('重新检测').click();
+  await expect(panel.locator('dl')).toContainText('内核环境');
+  await expect(panel.locator('dl')).toContainText('3.12.4');
+  await summary.click();
+  await expect(panel.locator('dl')).not.toBeVisible();
+  assert.deepEqual(requests().map(r => r.method), ['GET', 'GET', 'GET']);
+  assert.deepEqual(state.posts, []);
+});
 
 browserTest('homepage has one labeled version picker without expanding a detail view', async t => {
   const {page, state} = await fixture(t, { status: runningStatus });
@@ -298,6 +345,16 @@ browserTest("panel: missing EventSource keeps navigation and fallback status upd
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await expect(page.locator("#statusCardMount .status-text")).toHaveText("已停止");
   assert.deepEqual(errors, []);
+});
+
+browserTest("panel: paused autostart explains manual recovery without disabling Start", async t => {
+  const { page, state } = await fixture(t, { status: { ...runningStatus, running: false, autostartPaused: true } });
+  await page.goto(origin + prefix);
+  await expect(page.locator("#statusCardMount")).toContainText("请检查日志和磁盘剩余空间后手动启动");
+  await expect(page.locator("#btnStartService")).toBeEnabled();
+  state.status = runningStatus;
+  await page.evaluate(() => window.fetchStatus());
+  await expect(page.locator("#statusCardMount")).not.toContainText("已暂停自动启动");
 });
 
 browserTest("panel: recovery stays visible and blocks new lifecycle actions until cleared", async t => {

@@ -100,6 +100,7 @@ export function createStatusPanel({ api, errorMessage, visible }: StatusPanelOpt
       view.busyInstall = !!data.install?.running;
       view.versionValue = data.installed ? data.version || "" : "";
       view.data = { installed: data.installed, recoveryReason: view.recovery, running: !!data.running,
+        autostartPaused: data.autostartPaused === true && !data.running && !view.busyInstall,
         pid: String(data.pid ?? "-"), startAt: data.running && data.startAt ? data.startAt : null };
       view.cpu = typeof data.cpu === "number" ? data.cpu : null;
       view.memKB = typeof data.memKB === "number" ? data.memKB : null;

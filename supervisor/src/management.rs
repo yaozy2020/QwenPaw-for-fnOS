@@ -112,7 +112,7 @@ impl ManagementCore {
     ) -> Result<InstallAcceptance, ManagementError> {
         let (channel, mirror) = Self::resolve_install_request(version, mirror)?;
         let operation = self.try_operation()?;
-        self.submit_install_prepared(channel, mirror, operation, false)
+        self.submit_install_prepared(channel, mirror, operation, false, true)
             .await
     }
 
@@ -122,6 +122,7 @@ impl ManagementCore {
         mirror: String,
         _operation: OperationGuard,
         backup: bool,
+        automatic: bool,
     ) -> Result<InstallAcceptance, ManagementError> {
         self.ensure_recovery_ready()?;
         let snapshot = self.install_snapshot();
@@ -129,6 +130,19 @@ impl ManagementCore {
             return Ok(InstallAcceptance::Busy { seq: snapshot.seq });
         }
 
+        let runtime = Path::new(&self.home_dir).join("venv");
+        let log = self.kernel_log.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::storage::install_space(&runtime, Path::new(&log))
+        })
+        .await
+        .map_err(|err| ManagementError::OperationFailed(err.to_string()))?
+        .map_err(ManagementError::OperationFailed)?;
+        if automatic {
+            crate::storage::Automatic::Repair
+                .reserve(&self.var_dir)
+                .map_err(ManagementError::OperationFailed)?;
+        }
         let mut worker = self.install.clone();
         if backup {
             worker = worker.with_preinstall_backup(
@@ -164,7 +178,7 @@ impl ManagementCore {
         }
     }
 
-    fn runtime_adapter(&self) -> RuntimeAdapter {
+    pub(crate) fn runtime_adapter(&self) -> RuntimeAdapter {
         RuntimeAdapter::new(
             Path::new(&self.home_dir).join("venv"),
             &self.share_dir,
@@ -174,11 +188,25 @@ impl ManagementCore {
     }
 
     pub fn runtime_health(&self) -> serde_json::Value {
+        self.health_snapshot(false)
+    }
+
+    pub fn upgrade_health(&self) -> serde_json::Value {
+        self.health_snapshot(true)
+    }
+
+    fn health_snapshot(&self, upgrading: bool) -> serde_json::Value {
         let adapter = self.runtime_adapter();
-        let (version, metadata_error, metadata_repairable) = match adapter.metadata_version() {
-            Ok(version) => (version, None, false),
-            Err(error) => (String::new(), Some(error.message), error.repairable),
-        };
+        let (version, metadata_error, metadata_repairable) =
+            if upgrading && (self.kernel.status_now().running || self.kernel.autostart_paused()) {
+                // A running kernel is verified via its actual HTTP version by the callback.
+                (self.kernel.kernel_version(), None, false)
+            } else {
+                match adapter.metadata_version() {
+                    Ok(version) => (version, None, false),
+                    Err(error) => (String::new(), Some(error.message), error.repairable),
+                }
+            };
         let (initialized, data_error) = match adapter.has_initial_data() {
             Ok(initialized) => (initialized, None),
             Err(error) => (false, Some(format!("检查 QwenPaw 数据目录失败: {error}"))),
@@ -196,6 +224,8 @@ impl ManagementCore {
             "version": version,
             "initialized": initialized,
             "running": status.running,
+            "pid": status.pid,
+            "autostart_paused": self.kernel.autostart_paused(),
             "reachable": reachable,
             "healthy": error.is_none() && !version.is_empty() && initialized && reachable,
             "error": error,
@@ -224,9 +254,14 @@ impl ManagementCore {
 
     pub async fn ensure_initialized(&self) -> Result<(), ManagementError> {
         let _operation = self.begin_operation()?;
+        let adapter = self.runtime_adapter();
+        if adapter.has_initial_data().map_err(|error| {
+            ManagementError::OperationFailed(format!("检查 QwenPaw 数据目录失败: {error}"))
+        })? {
+            return Ok(());
+        }
         let was_running = self.kernel.status_now().running;
         self.kernel.stop().await;
-        let adapter = self.runtime_adapter();
         let install = self.install.clone();
         let pid_file = Path::new(&self.var_dir).join("install.pid");
         let initialized = match tokio::task::spawn_blocking(move || {

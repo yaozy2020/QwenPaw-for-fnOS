@@ -187,23 +187,24 @@ impl InstallState {
         mirror: &str,
         pip_log: &str,
     ) -> Result<(), String> {
-        self.run_installer(
-            python,
-            channel,
-            mirror,
-            pip_log,
-            InstallerTool::PipBootstrap,
-            false,
-        )
-        .map_err(|error| {
-            eprintln!("[Installer] bootstrap failed: {error}");
-            error
-        })?;
-        self.run_installer(python, channel, mirror, pip_log, InstallerTool::Uv, true)
-            .map_err(|error| {
-                eprintln!("[Installer] uv install failed: {error}");
-                error
-            })
+        use std::os::unix::fs::DirBuilderExt;
+        let scratch = python
+            .parent()
+            .and_then(Path::parent)
+            .ok_or("安装环境路径异常")?
+            .join(".installer-tmp");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&scratch)
+            .map_err(|e| format!("创建安装临时目录失败: {e}"))?;
+        let result = [InstallerTool::PipBootstrap, InstallerTool::Uv]
+            .into_iter()
+            .try_for_each(|tool| {
+                self.run_installer(python, channel, mirror, pip_log, tool, &scratch)
+            });
+        let cleanup =
+            std::fs::remove_dir_all(&scratch).map_err(|e| format!("清理安装临时目录失败: {e}"));
+        result.and(cleanup)
     }
 
     fn run_installer(
@@ -213,18 +214,21 @@ impl InstallState {
         mirror: &str,
         pip_log: &str,
         tool: InstallerTool,
-        append_log: bool,
+        scratch: &Path,
     ) -> Result<(), String> {
+        let append_log = matches!(tool, InstallerTool::Uv);
         use super::process::{install_pid_file, terminate_process_group};
         use std::os::unix::process::CommandExt;
-        let cache_dir = Path::new(pip_log)
+        let check_space = || crate::storage::check_space(python, Path::new(pip_log), 512);
+        check_space()?;
+        let var = Path::new(pip_log)
             .parent()
-            .ok_or_else(|| "安装日志路径缺少父目录".to_string())?
-            .join(match tool {
-                InstallerTool::PipBootstrap => "pip-cache",
-                // Older installs patched hardlinked cache entries in place.
-                InstallerTool::Uv => "uv-cache-v2",
-            });
+            .ok_or("安装日志路径缺少父目录")?;
+        let cache_dir = var.join(match tool {
+            InstallerTool::PipBootstrap => "pip-cache",
+            // Older installs patched hardlinked cache entries in place.
+            InstallerTool::Uv => "uv-cache-v2",
+        });
         let cache_dir = installer_cache_dir(&cache_dir, unsafe { libc::geteuid() })
             .map_err(|error| format!("选择安装缓存目录失败: {error}"))?;
         std::fs::create_dir_all(&cache_dir)
@@ -255,6 +259,7 @@ impl InstallState {
                     .env("UV_DEFAULT_INDEX", mirror);
             }
         }
+        cmd.env("TMPDIR", scratch);
         cmd.env(
             match tool {
                 InstallerTool::PipBootstrap => "PIP_CACHE_DIR",
@@ -364,6 +369,7 @@ impl InstallState {
         let mut exit_ok = false;
         let mut wait_err = None;
         let mut timeout_reason = String::new();
+        let mut cache_checked = Instant::now();
         loop {
             match child.try_wait() {
                 Ok(Some(status)) => {
@@ -378,6 +384,17 @@ impl InstallState {
             }
             if self.cancelled() {
                 break;
+            }
+            if let Err(error) = check_space() {
+                timeout_reason = error;
+                break;
+            }
+            if cache_checked.elapsed() >= Duration::from_secs(30) {
+                if let Err(error) = crate::storage::check_installer_caches(var) {
+                    timeout_reason = error;
+                    break;
+                }
+                cache_checked = Instant::now();
             }
             let elapsed = started.elapsed();
             let idle_ms =
@@ -427,7 +444,7 @@ impl InstallState {
             }
             return Err(reason);
         }
-        Ok(())
+        crate::storage::check_installer_caches(var)
     }
 }
 

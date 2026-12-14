@@ -1274,6 +1274,14 @@ elif pathlib.Path(sys.argv[0]).name == 'uv' and sys.argv[1:3] == ['pip', 'instal
     module = 'uv'
 else:
     sys.exit(2)
+tmp = pathlib.Path(os.environ['TMPDIR'])
+assert tmp == root / 'venv' / '.installer-tmp' and tmp.is_dir()
+assert tmp.stat().st_mode & 0o777 == 0o700
+(tmp / 'scratch').write_text(module)
+if module == 'uv' and (root / 'grow-cache').exists():
+    with (pathlib.Path(os.environ['UV_CACHE_DIR']) / 'sparse').open('wb') as cache:
+        cache.truncate(17 * 1024 ** 3)
+    sys.exit(0)
 with (root / 'installer-trace').open('a') as trace:
     trace.write(json.dumps({{'module': module, 'argv': sys.argv[1:], 'program': sys.argv[0],
         'cache': os.environ.get('PIP_CACHE_DIR' if module == 'pip' else 'UV_CACHE_DIR'),
@@ -1325,6 +1333,7 @@ if module == 'pip':
             std::fs::read_to_string(&legacy_cache).unwrap(),
             "legacy patched cache"
         );
+        assert!(!dir.join("venv/.installer-tmp").exists());
         let trace = std::fs::read_to_string(dir.join("installer-trace")).unwrap();
         let calls: Vec<serde_json::Value> = trace
             .lines()
@@ -1388,6 +1397,12 @@ if module == 'pip':
                 );
             }
         }
+        std::fs::remove_file(dir.join("fail-uv")).unwrap();
+        std::fs::write(dir.join("grow-cache"), "").unwrap();
+        let result = state.run_uv(&python, &channel, mirror, log);
+        assert!(var.join("uv-cache-v2/sparse").is_file());
+        assert!(result.unwrap_err().contains("缓存"));
+        assert!(!dir.join("venv/.installer-tmp").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

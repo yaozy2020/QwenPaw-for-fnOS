@@ -333,6 +333,7 @@ class Fixture:
         shutil.copy2(self.runtime_source, binary.with_name("python3.real"))
         os.chmod(binary.with_name("python3.real"), 0o755)
         binary.write_text("#!/bin/bash\n"
+                          'if [[ "$1 $2 $3" == "-m qwenpaw app" ]]; then echo old >> "$QWENPAW_TEST_CONTROL/app-launches"; fi\n'
                           "if [ \"${1:-}\" = -m ] && [ \"${2:-}\" = pip ]; then\n"
                           "  if [ \"${QWENPAW_TEST_FAIL_PIP:-0}\" = 1 ]; then\n"
                           "    printf 'failed\\n' >> \"$QWENPAW_TEST_CONTROL/pip-attempts\"\n"
@@ -974,13 +975,191 @@ def case_stop_running_target_without_execute_bit(parent, hashes):
         require(not (fixture.var / "supervisor.pid").exists(), "stop left the manager PID registered")
 
 
+def case_autostart_budget(parent, hashes):
+    with Fixture(parent, "rapid-start", hashes) as fixture:
+        fixture.create_runtime("2.4.1")
+        for _ in range(3):
+            fixture.start_manager(expect_kernel=True)
+            fixture.stop_manager()
+        fixture.start_manager()
+        require(not fixture.runtime_health()["running"], "fourth rapid autostart launched Python")
+        require(fixture.control_status()["seq"] == 0, "autostart limit triggered installation")
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{fixture.supervisor_port}/start", method="POST",
+            headers={"X-Supervisor-Token": (fixture.var / "supervisor-token").read_text().strip()})
+        with urllib.request.urlopen(request, timeout=5) as response:
+            require(json.load(response)["success"], "manual start blocked by autostart limit")
+        fixture.wait_kernel()
+
+
+def case_repair_budget(parent, hashes):
+    with Fixture(parent, "rapid-repair", hashes) as fixture:
+        fixture.create_runtime("1.4.0", bad_import=True, fail_pip=True)
+        fixture.pin.write_text("2.5.0\n")
+        fixture.env["SUPERVISOR_AUTOSTART"] = "0"
+        fixture.stage_installed_helper()
+        attempts = fixture.control / "pip-attempts"
+        for _ in range(2):
+            code, output = fixture.callback("upgrade")
+            require(code != 0 and fixture.control_status()["phase"] == "failed" and attempts.exists(),
+                    f"failed repair did not reach pip: {output}")
+            attempts.unlink()
+        code, output = fixture.callback("upgrade")
+        require(code != 0 and "自动修复" in output and fixture.control_status()["seq"] == 0,
+                f"third repair was not blocked before admission: {output}")
+        require(not attempts.exists() and not list(fixture.home.glob(".venv.*")),
+                "repair budget created installer files")
+        require(fixture.pin.read_text() == "2.5.0\n", "repair budget changed pin")
+
+
+def case_runtime_log_pressure(parent, hashes):
+    with Fixture(parent, "runtime-log-pressure", hashes) as fixture:
+        fixture.create_runtime("2.4.1")
+        fixture.start_manager(expect_kernel=True)
+        runtime = fixture.runtime_identities[-1]
+        log = fixture.var / "qwenpaw.log"
+        inode = log.stat().st_ino
+
+        def burst():
+            trigger = fixture.venv / ".test-log-burst"
+            trigger.touch()
+            require(identity_matches(fixture.wait_kernel(), runtime), "log pressure replaced runtime")
+            require(not trigger.exists(), "runtime missed the log burst")
+
+        burst()
+        wait_for(lambda: log.stat().st_size <= 10 * 1024**2, 4, "live kernel log reclamation")
+        require(log.stat().st_ino == inode and b"end of log burst" in log.read_bytes(),
+                "lost log tail or detached the live writer")
+        manager = fixture.manager_identity()
+        pidfd_signal(manager, signal.SIGKILL, fixture)
+        wait_for(lambda: not alive(manager), 3, "interrupted manager exit")
+        burst()
+        require(log.stat().st_size >= 12 * 1024**2, "lost output after manager exit")
+        fixture.start_manager(expect_kernel=True)
+        wait_for(lambda: log.stat().st_size <= 10 * 1024**2, 4, "startup log reclamation")
+        require(log.stat().st_ino == inode, "startup detached the old log writer")
+
+
+def case_uncertain_live_probe(parent, hashes):
+    with Fixture(parent, "uncertain-live-probe", hashes) as fixture:
+        fixture.create_runtime("2.4.1", bad_import=True)
+        fixture.pin.write_text("2.4.1\n")
+        fixture.user_data.joinpath("config.json").write_text("{}\n")
+        fixture.start_manager(expect_kernel=True)
+        runtime = fixture.runtime_identities[-1]
+        fixture.stage_installed_helper()
+        trigger = fixture.venv / ".test-empty-version"
+        trigger.touch()
+        code, output = fixture.callback("install", TRIM_APP_STATUS="UPGRADE")
+        require(code != 0 and "版本" in output, f"expected explicit probe failure, got {code}: {output}")
+        require(alive(runtime) and fixture.control_status()["seq"] == 0,
+                "unknown HTTP result caused automatic replacement")
+        require(not (fixture.control / "pip-started").exists(), "uncertain probe invoked pip")
+        trigger.unlink()
+        require(identity_matches(fixture.wait_kernel(), runtime), "lost original kernel")
+
+
+def case_interrupted_start(parent, hashes):
+    with Fixture(parent, "interrupted-start", hashes) as fixture:
+        fixture.create_runtime("2.4.1")
+        fixture.pin.write_text("2.4.1\n")
+        fixture.start_manager(expect_kernel=True)
+        manager = fixture.manager_identity()
+        runtime = fixture.runtime_identities[-1]
+        pidfd_signal(manager, signal.SIGKILL, fixture)
+        wait_for(lambda: not alive(manager), 3, "interrupted manager exit")
+        pidfd_signal(runtime, signal.SIGKILL, fixture)
+        wait_for(lambda: not alive(runtime), 3, "interrupted kernel exit")
+        fixture.start_manager()
+        require(not fixture.runtime_health()["running"],
+                "unclean restart relaunched the kernel before operator recovery")
+        require(fixture.control_status()["seq"] == 0, "recovery submitted an installation")
+
+        def api(path, method="GET"):
+            request = urllib.request.Request(
+                f"http://127.0.0.1:{fixture.supervisor_port}/{path}", method=method,
+                headers={"X-Supervisor-Token": (fixture.var / "supervisor-token").read_text().strip()})
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return json.load(response)
+
+        require(api("status").get("autostartPaused") is True, "missing manual recovery status")
+        require(api("start", "POST")["success"], "manual recovery failed")
+        fixture.wait_kernel()
+        status = api("status")
+        require(status["running"] and status["autostartPaused"] is False,
+                "manual start did not clear pause")
+        fixture.stop_manager()
+        fixture.start_manager(expect_kernel=True)
+
+
+def case_upgrade_launches(parent, hashes, *, current=False):
+    with Fixture(parent, "upgrade-current" if current else "upgrade-launches", hashes) as fixture:
+        version = "2.3.1b2"
+        fixture.create_runtime(version)
+        fixture.pin.write_text(version + "\n")
+        fixture.user_data.joinpath("config.json").write_text("{}\n")
+        fixture.stage_installed_helper()
+        stage_upgrade_python(fixture)
+        fingerprint, _ = stage_upgrade_patch(fixture, version=version)
+        marker = fingerprint if current else "0" * 64
+        (fixture.venv / BASE_PATH_MARKER).write_text(marker + "\n")
+        log = fixture.var / "qwenpaw-config.log"
+        with log.open("wb") as stream:
+            stream.write(b"old entry\n")
+            stream.seek((12 if current else 10) * 1024**2 - len(b"recent entry\n"))
+            stream.write(b"recent entry\n")
+        inode = log.stat().st_ino
+        for action in ("install", "upgrade"):
+            overrides = {"TRIM_APP_STATUS": "UPGRADE"}
+            if action == "install":
+                overrides.update(wizard_port="", wizard_log_level="legacy")
+            code, output = fixture.callback(action, **overrides)
+            require(code == 0, f"{action} failed: {output[-1000:]}")
+            info = log.stat()
+            require(info.st_ino == inode and info.st_size <= 132 * 1024,
+                    f"{action} did not trim config log in place: {info.st_size} bytes")
+            tail = log.read_bytes()
+            latest = "QwenPaw 安装完成" if action == "install" else "QwenPaw 升级完成"
+            require(b"old entry" not in tail and b"recent entry" in tail and latest.encode() in tail,
+                    f"{action} lost the recent config log or kept stale output")
+            if action == "install":
+                require(not (fixture.var / "supervisor.pid").exists(),
+                        "install callback launched a service before the upgrade")
+        fixture.wait_kernel()
+        require(fixture.pin.read_text().strip() == version and
+                (fixture.venv / BASE_PATH_MARKER).read_text().strip() == fingerprint,
+                "upgrade failed to commit the new payload at the original version")
+        launches = (fixture.control / "app-launches").read_text().splitlines()
+        expected = ["old"] if current else ["new"]
+        require(launches == expected, f"expected kernel launches {expected}, got {launches}")
+        if current:
+            require(not (fixture.control / "pip-started").exists(), "current patch was reinstalled")
+        manager = fixture.manager_identity()
+        kernel = fixture.wait_kernel()
+        for action in ("start", "status"):
+            code, output = fixture.command(["bash", str(ROOT / "cmd/main"), action])
+            require(code == 0, f"main {action} failed after upgrade: {output}")
+        code, output = fixture.callback("upgrade", TRIM_APP_STATUS="UPGRADE")
+        require(code == 0 and alive(manager) and alive(kernel),
+                f"duplicate upgrade restarted the healthy instance: {output}")
+        require((fixture.control / "app-launches").read_text().splitlines() == expected,
+                "duplicate upgrade launched another kernel")
+
+
 def case_healthy_upgrade(parent, hashes):
     with Fixture(parent, "healthy-upgrade", hashes) as fixture:
         fixture.create_runtime("2.4.1")
         fixture.pin.write_text("2.4.1\n")
         fixture.user_data.joinpath("config.json").write_text("existing config\n")
         fixture.stage_installed_helper()
-        original_inode = (fixture.venv / "bin/python3").stat().st_ino
+        python = fixture.venv / "bin/python3"
+        # Check a real child of the launched app, independent of the test runner's PATH.
+        python.write_text(python.read_text().replace("#!/bin/bash\n", """#!/bin/bash
+if [[ "$1 $2 $3" == "-m qwenpaw app" ]]; then
+    /bin/sh -ec 'command -v python3; echo "$VIRTUAL_ENV"' > "$QWENPAW_TEST_CONTROL/tool-paths"
+fi
+"""))
+        original_inode = python.stat().st_ino
         code, output = fixture.command(["bash", str(ROOT / "cmd/main"), "start"])
         require(code == 0, f"healthy supervisor failed to start: {output}")
         fixture.manager_identity()
@@ -994,12 +1173,102 @@ def case_healthy_upgrade(parent, hashes):
         require(fixture.pin.read_text() == "2.4.1\n", "healthy upgrade changed the version pin")
         require((fixture.venv / "bin/python3").stat().st_ino == original_inode,
                 "healthy upgrade replaced the active runtime")
+        paths = (fixture.control / "tool-paths").read_text().splitlines()
+        require(paths == [str(python), str(fixture.venv)], f"app child uses wrong Python environment: {paths}")
         require(after["seq"] == prior["seq"], "healthy upgrade started an install task")
         require(not (fixture.control / "pip-started").exists(), "healthy upgrade invoked pip")
         require(not (fixture.control / "init-count").exists(), "healthy upgrade invoked init")
 
 
-def case_probe_failure_allows_pin_repair_without_data_loss(parent, hashes):
+def case_upgrade_readiness(parent, hashes, mode):
+    with Fixture(parent, f"ready-{mode}", hashes) as fixture:
+        fixture.create_runtime("2.4.1")
+        fixture.pin.write_text("2.4.1\n")
+        fixture.user_data.joinpath("config.json").write_text("{}\n")
+        fixture.stage_installed_helper()
+        python = fixture.venv / "bin/python3"
+        extra = {
+            "exit": 'if [[ "$1 $2 $3" == "-m qwenpaw app" ]]; then touch "$QWENPAW_TEST_CONTROL/exited"; exit 9; fi',
+            "light": 'if [[ "$1" == -c && "$2" == *"import qwenpaw"* ]]; then touch "$QWENPAW_TEST_CONTROL/imported"; fi',
+            "signal": 'if [[ "$1" == -c ]]; then touch "$QWENPAW_TEST_CONTROL/interrupted"; exit 137; fi',
+        }[mode]
+        python.write_text(python.read_text().replace("#!/bin/bash\n", f"#!/bin/bash\n{extra}\n"))
+        if mode == "signal":
+            fixture.env["SUPERVISOR_AUTOSTART"] = "0"
+        code, output = fixture.callback("upgrade")
+        if mode == "exit":
+            require((fixture.control / "exited").exists() and code != 0,
+                    f"upgrade accepted an exited kernel: {output}")
+        elif mode == "light":
+            require(code == 0, f"upgrade failed: {output}")
+            require((fixture.venv / ".qwenpaw-test-runtime-health").is_file(),
+                    "upgrade returned without requesting the live version")
+            fixture.wait_kernel()
+            require(not (fixture.control / "imported").exists(), "upgrade imported the running package")
+        else:
+            require((fixture.control / "interrupted").exists() and code != 0,
+                    f"interrupted probe did not fail closed: {output}")
+        require(fixture.control_status()["seq"] == 0 and not (fixture.control / "pip-started").exists(),
+                "probe or readiness failure triggered reinstall")
+
+
+def case_large_cache(parent, hashes):
+    with Fixture(parent, "large-cache", hashes) as fixture:
+        fixture.create_runtime("2.4.1", bad_import=True)
+        fixture.pin.write_text("2.4.1\n")
+        fixture.env["SUPERVISOR_AUTOSTART"] = "0"
+        fixture.stage_installed_helper()
+        cache = fixture.var / "uv-cache-v2"
+        cache.mkdir()
+        with (cache / "sparse").open("wb") as stream:
+            stream.truncate(17 * 1024 ** 3)
+        code, output = fixture.callback("upgrade")
+        require(code != 0 and "缓存" in output and fixture.control_status()["seq"] == 0,
+                f"oversize cache did not stop admission: {output}")
+        require((cache / "sparse").stat().st_size == 17 * 1024 ** 3
+                and not (fixture.control / "pip-started").exists(), "cache was deleted or pip started")
+
+
+def case_upgrade_init_stale_pid(parent, hashes):
+    with Fixture(parent, "upgrade-stale", hashes) as fixture:
+        fixture.create_runtime("2.4.1")
+        fixture.start_manager(expect_kernel=True)
+        manager = fixture.manager_identity()
+        code, output = fixture.upgrade_init(directory=fixture.candidate_cmd)
+        require(code == 0 and alive(manager) and identity_matches(fixture.manager_identity(), manager),
+                f"upgrade wizard disturbed a live manager: {output}")
+        fixture.stop_manager()
+        pid = fixture.var / "supervisor.pid"
+        ticks = fixture.var / "supervisor.pid.starttime"
+        pid.write_text(f"{os.getpid()}\n")
+        ticks.write_text(f"{read_process(os.getpid())['starttime'] - 1}\n")
+        code, output = fixture.upgrade_init(directory=fixture.candidate_cmd)
+        require(code == 0 and not pid.exists() and not ticks.exists(),
+                f"stale registration would block the legacy stop callback: {output}")
+
+
+def case_reused_manager_pid(parent, hashes):
+    with Fixture(parent, "pid-reused", hashes) as fixture:
+        fixture.create_runtime("2.4.1")
+        pid = os.getpid()
+        ticks = read_process(pid)["starttime"]
+        (fixture.var / "supervisor.pid").write_text(f"{pid}\n")
+        import fcntl
+        recorded = fixture.var / "supervisor.pid.starttime"
+        recorded.write_text(f"{ticks}\n")
+        with (fixture.var / "supervisor.lock").open("a") as lock:
+            code, _ = fixture.command([str(fixture.binary), "service", "start"])
+            require(code != 0 and recorded.read_text() == f"{ticks}\n", "executable mismatch was ignored")
+            recorded.write_text(f"{ticks - 1}\n")
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            code, _ = fixture.command([str(fixture.binary), "service", "start"])
+            require(code != 0 and recorded.read_text() == f"{ticks - 1}\n", "active instance lock was ignored")
+        fixture.start_manager(expect_kernel=True)
+        require(fixture.manager_identity()["pid"] != pid and read_process(pid)["starttime"] == ticks,
+                "unrelated PID was used as the manager")
+
+
+def case_uncertain_probe_blocks_repair(parent, hashes):
     with Fixture(parent, "probe-failure-pin-repair", hashes) as fixture:
         fixture.create_runtime("2.4.1")
         fixture.venv.joinpath("bin/python3").write_text("#!/bin/sh\nexit 1\n")
@@ -1016,16 +1285,11 @@ def case_probe_failure_allows_pin_repair_without_data_loss(parent, hashes):
         prior = fixture.control_status()
 
         code, output = fixture.callback("install", TRIM_APP_STATUS="UPGRADE")
-        require(code == 0, f"probe failure repair failed: {output}")
-        task = fixture.wait_task(prior["seq"])
-        require(task["phase"] == "done", f"probe failure repair failed: {task}")
-        require((fixture.venv / "installed").read_text() == "2.4.1\n",
-                "probe failure did not restore the exact pin")
-        require((fixture.control / "pip-started").exists(),
-                "probe failure did not invoke the installer")
-        require(fixture.user_data.joinpath("config.json").read_text() == "existing config\n",
-                "probe failure repair changed user configuration")
-        fixture.wait_kernel()
+        require(code != 0 and "版本" in output, f"uncertain probe was accepted: {output}")
+        require(fixture.control_status()["seq"] == prior["seq"] and not (fixture.control / "pip-started").exists(),
+                "unclassified interpreter failure invoked the installer")
+        require(fixture.user_data.joinpath("config.json").read_text() == "existing config\n"
+                and fixture.pin.read_text() == "2.4.1\n", "probe failure changed user configuration or pin")
 
 
 def case_upgrade_preserves_runtime(parent, hashes):
@@ -1462,7 +1726,9 @@ def case_candidate_upgrade_readiness_uses_target_identity(parent, hashes):
                 "candidate readiness changed the existing runtime")
         require(not (fixture.control / "pip-started").exists(),
                 "candidate readiness triggered an unexpected runtime reinstall")
-        fixture.manager_identity()
+        manager = fixture.manager_identity()
+        code, output = fixture.callback("upgrade", directory=fixture.candidate_cmd)
+        require(code == 0 and alive(manager), f"candidate restarted a ready target: {output}")
 
 
 def case_fnos_layout_rejects_wrong_root(parent, hashes):
@@ -1508,6 +1774,11 @@ def case_task_failure(parent, hashes):
         fixture.stage_installed_helper()
         fixture.start_manager(expect_kernel=False)
         prior = fixture.control_status()
+        code, output = fixture.callback("upgrade")
+        require(code != 0 and "版本钉不一致" in output and fixture.control_status()["seq"] == 0,
+                f"running version mismatch did not stop upgrade before installation: {output}")
+        require(not (fixture.control / "pip-attempts").exists(), "mismatch triggered an install")
+        fixture.env["SUPERVISOR_AUTOSTART"] = "0"
         code, output = fixture.callback("upgrade")
         require(code != 0, f"failed install task was reported successful: {output}")
         task = fixture.wait_task(prior["seq"])
@@ -1693,6 +1964,7 @@ def stage_upgrade_python(fixture, *, fail_bootstrap=False):
     os.chmod(real, 0o755)
     shim = """#!/bin/bash
 set -eu
+if [[ "${1:-} ${2:-} ${3:-}" == "-m qwenpaw app" ]]; then echo new >> "$QWENPAW_TEST_CONTROL/app-launches"; fi
 if [ "${1:-}" = -m ] && [ "${2:-}" = venv ]; then
   "$0.real" "$@"
   cp -- "$0" "$3/bin/python3"
@@ -1760,7 +2032,21 @@ def legacy_upgrade_fixture(parent, name, hashes):
 
 
 def require_upgrade_data_preserved(fixture, before):
-    require_same_file_set(before, upgrade_data_snapshot(fixture), "upgrade user data loss or metadata change")
+    after = upgrade_data_snapshot(fixture)
+    for name, limit in (("autostart-attempts.json", 3), ("repair-attempts.json", 2)):
+        key = f"var/{name}"
+        if key in before or key not in after:
+            continue
+        record = after[key]
+        require(record["type"] == "file" and record["mode"] == 0o600
+                and record["uid"] == os.geteuid() and record["size"] <= 256,
+                f"invalid supervisor attempt file: {name}")
+        history = json.loads((fixture.var / name).read_text())
+        require(isinstance(history, list) and 0 < len(history) <= limit
+                and all(type(t) is int and 0 < t <= time.time() for t in history),
+                f"invalid supervisor attempt history: {name}")
+        del after[key]
+    require_same_file_set(before, after, "upgrade user data loss or metadata change")
     require(not (fixture.control / "init-count").exists(), "upgrade reran init on legacy user data")
     for path in (fixture.var / "supervisor-token", fixture.var / "supervisor-control.sock", fixture.pin):
         if path.exists():
@@ -1835,6 +2121,11 @@ def case_legacy_upgrade_exact(parent, hashes, sample):
         old_inode = (fixture.venv / "bin/python3").stat().st_ino
         code, output = fixture.callback("upgrade")
         require(code == 0, f"legacy exact rebuild failed: {output[-1600:]}")
+        if patched:
+            require("更新适配补丁" in output and "运行环境缺损" not in output,
+                    f"healthy patch update reported a damaged runtime: {output[-800:]}")
+        else:
+            require("运行环境缺损" in output, f"missing repair diagnosis: {output[-800:]}")
         fixture.manager_identity()
         task = fixture.wait_task()
         require(task["seq"] == 1 and task["phase"] == "done" and not task["recovery_required"],
@@ -2007,10 +2298,33 @@ def main():
                      lambda occupied=occupied: case_kernel_install_uses_actual_port(parent, hashes, occupied), failures)
         run_case("outer helper stops a verified running target after its execute bit is removed",
                  lambda: case_stop_running_target_without_execute_bit(parent, hashes), failures)
+        run_case("persistent budget for rapid platform starts",
+                 lambda: case_autostart_budget(parent, hashes), failures)
+        run_case("persistent budget for repeated automatic repairs",
+                 lambda: case_repair_budget(parent, hashes), failures)
+        run_case("pressure guard reclaims live logs across manager interruption",
+                 lambda: case_runtime_log_pressure(parent, hashes), failures)
+        run_case("pressure guard preserves running kernel on uncertain version probe",
+                 lambda: case_uncertain_live_probe(parent, hashes), failures)
+        run_case("startup protection after interruption",
+                 lambda: case_interrupted_start(parent, hashes), failures)
+        run_case("startup protection across matching patch upgrade callbacks",
+                 lambda: case_upgrade_launches(parent, hashes, current=True), failures)
+        run_case("startup protection across both upgrade callbacks",
+                 lambda: case_upgrade_launches(parent, hashes), failures)
         run_case("healthy upgrade preserves version, init count and pip count",
                  lambda: case_healthy_upgrade(parent, hashes), failures)
-        run_case("probe failure repairs the exact pin without changing user data",
-                 lambda: case_probe_failure_allows_pin_repair_without_data_loss(parent, hashes), failures)
+        run_case("upgrade safety uncertain probe prevents reinstall",
+                 lambda: case_uncertain_probe_blocks_repair(parent, hashes), failures)
+        for mode in ("exit", "light", "signal"):
+            run_case(f"upgrade safety readiness {mode}",
+                     lambda mode=mode: case_upgrade_readiness(parent, hashes, mode), failures)
+        run_case("upgrade safety oversize cache blocks install",
+                 lambda: case_large_cache(parent, hashes), failures)
+        run_case("upgrade safety wizard clears stale registration before legacy stop",
+                 lambda: case_upgrade_init_stale_pid(parent, hashes), failures)
+        run_case("upgrade safety stale PID reused by an unrelated process",
+                 lambda: case_reused_manager_pid(parent, hashes), failures)
         run_case("upgrade keep preserves the exact runtime without installing",
                  lambda: case_upgrade_preserves_runtime(parent, hashes), failures)
         run_case("running bad-import runtime matching the pin survives install callback",

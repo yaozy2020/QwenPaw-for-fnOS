@@ -426,6 +426,7 @@ const READ_ROUTES: &[&str] = &[
     "kernel/install-log",
     "kernel/versions",
     "kernel/release-notes",
+    "kernel/environment",
 ];
 
 #[tokio::test]

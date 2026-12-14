@@ -22,6 +22,7 @@ mod runtime;
 mod runtime_settings;
 mod service;
 mod settings_transaction;
+mod storage;
 mod uninstall;
 mod version;
 mod version_index;
@@ -126,12 +127,8 @@ fn serve() {
         })
         .unwrap_or_else(|error| panic!("bind gateway socket: {error}"));
 
-    // 日志治理:启动时对超过 10MB 的自产日志做单代轮转(保 1 代旧文件)。
-    // 内核仍持有旧 fd 时其后续写入会落在改名后的文件里,代价可接受;
-    // 频繁重启场景足以防止无限膨胀(P2 日志治理的最小实现)。
-    for log_path in [&cfg.supervisor_log, &cfg.kernel_log] {
-        rotate_if_large(log_path, 10 * 1024 * 1024);
-    }
+    storage::watch_logs([cfg.supervisor_log.clone(), cfg.kernel_log.clone()])
+        .expect("start log guard");
 
     let log_file = std::fs::OpenOptions::new()
         .create(true)
@@ -288,6 +285,7 @@ fn serve() {
     };
     logf("token file ready");
 
+    let previous_shutdown_clean = service::previous_shutdown_clean(&cfg);
     recover_before_registration(&cfg, &kernel, &install, logf.as_ref());
 
     let self_pid = std::process::id();
@@ -386,10 +384,22 @@ fn serve() {
         let st = kernel.status_now();
         if st.running {
             logf(&format!("adopted running kernel pid={}", st.pid));
+        } else if !previous_shutdown_clean && kernel.installed() {
+            kernel.pause_autostart();
+            logf("上次停止未确认正常完成，本次暂停内核自启动，请在控制台检查后手动启动");
         } else if cfg.auto_start && kernel.installed() {
-            logf("kernel not running, autostart");
-            if let Err(e) = kernel.spawn() {
-                logf(&format!("autostart failed: {e}"));
+            match storage::Automatic::Start.reserve(&cfg.var_dir) {
+                Err(error) => {
+                    kernel.pause_autostart();
+                    logf(&error);
+                }
+                Ok(()) => {
+                    logf("kernel not running, autostart");
+                    if let Err(e) = kernel.spawn() {
+                        kernel.pause_autostart();
+                        logf(&format!("autostart failed: {e}"));
+                    }
+                }
             }
         }
     }
@@ -664,17 +674,6 @@ fn mark_clean_generation_if_ready(
     }
     mark_clean()?;
     Ok(true)
-}
-
-/// 单代日志轮转:path 超过 max 字节时改名为 path.1(覆盖旧 .1)
-fn rotate_if_large(path: &str, max: u64) {
-    if let Ok(m) = std::fs::metadata(path) {
-        if m.len() > max {
-            let rotated = format!("{path}.1");
-            let _ = std::fs::remove_file(&rotated);
-            let _ = std::fs::rename(path, rotated);
-        }
-    }
 }
 
 /// 32 字节 CSPRNG 随机数的十六进制;/dev/urandom 不可用或读不足即报错,

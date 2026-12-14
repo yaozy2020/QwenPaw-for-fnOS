@@ -10,8 +10,8 @@ mod transaction;
 pub use channel::*;
 pub(crate) use io::{atomic_write_0600, sweep_stale_tmp_files};
 use pip::{PipSpawner, RealSpawner};
-pub(crate) use process::run_with_timeout;
 pub(crate) use process::wait_for_version_deadline_at;
+pub(crate) use process::{run_with_output_limit, run_with_timeout};
 use process::{signal_process_group, version_matches, ExecutableIdentity, ProcessIdentity};
 use std::{
     path::Path,
@@ -486,11 +486,15 @@ impl InstallState {
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
                 || -> Result<String, String> {
                     this.check_cancelled()?;
+                    let check_space =
+                        || crate::storage::check_space(Path::new(&venv_dir), &pid_file, 1024);
+                    check_space()?;
                     if let Some((data, _)) = &this.preinstall {
                         this.set(|g| g.message = "正在备份并校验已有数据，尚未开始安装".into());
                         data_backup::create(&this, data, &pid_file)
                             .map_err(|e| format!("安装前备份未完成，已停止安装：{e}"))?;
                         this.check_cancelled()?;
+                        crate::storage::install_space(Path::new(&venv_dir), &pid_file)?;
                         this.set(|g| g.message = "备份预检完成，准备独立安装环境".into());
                     }
                     let target_hint = match &channel {

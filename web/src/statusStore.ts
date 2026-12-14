@@ -11,6 +11,7 @@ export interface StatusData {
   degraded?: boolean; // true = 后端不可达(502/网络错误/会话过期),非"未安装"
   degradedDetail?: string;
   recoveryReason?: string;
+  autostartPaused?: boolean;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

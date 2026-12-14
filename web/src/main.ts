@@ -174,7 +174,7 @@ const panel = {
   toast, webEntry,
   navigation, visited, prompt, settings: settingsPanel, dirs: authorizedDirsPanel, status: statusPanel,
   versions: versionPanel, logs: logPanel, progress: installProgress, service: serviceActions,
-  checkOrUpgrade, checkOnlineVersions, toggleAutoRefresh,
+  checkOrUpgrade, checkOnlineVersions, checkEnvironment: api.environment, toggleAutoRefresh,
   openConsole, dismissWeb, openBackup: () => openWebPage("/app/qwenpaw/web/backups", document.getElementById("openBackupBtn")),
 };
 export type PanelContext = typeof panel;

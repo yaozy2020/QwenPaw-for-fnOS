@@ -573,6 +573,19 @@ fn handle_request(mut stream: TcpStream, venv: &Path, pid: u32) -> io::Result<()
     let path = parts.next().unwrap_or_default();
     let path = path.strip_prefix("/app/qwenpaw/web").unwrap_or(path);
     if method == "GET" && path == "/api/version" {
+        let burst = venv.join(".test-log-burst");
+        if burst.exists() {
+            fs::remove_file(burst)?;
+            let chunk = [b'x'; 65536];
+            for _ in 0..96 {
+                io::stdout().write_all(&chunk)?;
+                io::stderr().write_all(&chunk)?;
+            }
+            eprintln!("end of log burst");
+        }
+        if venv.join(".test-empty-version").exists() {
+            return Ok(());
+        }
         let version = installed_version(venv)?;
         append_health_record(venv, pid, &version)?;
         let body = format!("{{\"version\":{}}}", json_string(&version));

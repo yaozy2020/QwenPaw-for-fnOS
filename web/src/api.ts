@@ -18,6 +18,7 @@ export interface StatusResponse extends ApiMessageResponse {
   startAt?: number | null;
   cpu?: number | null;
   memKB?: number | null;
+  autostartPaused?: boolean;
   install?: { running?: boolean; recovery_required?: boolean; recovery_error?: string | null };
   version?: string;
   authStatus?: string;
@@ -32,6 +33,16 @@ interface VersionListResponse extends ApiMessageResponse {
   adapted_version?: string | null;
   adapted_versions?: string[];
   latest_beta?: string;
+}
+
+export interface EnvironmentReport {
+  venv: boolean;
+  tools: Array<{
+    name: string;
+    source?: 'venv' | 'fnos' | 'system';
+    status: 'ready' | 'missing' | 'failed' | 'timeout';
+    version?: string | null;
+  }>;
 }
 
 interface MirrorResponse extends ApiMessageResponse {
@@ -180,6 +191,7 @@ export interface ApiClient {
   getMirror(): Promise<ApiResult<MirrorResponse>>;
   setMirror(mirror: string): Promise<ApiResult<ApiMessageResponse>>;
   versionList(): Promise<ApiResult<VersionListResponse>>;
+  environment(): Promise<ApiResult<EnvironmentReport>>;
   upgradeStatus(): Promise<ApiResult<InstallStatusResponse>>;
   upgrade(version: string, mirror: string, backup?: boolean): Promise<ApiResult<InstallStatusResponse>>;
   upgradeLogs(seq: number, instance: string): Promise<ApiResult<LogsResponse>>;
@@ -229,6 +241,7 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
     getMirror: () => get<MirrorResponse>("mirror"),
     setMirror: (mirror) => post<ApiMessageResponse>("mirror", { mirror }),
     versionList: () => get<VersionListResponse>("kernel/versions"),
+    environment: () => get<EnvironmentReport>("kernel/environment"),
     upgradeStatus: () => get<InstallStatusResponse>("kernel/install-status"),
     upgrade,
     upgradeLogs: (seq, instance) => get<LogsResponse>(

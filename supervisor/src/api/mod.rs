@@ -102,6 +102,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/kernel/install-status", get(install_status))
         .route("/kernel/install-log", get(install_log))
         .route("/kernel/versions", get(kernel_versions))
+        .route("/kernel/environment", get(installation::environment))
         .route("/kernel/release-notes", get(kernel_release_notes))
         .route("/kernel/pin", post(kernel_pin))
         .route("/kernel/admin-password", post(kernel_reset_auth))

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import EnvironmentCheck from './EnvironmentCheck.vue';
 import MirrorPicker from './MirrorPicker.vue';
 import VersionPicker from './VersionPicker.vue';
 import { usePanel } from '../panelContext';
@@ -30,6 +31,7 @@ const sortHint = computed(() => v.list.every(item => item.published_at) ? t('dep
         <span>{{ t('deploy.uninstalledTip') }}</span>
       </div>
       <button type="button" aria-haspopup="dialog" id="installRunningTip" class="notice notice-warn notice-click" :hidden="!status.busyInstall || panel.progress.view.open" @click="panel.progress.attachRunning()">{{ t('deploy.runningTip') }}</button>
+      <EnvironmentCheck :key="`${status.busyInstall}-${status.data?.installed}`" />
       <MirrorPicker />
       <div id="versionSourceStatus" class="notice notice-danger" role="alert" :hidden="!v.error">{{ v.error }}</div>
       <VersionPicker>

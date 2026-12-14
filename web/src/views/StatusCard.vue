@@ -16,7 +16,7 @@ const summary = computed(() => {
   if (data.installed === false) return { state: 'uninstalled', title: t('status.uninstalled'), description: t('status.desc.uninstalled') };
   return running.value
     ? { state: 'running', title: t('status.running'), description: t('status.desc.running') }
-    : { state: 'stopped', title: t('status.stopped'), description: t('status.desc.stopped') };
+    : { state: 'stopped', title: t('status.stopped'), description: data.autostartPaused ? t('status.desc.paused') : t('status.desc.stopped') };
 });
 </script>
 

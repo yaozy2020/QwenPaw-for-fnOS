@@ -49,7 +49,7 @@ pub(super) async fn kernel_install(
     };
     let acceptance = match state
         .core
-        .submit_install_prepared(channel, mirror, operation, req.backup)
+        .submit_install_prepared(channel, mirror, operation, req.backup, false)
         .await
     {
         Ok(acceptance) => acceptance,
@@ -71,6 +71,33 @@ pub(super) async fn kernel_install(
             "running": true,
         }))
         .into_response(),
+    }
+}
+
+pub(super) async fn environment(
+    State(state): State<AppState>,
+    req: Request<axum::body::Body>,
+) -> axum::response::Response {
+    if !check_token(&state.token, &req) {
+        return err_json(StatusCode::UNAUTHORIZED, "invalid token");
+    }
+    // Do not queue checks or take the lifecycle lock. Keep the permit through client disconnects.
+    static PROBE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    if state.install.is_busy() {
+        return err_json(StatusCode::CONFLICT, "安装期间暂不检测工具");
+    }
+    let Ok(permit) = PROBE.try_acquire() else {
+        return err_json(StatusCode::TOO_MANY_REQUESTS, "环境检测正在进行");
+    };
+    let runtime = state.core.runtime_adapter();
+    match tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        runtime.check_tools()
+    })
+    .await
+    {
+        Ok(Ok(report)) => Json(report).into_response(),
+        _ => err_json(StatusCode::INTERNAL_SERVER_ERROR, "环境检测失败"),
     }
 }
 
@@ -688,6 +715,67 @@ if pathlib.Path(sys.argv[0]).name == 'uv' and sys.argv[1:3] == ['pip', 'install'
         assert_eq!(versions.len(), 10);
         assert_eq!(versions.first().unwrap()["version"], "4.0.0b1");
         assert_eq!(versions.last().unwrap()["version"], "3.2.0");
+    }
+
+    #[tokio::test]
+    async fn environment_check_is_authenticated_and_only_returns_tool_facts() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TestDir::new("tool-environment");
+        let state = dir.state(crate::api::test_support::free_port());
+        let request = |token: &str| {
+            Request::builder()
+                .uri("/kernel/environment")
+                .header("X-Supervisor-Token", token)
+                .body(axum::body::Body::empty())
+                .unwrap()
+        };
+        assert_eq!(
+            environment(State(state.clone()), request(""))
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let bin = dir.0.join("home/venv/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for name in [
+            "python3", "pip", "uv", "node", "npm", "npx", "git", "go", "rustc", "java", "php",
+        ] {
+            let path = bin.join(name);
+            std::fs::write(
+                &path,
+                r#"#!/bin/sh
+[ "$0" = "$VIRTUAL_ENV/bin/${0##*/}" ] && [ "$#" = 1 ] || exit 1
+case "${0##*/} $1" in
+ 'python3 --version') echo Python 3.12.4;;
+ 'pip --version') echo "pip 26.2.2 from /private/path";;
+ 'node --version') echo v24.0.1;;
+ 'go version') echo 'go version go1.22.0 linux/amd64';;
+ 'java -version') echo 'openjdk version "21.0.4"' >&2;;
+ *) echo private-error >&2; exit 1;;
+esac
+"#,
+            )
+            .unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let response = environment(State(state.clone()), request(&state.token)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(!body.to_string().contains("private"));
+        assert_eq!(body["venv"], true);
+        let tools = body["tools"].as_array().unwrap();
+        let tool = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap();
+        assert_eq!(tool("python3")["source"], "venv");
+        assert_eq!(tool("python3")["version"], "3.12.4");
+        assert_eq!(tool("pip")["version"], "26.2.2");
+        assert_eq!(tool("node")["version"], "24.0.1");
+        assert_eq!(tool("go")["version"], "1.22.0");
+        assert_eq!(tool("java")["version"], "21.0.4");
+        assert_eq!(tool("git")["status"], "failed");
+        assert!(!state.install.is_busy());
     }
 
     #[tokio::test]

@@ -221,9 +221,9 @@ mod tests {
         std::fs::create_dir_all(home.join("venv/bin")).unwrap();
         std::fs::create_dir_all(&var).unwrap();
         let script = if fail_start {
-            "#!/usr/bin/env python3\nimport sys\nif sys.argv[1] == '-c': print('2.3.0'); sys.exit(0)\nsys.exit(1)\n"
+            "#!/usr/bin/python3\nimport sys\nif sys.argv[1] == '-c': print('2.3.0'); sys.exit(0)\nsys.exit(1)\n"
         } else {
-            "#!/usr/bin/env python3\nimport sys, time\nif sys.argv[1] == '-c': print('2.3.0'); sys.exit(0)\ntime.sleep(3600)\n"
+            "#!/usr/bin/python3\nimport sys, time\nif sys.argv[1] == '-c': print('2.3.0'); sys.exit(0)\ntime.sleep(3600)\n"
         };
         let python = home.join("venv/bin/python3");
         std::fs::write(&python, script).unwrap();

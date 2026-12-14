@@ -90,9 +90,9 @@ fn check_identity(pid: i32, starttime: u64, expected_exe: &Path) -> IdentityStat
     if pid <= 1 {
         return IdentityState::Mismatch;
     }
-    let stat = match fs::read_to_string(format!("/proc/{pid}/stat")) {
-        Ok(stat) => stat,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return IdentityState::Gone,
+    let stat = match crate::procfs::process_entry(fs::read_to_string(format!("/proc/{pid}/stat"))) {
+        Ok(Some(stat)) => stat,
+        Ok(None) => return IdentityState::Gone,
         Err(error) => return IdentityState::Unverifiable(format!("read process stat: {error}")),
     };
     let Some(actual_starttime) = parse_starttime(&stat) else {
@@ -112,11 +112,12 @@ fn check_identity(pid: i32, starttime: u64, expected_exe: &Path) -> IdentityStat
     ) {
         return IdentityState::Mismatch;
     }
-    let exe = match fs::read_link(format!("/proc/{pid}/exe")) {
-        Ok(exe) => exe,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return IdentityState::Gone,
-        Err(error) => match proc_cmdline_executable(pid) {
-            Ok(exe) => exe,
+    let exe = match crate::procfs::process_entry(fs::read_link(format!("/proc/{pid}/exe"))) {
+        Ok(Some(exe)) => exe,
+        Ok(None) => return IdentityState::Gone,
+        Err(error) => match crate::procfs::process_entry(proc_cmdline_executable(pid)) {
+            Ok(Some(exe)) => exe,
+            Ok(None) => return IdentityState::Gone,
             Err(_) => {
                 return IdentityState::Unverifiable(format!("read process executable: {error}"));
             }
@@ -184,13 +185,17 @@ fn lock_exclusive(file: &File, timeout: Duration, name: &str) -> io::Result<()> 
 // A disappearing /proc entry does not guarantee the last lock reference is gone.
 // Probe the existing file under the lifecycle lock, without creating or replacing it.
 fn wait_for_instance_unlock(cfg: &Config, deadline: Instant) -> Result<(), String> {
+    lock_existing_instance(cfg, deadline).map(drop)
+}
+
+fn lock_existing_instance(cfg: &Config, deadline: Instant) -> Result<Option<File>, String> {
     let file = match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(Path::new(&cfg.var_dir).join("supervisor.lock"))
     {
         Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("open supervisor instance lock: {error}")),
     };
     if !file
@@ -206,7 +211,24 @@ fn wait_for_instance_unlock(cfg: &Config, deadline: Instant) -> Result<(), Strin
         remaining.min(INSTANCE_LOCK_WAIT),
         "supervisor instance lock",
     )
-    .map_err(|error| error.to_string())
+    .map_err(|error| error.to_string())?;
+    Ok(Some(file))
+}
+
+// A changed executable alone is not proof of PID reuse. Preserve the shutdown
+// generation so interrupted startups still enter manual recovery.
+fn clear_reused_registration(cfg: &Config, pid: i32, starttime: u64) -> Result<(), String> {
+    let _instance = lock_existing_instance(cfg, Instant::now() + INSTANCE_LOCK_WAIT)?
+        .ok_or("missing supervisor instance lock; preserving registration")?;
+    if starttime == 0 || read_markers(cfg)? != Some((pid, starttime)) {
+        return Err("invalid or changed supervisor registration".into());
+    }
+    if let Some(current) = crate::procfs::process_identity(pid)? {
+        if current.starttime == starttime {
+            return Err("process identity mismatch; refusing to signal PID".into());
+        }
+    }
+    remove_matching_markers(cfg, pid, starttime)
 }
 
 fn read_markers(cfg: &Config) -> Result<Option<(i32, u64)>, String> {
@@ -282,25 +304,49 @@ pub(crate) fn mark_shutdown_generation(
     )
 }
 
+fn load_shutdown_generation(cfg: &Config) -> Result<Option<ShutdownGeneration>, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(shutdown_generation_path(cfg))
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("read shutdown generation: {error}")),
+    };
+    let meta = file.metadata().map_err(|error| error.to_string())?;
+    if !meta.is_file() || meta.len() > 4096 {
+        return Err("invalid shutdown generation file".into());
+    }
+    let generation: ShutdownGeneration = serde_json::from_reader(file.take(4097))
+        .map_err(|error| format!("shutdown generation is malformed: {error}"))?;
+    if generation.schema != 1 || generation.pid <= 1 || generation.starttime == 0 {
+        return Err("shutdown generation identity or schema does not match supervisor".into());
+    }
+    Ok(Some(generation))
+}
+
+pub(crate) fn previous_shutdown_clean(cfg: &Config) -> bool {
+    match load_shutdown_generation(cfg) {
+        Ok(Some(generation)) => generation.state == ShutdownPhase::Clean,
+        Ok(None) => true,
+        Err(error) => {
+            eprintln!("[Supervisor] {error}");
+            false
+        }
+    }
+}
+
 fn read_shutdown_generation(
     cfg: &Config,
     pid: i32,
     starttime: u64,
 ) -> Result<Option<ShutdownPhase>, String> {
-    let path = shutdown_generation_path(cfg);
-    let contents = match fs::read_to_string(&path) {
-        Ok(contents) => contents,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("read shutdown generation: {error}")),
+    let Some(generation) = load_shutdown_generation(cfg)? else {
+        return Ok(None);
     };
-    let generation: ShutdownGeneration = serde_json::from_str(&contents)
-        .map_err(|error| format!("shutdown generation is malformed: {error}"))?;
-    if generation.schema != 1
-        || generation.pid != pid
-        || generation.starttime != starttime
-        || generation.pid <= 1
-        || generation.starttime == 0
-    {
+    if generation.pid != pid || generation.starttime != starttime {
         return Err("shutdown generation identity or schema does not match supervisor".into());
     }
     Ok(Some(generation.state))
@@ -521,6 +567,13 @@ fn registered_reinstall_executable(cfg: &Config) -> Result<Option<PathBuf>, Stri
     let Some((pid, starttime)) = read_markers(cfg)? else {
         return Ok(None);
     };
+    let Some(current) = crate::procfs::process_identity(pid)? else {
+        return Ok(None);
+    };
+    if current.starttime != starttime {
+        clear_reused_registration(cfg, pid, starttime)?;
+        return Ok(None);
+    }
     let executable = proc_cmdline_executable(pid)
         .map_err(|error| format!("read registered supervisor command line: {error}"))?;
     if !managed_supervisor_path(&executable) && executable != cfg.supervisor_binary {
@@ -608,6 +661,7 @@ fn stop_orphan_supervisor(cfg: &Config) -> Result<Option<crate::procfs::ProcessI
 }
 
 pub(crate) fn stop_for_reinstall(cfg: &Config) -> Result<(), String> {
+    let _lock = lifecycle_lock(cfg)?;
     let executable = registered_reinstall_executable(cfg)?;
     if let Some(executable) = executable {
         if executable_matches(&cfg.supervisor_binary, &executable) {
@@ -705,15 +759,56 @@ fn run_mutation(cfg: &Config, operation: fn(&Config, &Path) -> Result<(), String
     }
 }
 
+pub(crate) fn prepare_legacy_stop(cfg: &Config) -> Result<(), String> {
+    let Some((pid, starttime)) = read_markers(cfg)? else {
+        return Ok(());
+    };
+    if crate::procfs::process_identity(pid)?.is_some_and(|p| p.starttime == starttime) {
+        return Ok(());
+    }
+    let path = Path::new(&cfg.var_dir).join(".qwenpaw-lifecycle.lock");
+    let lock = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|e| e.to_string())?;
+    if !lock.metadata().is_ok_and(|m| m.is_file()) {
+        return Err("invalid lifecycle lock".into());
+    }
+    lock_exclusive(&lock, Duration::ZERO, "service lifecycle lock").map_err(|e| e.to_string())?;
+    clear_reused_registration(cfg, pid, starttime)
+}
+
+pub(crate) fn current_manager_ready(cfg: &Config) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let ManagerStatus::Ready { pid, .. } =
+        inspect_with_probe(cfg, &cfg.supervisor_binary, http_status_ready)
+    else {
+        return false;
+    };
+    // The previous package can still be running from a replaced executable at the same path.
+    let (Ok(live), Ok(target)) = (
+        fs::metadata(format!("/proc/{pid}/exe")),
+        fs::metadata(&cfg.supervisor_binary),
+    ) else {
+        return false;
+    };
+    // Gateway readiness must be probed by the installed executable, not the candidate callback.
+    (live.dev(), live.ino()) == (target.dev(), target.ino())
+        && Command::new(&cfg.supervisor_binary)
+            .args(["service", "status"])
+            .stdout(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+}
+
 fn clear_stale_registration(cfg: &Config, expected_exe: &Path) -> Result<(), String> {
     let Some((pid, starttime)) = read_markers(cfg)? else {
         return Ok(());
     };
     match check_identity(pid, starttime, expected_exe) {
         IdentityState::Gone => remove_matching_markers(cfg, pid, starttime),
-        IdentityState::Mismatch => {
-            Err("stale supervisor identity mismatches; preserving registration".into())
-        }
+        IdentityState::Mismatch => clear_reused_registration(cfg, pid, starttime),
         IdentityState::Match => {
             Err("supervisor became active before stale registration cleanup".into())
         }
@@ -917,9 +1012,7 @@ fn stop_locked(cfg: &Config, expected_exe: &Path) -> Result<(), String> {
             println!("management service is not running (stale registration cleared)");
             return Ok(());
         }
-        IdentityState::Mismatch => {
-            return Err("process identity mismatch; refusing to signal PID".into())
-        }
+        IdentityState::Mismatch => return clear_reused_registration(cfg, pid, starttime),
         IdentityState::Unverifiable(error) => return Err(error),
         IdentityState::Match => {}
     }
