@@ -20,6 +20,23 @@ function fixture(t, api, showModal = async () => true) {
   return { panel, messages };
 }
 
+test("unresolved source defers to the server and only an explicit PyPI choice sends an empty string", async t => {
+  let reply = { ok: true, data: { success: true } };
+  const { panel } = fixture(t, { getMirror: async () => reply });
+  assert.equal(panel.mirrors[0].value, "https://mirrors.cloud.tencent.com/pypi/simple");
+  assert.equal(panel.currentMirror(), undefined);
+  await panel.loadMirror();
+  assert.equal(panel.currentMirror(), undefined);
+  for (const mirror of ["https://mirrors.aliyun.com/pypi/simple/", "", "https://example.org/simple"]) {
+    reply = { ok: true, data: { success: true, mirror } };
+    await panel.loadMirror();
+    assert.equal(panel.currentMirror(), mirror);
+  }
+  reply = { ok: false, data: {} };
+  await panel.loadMirror();
+  assert.equal(panel.currentMirror(), undefined);
+});
+
 test("proxy reads expose idle, loading and ready states and preserve explicit scope", async t => {
   const held = deferred();
   const { panel } = fixture(t, { webProxyPort: () => held.promise });

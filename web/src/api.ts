@@ -193,7 +193,7 @@ export interface ApiClient {
   versionList(): Promise<ApiResult<VersionListResponse>>;
   environment(): Promise<ApiResult<EnvironmentReport>>;
   upgradeStatus(): Promise<ApiResult<InstallStatusResponse>>;
-  upgrade(version: string, mirror: string, backup?: boolean): Promise<ApiResult<InstallStatusResponse>>;
+  upgrade(version: string, mirror: string | undefined, backup?: boolean): Promise<ApiResult<InstallStatusResponse>>;
   upgradeLogs(seq: number, instance: string): Promise<ApiResult<LogsResponse>>;
   logs(lines: number): Promise<ApiResult<LogsResponse>>;
   clearLogs(): Promise<ApiResult<ApiMessageResponse>>;
@@ -224,7 +224,7 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
     return fetchJson<T>(`${base}/${route}`, init, writeTimeoutMs, fetcher);
   }
 
-  function upgrade(version: string, mirror: string, backup?: boolean): Promise<ApiResult<InstallStatusResponse>> {
+  function upgrade(version: string, mirror: string | undefined, backup?: boolean): Promise<ApiResult<InstallStatusResponse>> {
     return post<InstallStatusResponse>("kernel/install", { version, mirror, ...(backup ? { backup: true } : {}) }, true);
   }
 

@@ -534,7 +534,11 @@ async fn mirror_api_reads_writes_and_rejects_invalid_or_busy_updates_without_sid
     let payload: serde_json::Value =
         serde_json::from_slice(&to_bytes(read.into_body(), 4096).await.unwrap()).unwrap();
     assert_eq!(payload["success"], true);
-    assert_eq!(payload["mirror"], "");
+    assert_eq!(
+        payload["mirror"],
+        "https://mirrors.cloud.tencent.com/pypi/simple"
+    );
+    assert!(!Path::new(&state.var_dir).join("pip-mirror").exists());
 
     let (mut headers, token) = csrf_headers(&state, false);
     headers.insert("x-csrf-token", HeaderValue::from_str(&token).unwrap());

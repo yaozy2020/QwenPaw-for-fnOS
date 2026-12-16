@@ -136,9 +136,18 @@ fn install_callback(cfg: &Config, existing: bool) -> Result<(), String> {
         // A retained selection must never be consumed by the new install's temporary service.
         crate::project_dirs::remove_pending(Path::new(&cfg.var_dir))?;
     }
-    let mirror_seed =
-        env::var("wizard_pypi_mirror").unwrap_or_else(|_| DEFAULT_WIZARD_MIRROR.into());
-    mirror_seed_if_needed(cfg, &mirror_seed)?;
+    // fnOS can call install before upgrade. A repair in either callback must
+    // download from the same source, but only the final upgrade commits it.
+    let upgrade_mirror = if upgrading {
+        pending_upgrade_mirror(&cfg.var_dir, env!("CARGO_PKG_VERSION"))?
+    } else {
+        None
+    };
+    if upgrade_mirror.is_none() {
+        let mirror_seed =
+            env::var("wizard_pypi_mirror").unwrap_or_else(|_| DEFAULT_WIZARD_MIRROR.into());
+        mirror_seed_if_needed(cfg, &mirror_seed)?;
+    }
     service::stop_for_reinstall(cfg)
         .map_err(|error| format!("安装前停止已登记服务失败: {error}"))?;
 
@@ -150,7 +159,7 @@ fn install_callback(cfg: &Config, existing: bool) -> Result<(), String> {
     if let Some(manager) = started.filter(|_| platform_handoff()) {
         // fnOS may renew app authorization between install_callback and main start.
         // Leave the selection for that fresh environment, including on a retained install.
-        let result = run_runtime_install_flow(cfg, Lifecycle::Install);
+        let result = run_runtime_install_flow(cfg, Lifecycle::Install, upgrade_mirror.as_deref());
         manager.finish_callback(cfg)?;
         result?;
         if !upgrading {
@@ -162,7 +171,7 @@ fn install_callback(cfg: &Config, existing: bool) -> Result<(), String> {
     if !upgrading {
         stage_wizard_directory(cfg)?;
     }
-    run_runtime_install_flow(cfg, Lifecycle::Install)
+    run_runtime_install_flow(cfg, Lifecycle::Install, upgrade_mirror.as_deref())
 }
 
 fn stage_wizard_directory(cfg: &Config) -> Result<(), String> {
@@ -178,6 +187,7 @@ fn stage_wizard_directory(cfg: &Config) -> Result<(), String> {
 
 fn upgrade_callback(cfg: &Config) -> Result<(), String> {
     log_message(cfg, "开始升级回调", false);
+    let upgrade_mirror = pending_upgrade_mirror(&cfg.var_dir, env!("CARGO_PKG_VERSION"))?;
     if cfg.auto_start && service::current_manager_ready(cfg) {
         let socket = control::socket_path(&cfg.var_dir);
         let health = control::upgrade_health(&socket)?;
@@ -186,7 +196,8 @@ fn upgrade_callback(cfg: &Config) -> Result<(), String> {
             let pin = read_pin_state(&cfg.var_dir)?;
             if matches!(pin, PinState::Exact(_)) && !upgrade_patch_pending(cfg, &pin)? {
                 control::ensure_initialized(&socket)?;
-                return verify_upgraded_kernel(cfg, &socket, &health);
+                verify_upgraded_kernel(cfg, &socket, &health)?;
+                return commit_upgrade_mirror(cfg, upgrade_mirror.as_deref());
             }
         }
     }
@@ -233,12 +244,14 @@ fn upgrade_callback(cfg: &Config) -> Result<(), String> {
         .then(|| service::StartedManager::after_upgrade_start(cfg))
         .transpose()?;
     log_message(cfg, "runtime flow开始", false);
-    run_runtime_install_flow(cfg, Lifecycle::Upgrade)?;
-    log_message(cfg, "runtime flow完成", false);
+    let result = run_runtime_install_flow(cfg, Lifecycle::Upgrade, upgrade_mirror.as_deref())
+        .and_then(|()| commit_upgrade_mirror(cfg, upgrade_mirror.as_deref()));
     if let Some(manager) = manager {
         manager.finish_callback(cfg)?;
         log_message(cfg, "升级服务已停止，等待飞牛正式启动应用", false);
     }
+    result?;
+    log_message(cfg, "runtime flow完成", false);
     Ok(())
 }
 
@@ -253,7 +266,11 @@ fn upgrade_patch_pending(cfg: &Config, pin: &PinState) -> Result<bool, String> {
     }
 }
 
-fn run_runtime_install_flow(cfg: &Config, lifecycle: Lifecycle) -> Result<(), String> {
+fn run_runtime_install_flow(
+    cfg: &Config,
+    lifecycle: Lifecycle,
+    upgrade_mirror: Option<&str>,
+) -> Result<(), String> {
     let socket = control::socket_path(&cfg.var_dir);
     let health = if lifecycle == Lifecycle::Upgrade {
         control::upgrade_health(&socket)?
@@ -320,7 +337,10 @@ fn run_runtime_install_flow(cfg: &Config, lifecycle: Lifecycle) -> Result<(), St
             Ok(())
         }
         RuntimePlan::Repair(version) => {
-            let mirror = mirror_for_install(cfg)?;
+            let mirror = match upgrade_mirror {
+                Some(url) => url.to_owned(),
+                None => mirror_for_install(cfg)?,
+            };
             let message = if installed {
                 format!("保留内核版本 {version}，更新适配补丁")
             } else {
@@ -507,6 +527,40 @@ fn read_pin_state(var_dir: &str) -> Result<PinState, String> {
 }
 
 const DEFAULT_WIZARD_MIRROR: &str = "tencent";
+const MIRROR_MIGRATION: &str = "pip-mirror-1.8.0";
+
+// Only this FPK changes the saved preference. A repeated callback after a
+// successful upgrade must leave subsequent control-panel choices alone.
+fn pending_upgrade_mirror(var_dir: &str, target: &str) -> Result<Option<String>, String> {
+    if target != "1.8.0" {
+        return Ok(None);
+    }
+    let var = Path::new(var_dir);
+    if regular_record_exists(&var.join(MIRROR_MIGRATION))? {
+        return Ok(None);
+    }
+    regular_record_exists(&var.join("pip-mirror"))?;
+    crate::install::resolve_mirror("tencent").map(Some)
+}
+
+fn commit_upgrade_mirror(cfg: &Config, mirror: Option<&str>) -> Result<(), String> {
+    let Some(mirror) = mirror else { return Ok(()) };
+    control::submit_mirror(&control::socket_path(&cfg.var_dir), mirror)?;
+    let path = Path::new(&cfg.var_dir).join(MIRROR_MIGRATION);
+    crate::install::atomic_write_0600(&path.to_string_lossy(), "done\n")
+        .map_err(|error| format!("记录 1.8.0 下载源切换失败: {error}"))?;
+    log_message(cfg, "1.8.0 已将下载源切换到腾讯云，可在控制台更换", false);
+    Ok(())
+}
+
+fn regular_record_exists(path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_file() => Ok(true),
+        Ok(_) => Err(format!("{} 不是普通文件，拒绝覆盖", path.display())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("检查 {} 失败: {error}", path.display())),
+    }
+}
 
 fn wizard_mirror_url(seed: &str) -> Result<String, String> {
     match seed {
@@ -519,16 +573,12 @@ fn wizard_mirror_url(seed: &str) -> Result<String, String> {
 
 fn mirror_seed_if_needed(cfg: &Config, raw_seed: &str) -> Result<(), String> {
     let path = Path::new(&cfg.var_dir).join("pip-mirror");
-    match fs::symlink_metadata(&path) {
-        Ok(metadata) if metadata.file_type().is_file() => Ok(()),
-        Ok(_) => Err("pip-mirror 不是普通文件，拒绝覆盖".into()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let resolved = wizard_mirror_url(raw_seed)?;
-            crate::mirror::write(&cfg.var_dir, &resolved)
-                .map_err(|error| format!("初始化 pip-mirror 失败: {error:?}"))
-        }
-        Err(error) => Err(format!("检查 pip-mirror 失败: {error}")),
+    if regular_record_exists(&path)? {
+        return Ok(());
     }
+    let resolved = wizard_mirror_url(raw_seed)?;
+    crate::mirror::write(&cfg.var_dir, &resolved)
+        .map_err(|error| format!("初始化 pip-mirror 失败: {error:?}"))
 }
 
 fn mirror_for_install(cfg: &Config) -> Result<String, String> {
@@ -1415,16 +1465,15 @@ mod tests {
         let config: Vec<Value> = serde_json::from_str(include_str!("../../wizard/config")).unwrap();
         let upgrade: Vec<Value> =
             serde_json::from_str(include_str!("../../wizard/upgrade")).unwrap();
-        for wizard in [&install, &upgrade] {
-            let options = field(wizard, "wizard_pypi_mirror")["options"]
-                .as_array()
-                .unwrap();
-            for mirror in ["aliyun", "tsinghua", "ustc", "tencent", "official"] {
-                assert!(
-                    options.iter().any(|option| option["value"] == mirror),
-                    "missing {mirror}"
-                );
-            }
+        let options = field(&install, "wizard_pypi_mirror")["options"]
+            .as_array()
+            .unwrap();
+        for mirror in ["aliyun", "tsinghua", "ustc", "tencent", "official"] {
+            assert!(
+                options.iter().any(|option| option["value"] == mirror),
+                "missing {mirror}"
+            );
+            assert!(wizard_mirror_url(mirror).unwrap().starts_with("https://"));
         }
 
         assert_eq!(
@@ -1435,14 +1484,16 @@ mod tests {
             wizard_mirror_url("").unwrap(),
             "https://mirrors.cloud.tencent.com/pypi/simple"
         );
-        let upgrade_source = field(&upgrade, "wizard_pypi_mirror");
-        assert_eq!(upgrade_source["initValue"], "keep");
-        let sources = upgrade_source["options"].as_array().unwrap();
-        assert!(sources.iter().any(|option| option["value"] == "keep"));
-        for option in sources {
-            let url = wizard_mirror_url(option["value"].as_str().unwrap()).unwrap();
-            assert!(url.starts_with("https://"));
-        }
+        let items = upgrade[0]["items"].as_array().unwrap();
+        assert!(items
+            .iter()
+            .all(|item| item["field"] != "wizard_pypi_mirror"));
+        assert_eq!(
+            items.iter().any(|item| item["helpText"]
+                .as_str()
+                .is_some_and(|text| text.contains("腾讯云") && text.contains("更换"))),
+            env!("CARGO_PKG_VERSION") == "1.8.0"
+        );
 
         let project_dir = field(&install, "wizard_project_dir");
         assert_eq!(project_dir["type"], "file");
@@ -1494,6 +1545,33 @@ mod tests {
         );
         assert_eq!(diagnostics.len(), 1);
         assert!(diagnostics[0].contains("verbose"));
+        fs::remove_dir_all(var).unwrap();
+    }
+
+    #[test]
+    fn upgrade_mirror_is_limited_to_180_and_never_changes_the_saved_source_during_planning() {
+        let var = temp_var("upgrade-mirror");
+        fs::create_dir_all(&var).unwrap();
+        let path = var.join("pip-mirror");
+        let root = var.to_str().unwrap();
+        fs::write(&path, "https://mirrors.aliyun.com/pypi/simple/\n").unwrap();
+        for target in ["1.7.3", "1.8.0-1", "1.8.1", "1.9.0"] {
+            assert_eq!(pending_upgrade_mirror(root, target).unwrap(), None);
+        }
+        assert_eq!(
+            pending_upgrade_mirror(root, "1.8.0").unwrap().as_deref(),
+            Some("https://mirrors.cloud.tencent.com/pypi/simple")
+        );
+        assert_eq!(
+            crate::mirror::read(root).unwrap(),
+            "https://mirrors.aliyun.com/pypi/simple/"
+        );
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink("missing", &path).unwrap();
+        assert!(pending_upgrade_mirror(root, "1.8.0").is_err());
+        fs::remove_file(path).unwrap();
+        fs::write(var.join(MIRROR_MIGRATION), "done\n").unwrap();
+        assert_eq!(pending_upgrade_mirror(root, "1.8.0").unwrap(), None);
         fs::remove_dir_all(var).unwrap();
     }
 

@@ -254,6 +254,7 @@ fn managed_tmp_name(name: &str) -> bool {
         "kernel-uninstall.json",
         "kernel.pid",
         "pip-mirror",
+        "pip-mirror-1.8.0",
         "qwenpaw-log-level",
         "qwenpaw-version",
         "service_port",

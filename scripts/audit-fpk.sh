@@ -65,11 +65,11 @@ app_files = {
 }
 app_dirs = {"bin", "config", "ui", "ui/images", "www"}
 sys.path.insert(0, os.path.join(root, "scripts"))
-from shipping_patch import CONSOLE_STORAGE, gzip_originals, shipping_patches
+from shipping_patch import CONSOLE_STORAGE, gzip_originals, shipping_payloads
 patches = []
-for base_version, directory in shipping_patches():
+for base_version, directory, patch_manifest_bytes, source_files in shipping_payloads():
+    del source_files
     patch_root = f"www/patches/{directory.name}"
-    patch_manifest_bytes = (directory / "manifest.json").read_bytes()
     patch_manifest = json.loads(patch_manifest_bytes)
     patches.append((base_version, patch_root, patch_manifest_bytes, patch_manifest))
     if patch_manifest.get("schema_version") != 1 or patch_manifest.get("base_version") != base_version:

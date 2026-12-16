@@ -11,43 +11,8 @@
                 "helpText": "升级会保留当前内核版本和登录方式。修复运行环境或更新适配补丁时，NAS 可能需要联网重新下载原版本。"
             },
             {
-                "type": "select",
-                "field": "wizard_pypi_mirror",
-                "label": "内核下载源",
-                "initValue": "keep",
-                "options": [
-                    {
-                        "label": "沿用已有源（未配置时用腾讯云）",
-                        "value": "keep"
-                    },
-                    {
-                        "label": "阿里云镜像源",
-                        "value": "aliyun"
-                    },
-                    {
-                        "label": "清华大学镜像源",
-                        "value": "tsinghua"
-                    },
-                    {
-                        "label": "中科大镜像源",
-                        "value": "ustc"
-                    },
-                    {
-                        "label": "腾讯云镜像源",
-                        "value": "tencent"
-                    },
-                    {
-                        "label": "PyPI 官方源",
-                        "value": "official"
-                    }
-                ],
-                "rules": [
-                    {
-                        "required": true,
-                        "message": "请选择内核下载源或沿用已有源"
-                    }
-                ],
-                "helpText": "仅在未保存下载源且需要下载时使用此选择。已有源会继续使用，如需更换，请在升级前打开「QwenPaw控制台 → 配置」。"
+                "type": "tips",
+                "helpText": "<strong>升级到 1.8.0 时，内核下载源将统一切换为腾讯云。</strong> 本次升级会替换已保存的下载源，包括自定义源。升级后可在「QwenPaw控制台 → 概览 → 部署版本 → 下载源」更换，后续升级会保留你的选择。"
             },
             {
                 "type": "tips",

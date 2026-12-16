@@ -246,8 +246,8 @@ enum ControlRequest {
     },
     Install {
         version: String,
-        #[serde(default)]
-        mirror: String,
+        #[serde(default, deserialize_with = "crate::mirror::explicit")]
+        mirror: Option<String>,
     },
     InstallStatus {},
     RuntimeHealth {},
@@ -301,7 +301,7 @@ fn handle_connection(mut stream: UnixStream, state: AppState, runtime: tokio::ru
             })
         }),
         ControlRequest::Install { version, mirror } => runtime
-            .block_on(state.core.submit_install(&version, &mirror))
+            .block_on(state.core.submit_install(&version, mirror.as_deref()))
             .map(|acceptance| match acceptance {
                 crate::management::InstallAcceptance::Started { seq } => {
                     state.events.invalidate();
@@ -977,12 +977,20 @@ mod tests {
     fn private_control_parses_installation_and_runtime_operations() {
         assert!(matches!(
             parse_control_request(br#"{"operation":"install","version":"latest","mirror":"aliyun"}"#),
-            Ok(ControlRequest::Install { version, mirror }) if version == "latest" && mirror == "aliyun"
+            Ok(ControlRequest::Install { version, mirror }) if version == "latest" && mirror.as_deref() == Some("aliyun")
         ));
         assert!(matches!(
             parse_control_request(br#"{"operation":"install","version":"2.3.0"}"#),
-            Ok(ControlRequest::Install { version, mirror }) if version == "2.3.0" && mirror.is_empty()
+            Ok(ControlRequest::Install { version, mirror: None }) if version == "2.3.0"
         ));
+        assert!(matches!(
+            parse_control_request(br#"{"operation":"install","version":"latest","mirror":""}"#),
+            Ok(ControlRequest::Install { mirror: Some(value), .. }) if value.is_empty()
+        ));
+        assert!(parse_control_request(
+            br#"{"operation":"install","version":"latest","mirror":null}"#
+        )
+        .is_err());
         assert!(matches!(
             parse_control_request(br#"{"operation":"mirror-set","value":""}"#),
             Ok(ControlRequest::MirrorSet { value }) if value.is_empty()

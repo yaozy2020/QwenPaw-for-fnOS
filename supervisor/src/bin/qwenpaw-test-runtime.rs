@@ -403,6 +403,12 @@ fn requested_version(args: &[OsString]) -> io::Result<Option<String>> {
 
 fn install_package(args: &[OsString]) -> io::Result<()> {
     let control = test_control_dir()?;
+    if control.join("record-install-index").exists() {
+        fs::write(
+            control.join("uv-index"),
+            env::var("UV_DEFAULT_INDEX").unwrap_or_default(),
+        )?;
+    }
     fs::write(control.join("pip-started"), "yes")?;
     if control.join("fail-pip").exists() {
         let mut attempts = OpenOptions::new()

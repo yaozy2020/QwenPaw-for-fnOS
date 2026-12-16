@@ -1,6 +1,6 @@
 # 当前交接：QwenPaw for fnOS
 
-更新于 2026-12-16。本文集中记录发布状态、当前送审物料和必要证据。现行行为见[管理契约](management-contract-inventory.md)，操作与验证纪律见 [AGENTS.md](../AGENTS.md) 和[架构与验证](management-refactor-plan.md)。
+更新于 2026-12-17。本文集中记录发布状态、当前送审物料和必要证据。现行行为见[管理契约](management-contract-inventory.md)，操作与验证纪律见 [AGENTS.md](../AGENTS.md) 和[架构与验证](management-refactor-plan.md)。
 
 ## 发布状态与日志规则
 
@@ -14,7 +14,7 @@
 | 1.7.0 | 用户确认已下架 |
 | 1.7.1 | 升级及异常启动整改验证，测试版 1.7.1-1 |
 | 1.7.2 | 已在本机构建正式签名包，尚未送审。前一轮真机验证使用 1.7.2-6 |
-| 1.7.3 | 已送审，审核结果待定。用户反馈真机环境注入验证通过，应用中心升级路径待确认 |
+| 1.7.3 | 已发布，2026-12-16 在虚拟 fnOS 应用中心实际安装。商店版升级至 1.8.0 待平台提供更新入口 |
 | 1.7.4 | 已完成 2.3.1 适配并构建签名包，未送审 |
 | 1.7.5 | 开发验证阶段，安装向导可选工作目录，最低 fnOS 1.2.1200，未送审 |
 | 1.8.0 | 已在本机构建签名包并验签，含 1.7.4、1.7.5、管理层并发优化、环境隔离、控制台改进、目录绑定 503 修复、飞牛宿主直接授权和安装向导可选目录修复，未送审 |
@@ -22,6 +22,44 @@
 用户确认 1.6.8 更新已撤回。1.6.9 已合并到 `main`，提交 `d4cfec6` 的[六项 CI](https://github.com/yaozy2020/QwenPaw-for-fnOS/actions/runs/49005123787)通过，本地未生成正式签名包。1.7.0 的送审更新日志汇总 1.6.8–1.7.0。
 
 更新日志按实际发布批次：单版本只写本版；多个未发布版本一起发布时才累计这批变更，不重复已发布历史。现有 1.6.6 送审包在规则明确前生成，包内仍包含 1.6.0–1.6.6 累计日志；本次文档清理保留该不可变物料，不修改 manifest 或重签包，后续说明按新规则执行。
+
+## 1.8.0 默认腾讯云与升级后自由选源（2026-12-17）
+
+本轮以 `build/validation/group180/release/qwenpaw-1.8.0-x86.fpk` 为交付物，未送审。以下相对路径均从 `build/validation/group180/` 起算。`signed/`、`tencent-signed/`、`final-signed/` 是前序对照物料。
+
+- 成品 40,208,340 字节，SHA-256 为 `0e0b9a2a22e7c2bb48a8f29f00aca358b7e4c9138173a500be91e4f5f8e90a2d`。相比原 `signed-lifecycle` 的 61,081,525 字节，减少 20,873,185 字节（34.17%）。fnpack 1.3.4 本机签名，构建与独立审计均通过 RSA-SHA256 验签，证书 DER 摘要与本机一致。详见 `logs/build-release.log`、`logs/audit-release.log`。
+- 安装向导和控制台首项均为腾讯云。升级至外壳 1.8.0 时，按原版本钉恢复或更新适配所需下载统一使用腾讯云，成功后将旧源（含自定义）一次性替换为腾讯云。升级后可立即更换。重复回调、保留数据重装和后续版本尊重用户选择。前端未读到下载源时省略该字段，管理层优先使用已保存配置，配置缺失才用腾讯云。显式选择 PyPI 仍有效。
+- 两份监督程序 SHA-256 均为 `dd45a24961ae6836da211747fe8d0b458746ae37daf4172aa7fc9b928cc26967`。与 `final-signed/` 比对仅管理首页及其 `.gz`、`.br` 变更。`logs/compare-release.log` 对照确认，44 个隔离升级场景使用的二进制与本包完全一致，含 pip、uv 实际取源、预检和下载失败保留旧源、重复升级及保留数据重装。见 `logs/final-upgrade-callbacks.log`。受影响的 Rust 测试 80 项、测试运行时 15 项、前端 343 项通过，未跳过。详见 `logs/default-green.log`、`logs/test-runtime-unit.log`、`logs/source-web-ci.log`。
+- 交付包在 fnOS 1.2.1202 独立副本上实测。应用中心手动安装 1.7.3 签名原包，使用腾讯云装好 2.3.1b3 后在控制台改回阿里云并刷新读回。应用中心手动更新至 `release/` 包后，控制台读回腾讯云，`2.3.1b3` 仍在运行，无需手动补装。改选清华大学镜像源后刷新与整机重启均读回清华。通过飞牛选择器新建并绑定中文目录，重启后授权及工作区接口均返回 200，`issues=[]`，该目录只绑定一次。见 `vm/logs/src-aliyun.log`、`src-upgrade.log`、`src-select.log`、`src-picker-create.log` 和 `src-reboot*.log`。商店渠道 1.7.3 的更新仍需等待平台入口。
+- 应用中心出现「打开」后约 0.4 秒首次访问 `/app/qwenpaw/web/` 返回 Gateway 的 503 等待页，严格首开检查失败。约 12 秒后版本及鉴权接口可访问。就绪后独立浏览器重新进入，原账号登录、旧会话、新建改名、刷新、历史、模型页和预览凭证均通过，375 次资源成功响应，未观察到 HTTP 错误或同源取消。入口为 `index-DVnt5W32.js`，PawApps 清理依次观察到 204、`requestfinished` 和页面导航。此前单次 ThemeContext 403 未复现，仍未查明来源。保留 `vm/logs/src-upgrade.log` 和 `vm/logs/src-after.log`，未放宽浏览器失败判定。
+- 交付包在另一独立副本全新安装，安装向导和控制台都显示腾讯云，实际安装请求的 `mirror` 为 `https://mirrors.cloud.tencent.com/pypi/simple`。未改源即装好推荐内核 `2.3.1`，精确版本与受理序号一致，注册、登录、会话、改名、历史、模型、预览验证通过，PawApps 204 后观察到 `requestfinished`，无同源请求失败。随后手动依次改选 PyPI 官方源、阿里云和腾讯云，分别刷新读回成功。证据位于 `vm/logs/ins-*.log`、`vm/screenshots/ins-default-fresh-wizard.png` 和 `vm/screenshots/ins-default-fresh-source.png`。
+- 在 `final-signed/` 对照轮，升级后立即打开 Web 同样命中 503 等待页，就绪后旧版账号、会话和模型页通过。新装默认腾讯云并成功部署 2.3.1。证据位于 `vm/logs/fin-*.log` 和 `vm/logs/new-install.log`。本轮测试副本均已关闭。未覆盖托管 CI、生产硬件与手机、外层 HTTPS、在线推理、语音和长稳。
+
+## 1.8.0 PawApps 登录清理修复（已纳入本轮签名包）
+
+- 根因是登录/注册保存新 Token 后未等待 PawApps Cookie 清理就整页跳转。`setAuthToken` 现返回序列化清理的 Promise，并读取完整响应体；登录和注册等待它结束后再导航，失败仍不阻断登录。修复位于 `patches/qwenpaw-2.3.1-base-path-source.patch`，SHA-256 为 `cdf55a96e829f43441c25233ddd12f2c79211833a1f484c86cb8253450c48647`，从正式 tag 回放与修复源一致。两个共享 Console 的 Beta 由现有组装规则取得对应资源。
+- 证据位于 `build/validation/login-cleanup-20261216/`。响应流和导航两个新增用例均在旧实现上失败，修复后相关 17 项通过；完整 Console 724 个文件、9,559 项通过及 2 项既有预期失败，生产构建和四个变更文件的 ESLint/Prettier 通过。全量 ESLint 另有 241 个既存错误，未在本轮修改相关文件。
+- 原版在受控延迟下先请求 `/os`，随后取消清理；修复版依次观察到 204、`requestfinished` 和 `/os` 请求，没有清理取消。后续 12 次刷新无 HTTP 错误或脚本异常；在途 `verify`、`preview-session` 等 API 可随刷新取消。四版静态/鉴权各 34 项、共享清单、载荷引用、preflight、严格 lint、差异空白及审计一致性检查通过。
+- 单次 ThemeContext 403 在本轮及 `group180` 的首次加载加五次刷新中均未复现，响应来源和正文仍缺证据，未据此增加重试或改变鉴权。`group180/signed/` 早期对照包不包含此修复。`group180/tencent-signed/` 与 `group180/final-signed/` 均包含修复，实测见本轮记录。
+
+## 1.8.0 Console 分组复用与签名对照包（2026-12-17）
+
+以下为加入一次性换源和登录清理修复前的对照物料。
+
+本轮目录为 `build/validation/group180/`。`2.3.0.post1` 继续使用本版 Console。`2.3.1b2` 与 `2.3.1b3` 使用 `2.3.1` 的静态资源和兼容旧版子路径变量的入口。每版沿用自身后端、依赖锁和迁移校验值，推荐版本仍为 `2.3.1`。`scripts/shipping_patch.py --stage` 组装最终清单，审计报告和包审计均按组装结果核对。两个 Beta 的原始适配保留作校验输入。
+
+| 物料（相对本轮目录） | 字节 | SHA-256 |
+|---|---:|---|
+| `signed/qwenpaw-1.8.0-x86.fpk` | 40,177,438 | `9bedb7d318a14072a76fb1177508c2952e2cbb465960c9c28a1da6138739972a` |
+| `out/qwenpaw-1.8.0-x86-debug.fpk` | 40,069,011 | `373568ae6972bb01bd9349c6cc827c5d2fe888bb49f155f087514270a4be6a66` |
+
+- 相比下方 `signed-lifecycle` 签名包减少 20,904,087 字节（34.22%）。fnpack 1.3.4 本机签名，构建内审计与独立包审计均通过 RSA-SHA256 验签，证书摘要与本机一致。两包的 19 个外层运行文件和 1,424 个应用文件逐项核对，内容与文件权限一致。两份监督者的 SHA-256 均为 `a3e9ed141245b1e0355bbdb20639beba19f4c5ba987184cec5e83c17e2f9f5d1`。两包各自的 `app.tgz` 校验值正确，manifest 其余内容相同。签名包保留 fnpack 生成的目录与 `app.tgz` 权限 0700，调试包对应为 0755 和 0644。详见 `logs/compare-signed.log` 和 `logs/audit-signed.log`。
+- 升级起点均为应用中心手动安装的 `build/candidates/1.7.3-signed/qwenpaw-1.7.3-x86.fpk`，SHA-256 为 `4d73a9349a44012c1469ace49373dd4390ec652e851bf6c1f2f3245abbd9ecd8`。新签名包的清单覆盖旧包 post1 的 1,165 个文件和两个 Beta 各 955 个文件的摘要。应用商店分发的 1.7.3 禁止直接覆盖，仍需等待商店更新入口，见下方商店版复测记录。
+- 调试包在 fnOS 1.2.1202 独立虚拟机上完成手动升级。向导点「下一步」后已开始更新，自动化多等了一个确认按钮而超时，未重复提交。重新打开后管理首页摘要正确，内核保持 `2.3.0.post1`，无需补装。后续依次手动切换 `2.3.1b2`、`2.3.1b3`、`2.3.1`，按同一监督者实例和序号 1、2、3 确认每次任务 `done` 并读回精确版本。四版完成账号、旧会话、创建和改名、历史、刷新、模型设置与预览凭证检查。见 `vm/logs/raw-*.log`。
+- `2.3.1` 新浏览器登录及连续五次刷新均读回五条会话，编辑器正常，主题脚本六次均返回 200 和 JavaScript 类型。此前实验的单次 403 没有复现，原因未确定。首次登录的 PawApps 请求返回 204 后，Chromium 141 仍记录 `net::ERR_ABORTED`，严格浏览器检查因此失败。页面内 `fetch` 观察结果为 `204` 和 `ok=true`，独立回环对照也复现了事件差异。保留 `vm/logs/refresh.log`、`vm/screenshots/raw-refresh-five.png` 和 `vm/no-content.cjs`，未放宽失败判定。
+
+- 签名对照包在独立副本中从手动安装的 1.7.3 升级。旧版使用阿里云部署 b3 首次超时，换腾讯云后成功。升级后仍为 `2.3.1b3`，入口从 `index-B4efIuja.js` 变为 `index-B54Aoyha.js`。原账号、旧会话、创建改名、刷新、模型和预览通过，首登清理取消仍触发严格失败。桌面选择器新建的中文目录刷新后在两侧各有一条记录。窄屏移除再绑定的截图显示成功，但脚本等待额外的检查请求超时，未完成最后一次接口核对。详见 `vm/logs/signed-*.log`、`vm/logs/picker-create.log`。
+- `tencent-signed/` 过渡包验证了阿里云迁移、刷新与整机重启保留清华源。启动后立即打开 Web 首次命中 Gateway 的 503 等待页，版本与鉴权接口就绪后，独立浏览器验证登录和旧会话通过。整机重启时，桌面可用后立即打开控制台一度返回 Not Found。应用路由恢复后读回清华源和原目录绑定。相关证据位于 `vm/logs/tx-*.log`。保留首次失败记录。
 
 ## 1.8.0 虚拟 fnOS 生命周期验证（2026-12-16）
 
@@ -41,7 +79,7 @@
 - [飞牛更新日志](https://developer.fnnas.com/docs/update-log/)确认 fnpack 1.3.4、fnOS 1.2.1200 的多端口及向导变量和 `TRIM_SYS_TIMEZONE`，飞牛 App 1.36.0 起可配置 `feature.app`。本版沿用统一网关双入口，未新增移动容器配置。依据 [Manifest 端口规则](https://developer.fnnas.com/docs/core-concepts/manifest/)保留 `checkport=false`，不声明固定 `service_port`，避免平台预检阻断自动避让。
 - [用户向导字段表](https://developer.fnnas.com/docs/core-concepts/wizard/)仍未列出 `file`。既有本机语法证据见下节。[环境变量](https://developer.fnnas.com/docs/core-concepts/environment-variables/)明确区分 `TRIM_DATA_SHARE_PATHS` 和 `TRIM_DATA_ACCESSIBLE_PATHS`。安装回调、初始化和控制台复查按两类范围核验，缺失共享根时仍回退到应用数据目录的父目录。选择动作本身不授予权限。真机反馈只确认选择文件夹后触发范围错误，具体回传格式、授权范围和 ACL 仍待复测。
 
-### 1.8.0 安装和升级后的首次目录授权（当前本地签名包）
+### 1.8.0 安装和升级后的首次目录授权（历史签名包 signed-lifecycle）
 
 - 交付 `build/validation/release-1.8.0-signed-lifecycle/qwenpaw-1.8.0-x86.fpk`，61,081,525 字节，SHA-256 为 `52ada1c16d9fb1c6ff731ee8d5e63fd3bbcdef77b747812329a24529cc0a73b4`。fnpack 1.3.4，本机签名、构建内审计、独立 RSA-SHA256 验签和摘要校验通过。与 `signed-grants-final` 对照，2,177 个普通文件路径与权限一致，变更限于 `manifest`、授权回调页、首页和两种压缩副本、两份监督者。两份监督者 SHA-256 均为 `6b3f67183af7c99cba64b8f3575a621da7fb1ee1585f83671695ce75d9b9e10a`。
 - fnOS 1.2.1202 独立覆盖盘复现旧 `signed-grants-final` 的问题。飞牛应用设置已有读写授权，控制台目录接口外层 HTTP 200，但两个飞牛查询都返回 HTTP 401，选择器报 1003103。等任务结束，在飞牛应用中心停用再启用 QwenPaw，查询、手动绑定和重载恢复。应用中心拒绝同号直接覆盖。仅改安装交接的 `signed-start` 验证了重装，但从 1.7.4 正式更新仍复现 401，不作交付。

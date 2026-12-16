@@ -6,10 +6,10 @@ import type { ShowModal } from "./modal";
 import { t, type MessageKey } from "./i18n.ts";
 
 const MIRROR_SPECS: readonly { value: string; labelKey: MessageKey }[] = [
+  { value: "https://mirrors.cloud.tencent.com/pypi/simple", labelKey: "mirror.tencent" },
   { value: "https://mirrors.aliyun.com/pypi/simple/", labelKey: "mirror.aliyun" },
   { value: "https://pypi.tuna.tsinghua.edu.cn/simple", labelKey: "mirror.tsinghua" },
   { value: "https://pypi.mirrors.ustc.edu.cn/simple/", labelKey: "mirror.ustc" },
-  { value: "https://mirrors.cloud.tencent.com/pypi/simple", labelKey: "mirror.tencent" },
   { value: "", labelKey: "mirror.pypi" },
 ];
 
@@ -282,8 +282,12 @@ export function createSettingsPanel({
     try {
       const {data, ok} = await api.getMirror();
       if (request !== mirrorRead) return;
-      mirror.ready = ok && data.success === true;
-      if (mirror.ready) mirror.value = canonicalMirror(data.mirror || '');
+      if (ok && data.success === true && typeof data.mirror === 'string') {
+        mirror.value = canonicalMirror(data.mirror);
+        mirror.ready = true;
+      } else {
+        mirror.ready = false;
+      }
     } catch { if (request === mirrorRead) mirror.ready = false; }
   }
 
@@ -300,7 +304,7 @@ export function createSettingsPanel({
     get mirrors() { return mirrors.value; },
     toggleMirrorDropdown: () => { mirror.open = !mirror.open; if (mirror.open && !mirror.ready) void loadMirror(); },
     pickMirror,
-    currentMirror: () => mirror.value,
+    currentMirror: () => mirror.ready ? mirror.value : undefined,
     destroy: () => {
       destroyed = true;
       ++webProxyReadSeq;

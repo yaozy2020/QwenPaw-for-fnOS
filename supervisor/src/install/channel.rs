@@ -128,7 +128,7 @@ pub fn resolve_mirror(mirror: &str) -> Result<String, String> {
         "tsinghua" => "https://pypi.tuna.tsinghua.edu.cn/simple",
         "aliyun" => "https://mirrors.aliyun.com/pypi/simple/",
         "ustc" => "https://pypi.mirrors.ustc.edu.cn/simple/",
-        "tencent" => "https://mirrors.cloud.tencent.com/pypi/simple",
+        "tencent" => crate::mirror::TENCENT,
         value => value,
     };
     validate_mirror(resolved)?;

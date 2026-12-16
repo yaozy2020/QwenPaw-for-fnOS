@@ -76,12 +76,10 @@ def list_workflows() -> list[str]:
 
 def base_path_patch_summaries() -> list[tuple[str, str, int, int, int]]:
     result = []
-    from shipping_patch import shipping_patches
-    for version, root in shipping_patches():
-        raw = (root / "manifest.json").read_bytes()
+    from shipping_patch import shipping_payloads
+    for version, _, raw, payload in shipping_payloads():
         manifest = json.loads(raw)
-        size = sum((root / "payload" / entry["path"]).stat().st_size
-                   for entry in manifest["files"])
+        size = sum(len(payload[entry['path']]) for entry in manifest['files'])
         result.append((version, hashlib.sha256(raw).hexdigest(), len(manifest["files"]),
                        size, manifest["upstream_pr"]))
     return result
@@ -221,11 +219,16 @@ def render() -> str:
     a("")
     a("## QwenPaw base-path 与预构建 Console 补丁载荷")
     a("")
+    from shared_console import CONSUMERS, PROVIDER
     for base_version, patch_digest, patch_files, patch_bytes, upstream_pr in patch_summaries:
         a(f"### QwenPaw {base_version}")
         a("")
-        a(f"- 上游 PR：`#{upstream_pr}`（临时下游兼容，不表示上游已合并）")
-        a(f"- 后端及预构建 Console 差异文件：{patch_files} 个，原始数据 {patch_bytes:,} 字节")
+        a(f"- 随包适配参考上游 PR `#{upstream_pr}`，安装时按本版清单校验。")
+        if base_version in CONSUMERS:
+            a(f"- Console 复用 `{PROVIDER}` 的静态资源，使用 Beta 兼容入口。")
+        else:
+            a(f"- Console 使用 `{base_version}` 的随包适配资源。")
+        a(f"- 完整清单含后端和预构建 Console 共 {patch_files} 个文件，去重压缩前合计 {patch_bytes:,} 字节。")
         a(f"- manifest SHA256：`{patch_digest}`")
         a("")
     a("- FPK 携带后端补丁和完整预构建 Console；安装时不再下载源码或运行 npm/Vite")

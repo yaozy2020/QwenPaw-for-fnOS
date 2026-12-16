@@ -13,6 +13,10 @@
                 "initValue": "tencent",
                 "options": [
                     {
+                        "label": "腾讯云镜像源",
+                        "value": "tencent"
+                    },
+                    {
                         "label": "阿里云镜像源",
                         "value": "aliyun"
                     },
@@ -23,10 +27,6 @@
                     {
                         "label": "中科大镜像源",
                         "value": "ustc"
-                    },
-                    {
-                        "label": "腾讯云镜像源",
-                        "value": "tencent"
                     },
                     {
                         "label": "PyPI 官方源",

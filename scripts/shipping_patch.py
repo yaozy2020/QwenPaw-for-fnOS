@@ -51,19 +51,13 @@ def gzip_originals(manifest):
 CONSOLE_STORAGE = b'sha256-gzip-v1\n'
 
 
-def stage_patch(directory, output):
+def checked_payload(directory):
     raw = (directory / 'manifest.json').read_bytes()
     manifest = json.loads(raw)
-    omit = gzip_originals(manifest)
     files = {f['path']: f['sha256'] for f in manifest['files']}
     if len(files) != len(manifest['files']):
         raise ValueError('duplicate manifest path')
-    destination = output / directory.name
-    destination.mkdir()
-    (destination / 'manifest.json').write_bytes(raw)
-    (destination / 'console-storage').write_bytes(CONSOLE_STORAGE)
-    objects = output / 'console-sha256'
-    objects.mkdir(exist_ok=True)
+    payload = {}
     source = directory / 'payload'
     if source.is_symlink() or not source.is_dir():
         raise ValueError('invalid payload root')
@@ -79,6 +73,44 @@ def stage_patch(directory, output):
         digest = hashlib.sha256(data).hexdigest()
         if digest != files.pop(name, None):
             raise ValueError(f'unexpected or mismatched payload file: {name}')
+        payload[name] = data
+    if files:
+        raise ValueError(f'missing payload file: {next(iter(files))}')
+    return raw, payload
+
+
+def shipping_payloads(root=ROOT):
+    """Yield the exact manifest and logical files consumed by staging and both audits."""
+    from shared_console import CONSUMERS, PROVIDER, compose_beta, shared_assets
+    patches = dict(shipping_patches(root))
+    consumers = CONSUMERS.intersection(patches)
+    if consumers and PROVIDER not in patches:
+        raise ValueError(f'Console provider {PROVIDER} must ship with {sorted(consumers)}')
+    # Verify the provider once, even when a retained beta precedes it in the list.
+    if consumers:
+        provider = checked_payload(patches[PROVIDER])
+        assets = shared_assets(root / 'patches', provider[1])
+    for version, directory in patches.items():
+        raw, payload = provider if consumers and version == PROVIDER else checked_payload(directory)
+        if version in consumers:
+            raw = compose_beta(raw, assets)
+            payload = {p: data for p, data in payload.items() if not p.startswith('console/')} | assets
+        yield version, directory, raw, payload
+
+
+def stage_patch(directory, output, *, prepared=None):
+    raw, payload = prepared if prepared is not None else checked_payload(directory)
+    manifest = json.loads(raw)
+    omit = gzip_originals(manifest)
+    destination = output / directory.name
+    destination.mkdir()
+    (destination / 'manifest.json').write_bytes(raw)
+    (destination / 'console-storage').write_bytes(CONSOLE_STORAGE)
+    objects = output / 'console-sha256'
+    objects.mkdir(exist_ok=True)
+    for entry in manifest['files']:
+        name, digest = entry['path'], entry['sha256']
+        data = payload[name]
         if name in omit:
             continue
         if name.startswith('console/'):
@@ -92,15 +124,16 @@ def stage_patch(directory, output):
             target.parent.mkdir(parents=True, exist_ok=True)
         with target.open('xb') as stream:
             stream.write(data)
-    if files:
-        raise ValueError(f'missing payload file: {next(iter(files))}')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--stage', type=Path)
     args = parser.parse_args()
-    for _, directory in shipping_patches():
-        if args.stage is not None:
-            stage_patch(directory, args.stage)
-        print(directory.name)
+    if args.stage is None:
+        for _, directory in shipping_patches():
+            print(directory.name)
+    else:
+        for _, directory, raw, payload in shipping_payloads():
+            stage_patch(directory, args.stage, prepared=(raw, payload))
+            print(directory.name)

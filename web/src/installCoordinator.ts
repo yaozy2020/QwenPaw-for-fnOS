@@ -9,7 +9,7 @@ interface InstallCoordinatorOptions {
   api: Pick<ApiClient, "upgradeStatus" | "upgrade">;
   progress: ReturnType<typeof createInstallProgressPanel>;
   versionPanel: ReturnType<typeof createVersionPanel>;
-  currentMirror(): string;
+  currentMirror(): string | undefined;
   service: Pick<StatusView, "recovery" | "reachable" | "data" | "versionValue">;
   showModal(options: ModalOptionsWithoutInput): Promise<boolean>;
   showToast(message: string): void;

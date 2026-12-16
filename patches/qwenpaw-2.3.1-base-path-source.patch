@@ -426,16 +426,10 @@
  }
 --- a/console/src/api/config.test.ts
 +++ b/console/src/api/config.test.ts
-@@ -1,4 +1,4 @@
+@@ -1 +1 @@
 -import { describe, it, expect, beforeEach, vi } from "vitest";
 +import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
- import {
-   getApiUrl,
-   getApiToken,
-@@ -7,16 +7,30 @@
-   updateBrowserSession,
- } from "./config";
- 
+@@ -10,7 +10,15 @@
 -// VITE_API_BASE_URL / TOKEN are declared globals in config.ts — set via globalThis
 -const setViteBase = (v: string) => {
 -  (globalThis as any).VITE_API_BASE_URL = v;
@@ -458,23 +452,15 @@
 +  vi.unstubAllGlobals();
 +  runtimeBaseMeta?.remove();
 +});
- 
- describe("getApiUrl", () => {
+@@ -18,0 +27,2 @@
 +  let baseElement: HTMLBaseElement | undefined;
 +
-   beforeEach(() => setViteBase(""));
+@@ -19,0 +30,4 @@
 +  afterEach(() => {
 +    baseElement?.remove();
 +    setViteBase("");
 +  });
- 
-   it("prepends /api prefix when base is empty", () => {
-     expect(getApiUrl("/models")).toBe("/api/models");
-@@ -40,6 +54,24 @@
-     expect(getApiUrl("/models/openai/config")).toBe(
-       "/api/models/openai/config",
-     );
-+  });
+@@ -43,0 +58,18 @@
 +
 +  it("uses the server-injected prefix for same-origin API requests", () => {
 +    baseElement = document.createElement("base");
@@ -492,30 +478,81 @@
 +    document.head.append(baseElement);
 +    setRuntimeBase("");
 +    expect(getApiUrl("/auth/status")).toBe("/api/auth/status");
-   });
- });
- 
++  });
+@@ -72,0 +105,33 @@
++  });
++
++  it("setAuthToken waits for the cleanup response body", async () => {
++    localStorage.setItem("qwenpaw_auth_token", "old-token");
++    let closeBody!: () => void;
++    let closed = false;
++    const body = new ReadableStream<Uint8Array>({
++      start(controller) {
++        closeBody = () => {
++          if (!closed) {
++            closed = true;
++            controller.close();
++          }
++        };
++      },
++    });
++    const request = vi
++      .spyOn(globalThis, "fetch")
++      .mockResolvedValue(new Response(body));
++    let completed = false;
++    try {
++      const result = setAuthToken("new-token").then(() => {
++        completed = true;
++      });
++      await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
++      await new Promise((resolve) => setTimeout(resolve, 0));
++      expect(completed).toBe(false);
++      closeBody();
++      await result;
++    } finally {
++      closeBody();
++      request.mockRestore();
++    }
 --- a/console/src/api/config.ts
 +++ b/console/src/api/config.ts
-@@ -1,3 +1,5 @@
+@@ -0,0 +1,2 @@
 +import { getRuntimeBasePath } from "../utils/runtimeBasePath";
 +
- declare const VITE_API_BASE_URL: string;
- declare const TOKEN: string;
- import { isPlatformWebApp } from "../features/platform-web/client";
-@@ -12,7 +14,11 @@
- }
- 
- export function getApiBaseUrl(): string {
+@@ -15 +17,5 @@
 -  return consoleHost?.apiBase ?? runtimeApiBaseUrl ?? VITE_API_BASE_URL ?? "";
 +  return (
 +    consoleHost?.apiBase ??
 +    runtimeApiBaseUrl ??
 +    (VITE_API_BASE_URL || getRuntimeBasePath())
 +  );
- }
- 
- let authCleanup: Promise<unknown> = Promise.resolve();
+@@ -29,3 +35,3 @@
+-function clearBrowserSessions(): void {
+-  void updateBrowserSession(() =>
+-    fetch(getApiUrl("/hub/pawapps/sessions"), {
++function clearBrowserSessions(): Promise<void> {
++  return updateBrowserSession(async () => {
++    const response = await fetch(getApiUrl("/hub/pawapps/sessions"), {
+@@ -34,2 +40,3 @@
+-    }),
+-  ).catch(() => undefined);
++    });
++    await response.arrayBuffer();
++  }).catch(() => undefined);
+@@ -62,5 +69,4 @@
+-/**
+- * Store the auth token in localStorage after login.
+- */
+-export function setAuthToken(token: string): void {
+-  if (getApiToken() !== token) clearBrowserSessions();
++/** Store the auth token and wait for any required PawApps session cleanup. */
++export function setAuthToken(token: string): Promise<void> {
++  const cleanup =
++    getApiToken() !== token ? clearBrowserSessions() : Promise.resolve();
+@@ -68,0 +75 @@
++  return cleanup;
+@@ -76 +83 @@
+-  clearBrowserSessions();
++  void clearBrowserSessions();
 --- a/console/src/api/modules/auth.ts
 +++ b/console/src/api/modules/auth.ts
 @@ -10,6 +10,7 @@
@@ -1919,29 +1956,66 @@
      });
  
      it.each([
+--- a/console/src/pages/Login/index.test.tsx
++++ b/console/src/pages/Login/index.test.tsx
+@@ -126,0 +127,40 @@
++  it("waits for PawApps session cleanup before navigating after login", async () => {
++    vi.mocked(authApi.getStatus).mockResolvedValue({
++      enabled: true,
++      has_users: true,
++    });
++    vi.mocked(authApi.login).mockResolvedValue({
++      token: "new-token",
++      username: "ray",
++    });
++    localStorage.setItem("qwenpaw_auth_token", "old-token");
++    let releaseCleanup!: (response: Response) => void;
++    const cleanup = new Promise<Response>((resolve) => {
++      releaseCleanup = resolve;
++    });
++    const request = vi.spyOn(globalThis, "fetch").mockReturnValue(cleanup);
++
++    try {
++      render(<LoginPage />);
++      fireEvent.change(
++        screen.getByPlaceholderText("login.usernamePlaceholder"),
++        { target: { value: "ray" } },
++      );
++      fireEvent.change(
++        screen.getByPlaceholderText("login.passwordPlaceholder"),
++        { target: { value: "password" } },
++      );
++      fireEvent.click(screen.getByRole("button", { name: "login.submit" }));
++
++      await waitFor(() => expect(request).toHaveBeenCalledOnce());
++      expect(navigate).not.toHaveBeenCalled();
++      releaseCleanup(new Response(null, { status: 204 }));
++      await waitFor(() =>
++        expect(navigate).toHaveBeenCalledWith("/chat", { replace: true }),
++      );
++    } finally {
++      releaseCleanup(new Response(null, { status: 204 }));
++      request.mockRestore();
++    }
++  });
++
 --- a/console/src/pages/Login/index.tsx
 +++ b/console/src/pages/Login/index.tsx
-@@ -15,6 +15,7 @@
- import { setAuthToken } from "../../api/config";
- import { useTheme } from "../../contexts/ThemeContext";
- import { getPostLoginHref } from "../../utils/navigationMode";
+@@ -17,0 +18 @@
 +import { getConsoleAssetUrl } from "../../utils/runtimeBasePath";
- import styles from "./index.module.less";
- 
- export default function LoginPage() {
-@@ -194,9 +195,9 @@
-       >
-         <div style={{ textAlign: "center", marginBottom: 32 }}>
-           <img
+@@ -91 +92 @@
+-          setAuthToken(res.token);
++          await setAuthToken(res.token);
+@@ -98 +99 @@
+-          setAuthToken(res.token);
++          await setAuthToken(res.token);
+@@ -197,3 +198,3 @@
 -            src={`${import.meta.env.BASE_URL}${
 -              isDark ? "logo-dark.svg" : "logo-light.svg"
 -            }`}
 +            src={getConsoleAssetUrl(
 +              isDark ? "logo-dark.svg" : "logo-light.svg",
 +            )}
-             alt="QwenPaw"
-             style={{ height: 48, marginBottom: 12 }}
-           />
 --- a/console/src/stores/agentStore.test.ts
 +++ b/console/src/stores/agentStore.test.ts
 @@ -47,6 +47,55 @@

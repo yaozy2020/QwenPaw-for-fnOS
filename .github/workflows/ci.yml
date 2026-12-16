@@ -89,8 +89,11 @@ jobs:
       - name: Console payload checker regressions
         if: ${{ !cancelled() && steps.node.outcome == 'success' }}
         run: node --test scripts/check-console-payload.test.mjs
+      - name: Verify staged Console sharing and retained upgrade hashes
+        if: &console-ready ${{ !cancelled() && steps.node.outcome == 'success' && steps.python.outcome == 'success' }}
+        run: python3 -B scripts/test-shipping-console.py
       - name: Console integrity for every bundled kernel
-        if: ${{ !cancelled() && steps.node.outcome == 'success' && steps.python.outcome == 'success' }}
+        if: *console-ready
         run: |
           patches=$(python3 -B scripts/shipping_patch.py)
           fail=0

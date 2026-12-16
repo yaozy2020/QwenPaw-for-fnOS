@@ -92,14 +92,25 @@ impl ManagementCore {
     }
 
     pub fn resolve_install_request(
+        &self,
         version: &str,
-        mirror: &str,
+        mirror: Option<&str>,
     ) -> Result<(InstallChannel, String), ManagementError> {
         let channel = InstallChannel::parse(version).ok_or_else(|| {
             ManagementError::InvalidSettings(
                 "版本号非法:仅接受 latest、beta 或合法的精确版本号".into(),
             )
         })?;
+        let saved;
+        let mirror = match mirror {
+            Some(value) => value,
+            None => {
+                saved = crate::mirror::read(&self.var_dir).map_err(|error| {
+                    ManagementError::OperationFailed(format!("下载源读取失败: {error}"))
+                })?;
+                &saved
+            }
+        };
         let mirror = crate::install::resolve_secure_mirror(mirror)
             .map_err(ManagementError::InvalidSettings)?;
         Ok((channel, mirror))
@@ -108,10 +119,10 @@ impl ManagementCore {
     pub async fn submit_install(
         &self,
         version: &str,
-        mirror: &str,
+        mirror: Option<&str>,
     ) -> Result<InstallAcceptance, ManagementError> {
-        let (channel, mirror) = Self::resolve_install_request(version, mirror)?;
         let operation = self.try_operation()?;
+        let (channel, mirror) = self.resolve_install_request(version, mirror)?;
         self.submit_install_prepared(channel, mirror, operation, false, true)
             .await
     }
@@ -341,11 +352,36 @@ mod tests {
 
     #[test]
     fn cleartext_http_mirror_is_rejected_before_install() {
-        assert!(ManagementCore::resolve_install_request(
-            "2.3.0.post1",
-            "http://mirror.example/simple"
-        )
-        .is_err());
+        assert!(core()
+            .resolve_install_request("2.3.0.post1", Some("http://mirror.example/simple"))
+            .is_err());
+    }
+
+    #[test]
+    fn omitted_install_mirror_uses_saved_preference_or_tencent() {
+        let mut core = core();
+        core.var_dir.push_str("-mirror");
+        let var = Path::new(&core.var_dir);
+        std::fs::create_dir_all(var).unwrap();
+        assert_eq!(
+            core.resolve_install_request("latest", None).unwrap().1,
+            crate::mirror::TENCENT
+        );
+        assert!(!var.join("pip-mirror").exists());
+        let custom = "https://mirror.example/simple";
+        core.set_mirror(custom).unwrap();
+        assert_eq!(
+            core.resolve_install_request("latest", None).unwrap().1,
+            custom
+        );
+        assert_eq!(
+            core.resolve_install_request("latest", Some("")).unwrap().1,
+            ""
+        );
+        core.set_mirror("").unwrap();
+        assert_eq!(core.resolve_install_request("latest", None).unwrap().1, "");
+        std::fs::remove_file(var.join("pip-mirror")).unwrap();
+        std::fs::remove_dir(var).unwrap();
     }
 
     #[test]

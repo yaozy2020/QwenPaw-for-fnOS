@@ -11,7 +11,7 @@ use serde_json::json;
 use super::{begin_operation, check_token, err_json, sync_main_entry, try_operation, AppState};
 use crate::{
     install::{phase_wire, InstallChannel},
-    management::{InstallAcceptance, ManagementCore},
+    management::InstallAcceptance,
 };
 
 #[derive(serde::Deserialize)]
@@ -19,8 +19,8 @@ struct InstallReq {
     #[serde(default)]
     backup: bool,
     version: String,
-    #[serde(default)]
-    mirror: String,
+    #[serde(default, deserialize_with = "crate::mirror::explicit")]
+    mirror: Option<String>,
 }
 
 pub(super) async fn kernel_install(
@@ -38,14 +38,16 @@ pub(super) async fn kernel_install(
         Ok(v) => v,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, &e.to_string()),
     };
-    let (channel, mirror) = match ManagementCore::resolve_install_request(&req.version, &req.mirror)
-    {
-        Ok(request) => request,
-        Err(error) => return super::management_error_response(error),
-    };
     let operation = match try_operation(&state.operations) {
         Ok(operation) => operation,
         Err(response) => return *response,
+    };
+    let (channel, mirror) = match state
+        .core
+        .resolve_install_request(&req.version, req.mirror.as_deref())
+    {
+        Ok(request) => request,
+        Err(error) => return super::management_error_response(error),
     };
     let acceptance = match state
         .core
@@ -342,6 +344,17 @@ pub(super) async fn kernel_pin(
 mod tests {
     use super::*;
     use crate::api::test_support::{install_python, TestDir};
+
+    #[test]
+    fn install_mirror_distinguishes_omitted_from_official_and_invalid() {
+        let parse = |body: &str| serde_json::from_str::<InstallReq>(body).map(|req| req.mirror);
+        assert_eq!(parse(r#"{"version":"latest"}"#).unwrap(), None);
+        assert_eq!(
+            parse(r#"{"version":"latest","mirror":""}"#).unwrap(),
+            Some(String::new())
+        );
+        assert!(parse(r#"{"version":"latest","mirror":null}"#).is_err());
+    }
 
     fn install_request(state: &AppState, mirror: &str) -> Request<axum::body::Body> {
         Request::builder()

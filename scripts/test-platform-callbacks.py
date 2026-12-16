@@ -31,6 +31,7 @@ CALLBACKS = {
     "uninstall": (ROOT / "cmd/uninstall_callback", "uninstall"),
 }
 TERMINAL_PHASES = {"done", "failed"}
+TENCENT_MIRROR = "https://mirrors.cloud.tencent.com/pypi/simple"
 CASE_FILTER = ""
 CASE_COUNT = 0
 
@@ -946,8 +947,8 @@ def case_empty_shell_upgrade(parent, hashes):
                 "empty-shell upgrade invoked pip")
         require(not (fixture.control / "init-count").exists(),
                 "empty-shell upgrade invoked init")
-        require(not (fixture.var / "pip-mirror").exists(),
-                "empty-shell upgrade seeded a pip mirror")
+        require((fixture.var / "pip-mirror").read_text() == TENCENT_MIRROR + "\n",
+                "1.8.0 shell upgrade did not initialize Tencent Cloud")
         require(fixture.control_status()["seq"] == 0,
                 "empty-shell upgrade submitted a kernel install task")
 
@@ -1361,6 +1362,8 @@ def case_platform_upgrade_handoff(parent, hashes):
         stage_upgrade_python(fixture)
         fingerprint, _ = stage_upgrade_patch(fixture, version=version)
         (fixture.venv / BASE_PATH_MARKER).write_text(fingerprint + "\n")
+        mirror = fixture.var / 'pip-mirror'
+        mirror.write_text('https://mirrors.aliyun.com/pypi/simple/\n')
         for action in ("install", "upgrade"):
             code, output = fixture.callback(action, TRIM_APP_STATUS="UPGRADE", TRIM_API_TOKEN="fixture-upgrade")
             require(code == 0, f"{action} failed during platform upgrade: {output}")
@@ -1372,8 +1375,13 @@ def case_platform_upgrade_handoff(parent, hashes):
         fixture.start_manager(expect_kernel=True)
         require(fixture.pin.read_text().strip() == version and not (fixture.control / "pip-started").exists(),
                 "handoff changed the version or reinstalled a healthy runtime")
+        require(mirror.read_text() == TENCENT_MIRROR + '\n', 'upgrade kept the obsolete Aliyun default')
+        selected = 'https://pypi.org/simple'
+        fixture.control_request({'operation': 'mirror-set', 'value': selected})
+        require(mirror.read_text() == selected + '\n', 'mirror choice was locked after upgrade')
         manager = fixture.manager_identity()
         code, output = fixture.callback("upgrade", TRIM_APP_STATUS="UPGRADE", TRIM_API_TOKEN="fixture-upgrade")
+        require(mirror.read_text() == selected + '\n', 'duplicate callback overwrote the new selection')
         require(code == 0 and alive(manager) and launches.read_text().splitlines() == ["old", "old"],
                 f"duplicate platform upgrade restarted a healthy service: {output}")
 
@@ -1900,7 +1908,9 @@ def case_keep_reinstall(parent, hashes):
         manager = fixture.manager_identity()
         kernel = fixture.wait_kernel()
         require(not (fixture.control / "pip-started").exists(), "upgrade rebuilt a healthy runtime")
-        check_preserved("upgrade")
+        require(mirror.read_text() == TENCENT_MIRROR + '\n', 'upgrade did not migrate the saved mirror')
+        fixture.control_request({'operation': 'mirror-set', 'value': preserved[mirror].decode().strip()})
+        check_preserved("upgrade and explicit mirror reselection")
         control = fixture.var / "supervisor-control.sock"
         token = fixture.var / "supervisor-token"
         generation = fixture.var / "shutdown-generation.json"
@@ -2044,7 +2054,7 @@ UPGRADE_VAR_RUNTIME = frozenset({
     "supervisor-control.sock", "supervisor.pid", "supervisor.pid.starttime", "supervisor-port", "kernel.pid",
     "install.pid", "shutdown-generation.json", "qwenpaw-config.log", "supervisor.log",
     "qwenpaw.log", "qwenpaw-upgrade.log", "qwenpaw-upgrade.log.pip", "pip-cache", "uv-cache", "uv-cache-v2",
-    "fnos-init-token", "pip-mirror", "settings-transaction.json", "web-proxy-transaction.json",
+    "fnos-init-token", "pip-mirror", "pip-mirror-1.8.0", "settings-transaction.json", "web-proxy-transaction.json",
     "auth-reset.json", "kernel-uninstall.json",
 })
 
@@ -2211,6 +2221,7 @@ if [ "${1:-}" = -m ] && [ "${2:-}" = venv ]; then
 fi
 if [ "${1:-}" = -m ] && [ "${2:-}" = pip ]; then
   printf '%s\\n' "$*" >> "$QWENPAW_TEST_CONTROL/bootstrap-argv"
+  printf '%s\\n' "${PIP_INDEX_URL:-}" >> "$QWENPAW_TEST_CONTROL/bootstrap-index"
   if [ -f "$QWENPAW_TEST_CONTROL/fail-bootstrap" ]; then
     printf 'attempted\\n' >> "$QWENPAW_TEST_CONTROL/bootstrap-attempts"
     printf 'ERROR: injected offline uv bootstrap failure\\n' >&2
@@ -2355,6 +2366,7 @@ def case_legacy_upgrade_exact(parent, hashes, sample):
         if patched:
             expected_patch = stage_upgrade_patch(fixture, version=sample[1])
             stage_upgrade_python(fixture)
+        (fixture.control / "record-install-index").touch()
         old_inode = (fixture.venv / "bin/python3").stat().st_ino
         code, output = fixture.callback("upgrade")
         require(code == 0, f"legacy exact rebuild failed: {output[-1600:]}")
@@ -2372,7 +2384,15 @@ def case_legacy_upgrade_exact(parent, hashes, sample):
         require(fixture.pin.read_text() == sample[1] + "\n", "legacy exact rebuild changed pinned version")
         require((fixture.venv / "bin/python3").stat().st_ino != old_inode, "legacy runtime was not rebuilt")
         require((fixture.control / "pip-started").exists(), "exact rebuild never reached native installer")
+        require((fixture.control / "uv-index").read_text() == TENCENT_MIRROR,
+                "uv did not use the migration mirror during upgrade")
+        require((fixture.var / "pip-mirror").read_text() == TENCENT_MIRROR + "\n",
+                "completed upgrade did not persist the migration mirror")
+        require((fixture.var / "pip-mirror-1.8.0").read_text() == "done\n",
+                "completed upgrade did not record the one-time migration")
         if expected_patch is not None:
+            require((fixture.control / "bootstrap-index").read_text().splitlines() == [TENCENT_MIRROR],
+                    "pip did not use the migration mirror during bootstrap")
             fingerprint, contents = expected_patch
             require((fixture.venv / BASE_PATH_MARKER).read_text() == fingerprint + "\n",
                     "old or missing marker did not commit the new payload fingerprint")
@@ -2404,6 +2424,10 @@ def case_legacy_upgrade_failure(parent, hashes, failure):
         old_pin = file_set_snapshot(fixture.pin)
         code, output = fixture.callback("upgrade")
         require(code != 0, f"injected {failure} failure was reported successful: {output[-1600:]}")
+        require((fixture.var / "pip-mirror").read_bytes() == b"http://127.0.0.1:9/simple\n",
+                f"{failure} failure replaced the original mirror")
+        require(not (fixture.var / "pip-mirror-1.8.0").exists(),
+                f"{failure} failure prematurely completed the migration")
         fixture.manager_identity()
         if failure == "preflight":
             require("哈希不匹配" in output, f"payload preflight failure was not reached: {output[-1600:]}")

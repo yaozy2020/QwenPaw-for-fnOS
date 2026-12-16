@@ -2,6 +2,14 @@ use std::{fs, io, path::Path};
 
 use crate::{install::atomic_write_0600, install::validate_secure_mirror};
 
+pub const TENCENT: &str = "https://mirrors.cloud.tencent.com/pypi/simple";
+
+// Only omission selects the saved preference. An empty string selects PyPI,
+// and null or other non-string inputs remain invalid on both transports.
+pub fn explicit<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    <String as serde::Deserialize>::deserialize(d).map(Some)
+}
+
 #[derive(Debug)]
 pub enum MirrorError {
     Invalid(String),
@@ -12,7 +20,7 @@ pub fn read(var_dir: &str) -> io::Result<String> {
     let path = Path::new(var_dir).join("pip-mirror");
     let contents = match fs::read_to_string(path) {
         Ok(contents) => contents,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(TENCENT.to_owned()),
         Err(error) => return Err(error),
     };
     Ok(contents
@@ -94,7 +102,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_mirror_reads_as_explicit_official_value_without_creating_a_file() {
+    fn missing_mirror_defaults_to_tencent_without_overriding_explicit_official() {
         let root =
             std::env::temp_dir().join(format!("qwenpaw-mirror-missing-{}", std::process::id()));
         let var = root.join("var");
@@ -103,8 +111,13 @@ mod tests {
         let (status, json) = get_json(var.to_str().unwrap());
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(status, 0);
-        assert_eq!(parsed["mirror"], "");
+        assert_eq!(
+            parsed["mirror"],
+            "https://mirrors.cloud.tencent.com/pypi/simple"
+        );
         assert!(!var.join("pip-mirror").exists());
+        write(var.to_str().unwrap(), "").unwrap();
+        assert_eq!(read(var.to_str().unwrap()).unwrap(), "");
         fs::remove_dir_all(root).unwrap();
     }
 }
