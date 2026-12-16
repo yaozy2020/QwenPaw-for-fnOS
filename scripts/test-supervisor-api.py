@@ -14,6 +14,8 @@ import time
 import urllib.error
 import urllib.request
 
+from fixture_env import supervisor_env
+
 ROOT = Path(__file__).resolve().parent.parent
 BIN = Path(
     os.environ.get(
@@ -169,10 +171,8 @@ class Fixture:
         self.binary = self.root / "app/bin/qwenpaw-supervisor"
         copied_sha256 = hashlib.sha256(self.binary.read_bytes()).hexdigest()
         assert copied_sha256 == binary_sha256, f"release binary changed during copy: {copied_sha256} != {binary_sha256}"
-        self.env = dict(os.environ, TRIM_PKGHOME=str(self.root / "home"), TRIM_PKGVAR=str(self.root / "var"), TRIM_PKGETC=str(self.root / "etc"), TRIM_DATA_SHARE_PATHS=str(self.root / "share"), TRIM_APPDEST=str(self.root / "app"), TRIM_SERVICE_PORT=str(self.port), SUPERVISOR_PORT=str(self.sup_port), SUPERVISOR_AUTOSTART="0", QWENPAW_WEB_PROXY_PORT="off", QWENPAW_PYTHON_BIN=str(self.python), QWENPAW_TEST_CONTROL=str(self.root), QWENPAW_SUP_URL=f"http://127.0.0.1:{self.sup_port}")
+        self.env = dict(supervisor_env(self.root / "home"), TRIM_PKGHOME=str(self.root / "home"), TRIM_PKGVAR=str(self.root / "var"), TRIM_PKGETC=str(self.root / "etc"), TRIM_DATA_SHARE_PATHS=str(self.root / "share"), TRIM_APPDEST=str(self.root / "app"), TRIM_SERVICE_PORT=str(self.port), SUPERVISOR_PORT=str(self.sup_port), SUPERVISOR_AUTOSTART="0", QWENPAW_WEB_PROXY_PORT="off", QWENPAW_PYTHON_BIN=str(self.python), QWENPAW_TEST_CONTROL=str(self.root), QWENPAW_SUP_URL=f"http://127.0.0.1:{self.sup_port}")
         self.env["QWENPAW_BASE_PATH_PATCH"] = str(ROOT / "patches" / f"qwenpaw-{(ROOT / 'patches/verified-version').read_text(encoding='ascii').strip()}-base-path")
-        self.env.pop("QWENPAW_CRASH_POINT", None)
-        self.env.pop("QWENPAW_ENABLE_CRASH_POINT", None)
         self.process = None
         self.process_identity = None
         self.last_exit_code = None

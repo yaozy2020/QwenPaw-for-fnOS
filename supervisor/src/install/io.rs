@@ -250,6 +250,7 @@ fn managed_tmp_name(name: &str) -> bool {
         "entry-login-default.v1",
         "fnos-init-token",
         "install.pid",
+        "install-project-dir",
         "kernel-uninstall.json",
         "kernel.pid",
         "pip-mirror",

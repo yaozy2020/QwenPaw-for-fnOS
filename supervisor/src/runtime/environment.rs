@@ -162,7 +162,9 @@ impl<'a> ToolEnvironment<'a> {
     fn apply(&self, command: &mut Command) {
         command
             .env("PATH", &self.path)
-            .env("VIRTUAL_ENV", self.venv);
+            .env_remove("VIRTUAL_ENV")
+            .env_remove("PYTHONHOME")
+            .env_remove("PYTHONPATH");
         if let Some(libraries) = &self.libraries {
             command.env("LD_LIBRARY_PATH", libraries);
         }

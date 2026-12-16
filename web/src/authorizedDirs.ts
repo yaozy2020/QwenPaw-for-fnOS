@@ -1,4 +1,5 @@
-import { fetchJson, readCsrfToken } from "./api.ts";
+import type { TrimApp } from "@trimjs/web-app";
+import { ApiClientError, fetchJson, readCsrfToken } from "./api.ts";
 import { t } from "./i18n.ts";
 
 export interface ProjectDirEntry {
@@ -24,6 +25,21 @@ export function buildAuthorizationUrl(origin: string, state: string, redirectUri
   return url.toString();
 }
 
+export class AppAuthorizationError extends Error {
+  constructor(code = "1003103") { super(t("authz.err.appAuth", { code })); }
+}
+
+function appAuthFailed(error: unknown): boolean {
+  const record = error && typeof error === "object" ? error as Record<string, unknown> : null;
+  return [error, record?.code, record?.msg, record?.message, record?.error].some(value =>
+    value === 1003103 || (typeof value === "string" && /(?:^|\D)1003103(?:\D|$)/.test(value)));
+}
+
+function authorizationFailure(error: string): Error {
+  if (appAuthFailed(error)) return new AppAuthorizationError();
+  return new Error(error === "access_denied" ? t("authz.err.denied", { code: error }) : error || t("authz.err.cancelled"));
+}
+
 export function parseAuthCallback(search: string, expectedState: string): AuthResult {
   const params = new URLSearchParams(search);
   const state = params.get("state") || "";
@@ -31,7 +47,7 @@ export function parseAuthCallback(search: string, expectedState: string): AuthRe
   const status = params.get("status") || "";
   const error = params.get("error") || "";
   const method = params.get("method") || "";
-  if (status !== "success") throw new Error(error || t("authz.err.cancelled"));
+  if (status !== "success" || error) throw authorizationFailure(error);
   const raw = params.get("path");
   if (!raw && (method === "authorizeUserFile" || method === "authorizeSharedFile")) {
     return { status, error, method, state, paths: [] };
@@ -53,7 +69,7 @@ function parseStructuredAuthResult(result: StructuredAuthResult | undefined, exp
   const status = result?.status || "";
   const error = result?.error || "";
   const method = result?.method || "";
-  if (status !== "success") throw new Error(error || t("authz.err.cancelled"));
+  if (status !== "success" || error) throw authorizationFailure(error);
   const paths = Array.isArray(result?.path)
     ? result.path.filter((path): path is string => typeof path === "string").map(normalizeProjectDir)
     : [];
@@ -109,14 +125,35 @@ function managementToken(): string {
   } catch { return ""; }
 }
 
-function upstreamRequest(path: string, init: RequestInit = {}) {
+export class WorkspaceUnavailable extends Error {
+  readonly saving: boolean;
+  constructor(saving: boolean) {
+    super(t(saving ? "authz.saveUnconfirmed" : "authz.unavailable"));
+    this.saving = saving;
+  }
+}
+
+async function upstreamRequest(path: string, init: RequestInit = {}) {
   const headers = new Headers(init.headers);
+  const saving = init.method === "PUT" || init.method === "DELETE";
   const token = upstreamToken();
   if (token) headers.set("Authorization", `Bearer ${token}`);
   if (init.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
-  return fetchJson<{ project_dirs?: unknown; detail?: unknown; message?: unknown } | null>(
-    `/app/qwenpaw/web/api${path}`, { ...init, headers }, 10_000,
-  );
+  try {
+    const response = await fetchJson<{ project_dirs?: unknown; detail?: unknown; message?: unknown } | null>(
+      `/app/qwenpaw/web/api${path}`, { ...init, headers }, 10_000,
+    );
+    if (response.status === 503 && !response.data?.detail && !response.data?.message) {
+      throw new WorkspaceUnavailable(saving);
+    }
+    return response;
+  } catch (error) {
+    // An unavailable Gateway can return a bare 503 for a workspace API request.
+    if (error instanceof ApiClientError && error.status === 503) {
+      throw new WorkspaceUnavailable(saving);
+    }
+    throw error;
+  }
 }
 
 function upstreamError(data: { detail?: unknown; message?: unknown } | null, fallback: string): Error {
@@ -152,6 +189,26 @@ async function saveProjectDirs(entries: ProjectDirEntry[]): Promise<void> {
   if (!ok) throw upstreamError(data, t("authz.err.saveFailed", { status }));
 }
 
+function grantPaths(raw: unknown): string[] {
+  if (!Array.isArray(raw)) throw new Error(t("authz.grantsUnavailable"));
+  // Upstream trims its values. Never turn a different folder ending in whitespace into a match.
+  const paths = raw.filter((path): path is string => typeof path === "string" && path.trim() === path)
+    .map(normalizeProjectDir).filter(path => path !== "/" && path.trim() === path);
+  return [...new Set(paths)];
+}
+
+export async function loadAvailableDirectories() {
+  const { ok, data } = await fetchJson<{
+    success?: boolean; paths?: unknown; startup?: unknown; confirm_startup?: boolean; issues?: unknown;
+  } | null>("/app/qwenpaw/api/authorized-dirs/available", { cache: "no-store" }, 6_000);
+  if (!ok || data?.success !== true) throw new Error(t("authz.grantsUnavailable"));
+  const paths = grantPaths(data.paths);
+  const startup = grantPaths(data.startup ?? []).filter(path => !paths.includes(path));
+  const issues = Array.isArray(data.issues) ? data.issues.filter((issue): issue is string =>
+    typeof issue === 'string' && /^(?:HTTP \d{3}|fnOS -?\d{1,10}|transport|response)$/.test(issue)) : [];
+  return { paths, startup, confirmStartup: data.confirm_startup === true, issues: [...new Set(issues)] };
+}
+
 export async function checkDirectory(path: string): Promise<DirectoryHealth> {
   const { ok, status, data } = await fetchJson<DirectoryHealth & { success?: boolean; message?: string; error?: string } | null>("/app/qwenpaw/api/authorized-dirs/check", {
     method: "POST",
@@ -172,8 +229,9 @@ export async function bindAuthorizedDirectory(path: string, onStage?: (stage: "r
   await saveProjectDirs(mergeProjectDirs(entries, path));
 }
 
-export async function unlinkAuthorizedDirectory(path: string): Promise<void> {
+export async function unlinkAuthorizedDirectory(path: string, beforeSave?: () => void): Promise<void> {
   const entries = await loadProjectDirs();
+  beforeSave?.();
   await saveProjectDirs(removeProjectDir(entries, path));
 }
 
@@ -197,6 +255,76 @@ function openAuthorizationPopup(): AuthSurface {
   };
 }
 
+function waitForHost<T>(request: Promise<T>, signal: AbortSignal, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  let abort: () => void;
+  const stop = new Promise<never>((_, reject) => {
+    abort = () => reject(new Error(t("authz.err.cancelled")));
+    timer = setTimeout(() => reject(new Error(t("authz.err.timeout"))), ms);
+    signal.addEventListener("abort", abort, { once: true });
+    if (signal.aborted) abort();
+  });
+  return Promise.race([request, stop]).finally(() => {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", abort);
+  });
+}
+
+function hostDirectory(response: unknown, path: string): string {
+  if (appAuthFailed(response)) throw new AppAuthorizationError();
+  if (!response || typeof response !== "object") throw new Error(t("authz.err.noResult"));
+  const { code, msg, data, error } = response as Record<string, unknown>;
+  if (code === 1003201) throw new Error(t("authz.err.adminOnly", { code }));
+  if (code === 1000002 || msg === "access_denied" || error === "access_denied") {
+    throw new Error(t("authz.err.denied", { code: typeof code === "number" && code !== 0 ? code : "access_denied" }));
+  }
+  if (typeof code !== "number" || error) throw new Error(t("authz.err.invalidFormat"));
+  if (code !== 0) {
+    const detail = typeof msg === "string" && msg.trim() ? msg : t("authz.err.notGranted");
+    throw new Error(`${detail} (${code})`);
+  }
+  // SDK 0.5.0 types reauthorization as boolean. fnOS also documents a path array.
+  if (path && data === true) return path;
+  if (data === false) throw new Error(t("authz.err.notGranted"));
+  if (!Array.isArray(data) || data.length !== 1 || typeof data[0] !== "string") {
+    throw new Error(t("authz.err.noResult"));
+  }
+  const selected = normalizeProjectDir(data[0]);
+  if (path && selected !== normalizeProjectDir(path)) throw new Error(t("authz.err.pathMismatch"));
+  return selected;
+}
+
+export async function requestDirectory(sdk: TrimApp, path: string, surface: AuthSurface, signal: AbortSignal): Promise<string> {
+  if (!sdk.isStandaloneWeb) {
+    // The Web SDK probes its parent for 1.5 s. A plain iframe may never finish ready().
+    const ready = await waitForHost(sdk.ready(), signal, sdk.isWeb ? 2000 : 5000).then(() => true, error => {
+      if (appAuthFailed(error)) throw new AppAuthorizationError();
+      return false;
+    });
+    if (signal.aborted) throw new Error(t("authz.err.cancelled"));
+    if (ready) {
+      let response: unknown;
+      try {
+        const request = path ? sdk.authorizeUserFile(path) : sdk.pickUserFile({ directory: true });
+        response = await waitForHost<unknown>(request, signal, 5 * 60 * 1000);
+      } catch (error) {
+        if (appAuthFailed(error)) throw new AppAuthorizationError();
+        const detail = error instanceof Error ? error.message : String(error);
+        if (detail.includes("requires appApi")) throw new Error(t("authz.err.hostUnavailable"));
+        throw authorizationFailure(detail);
+      }
+      return hostDirectory(response, path);
+    }
+    if (!sdk.isWeb) throw new Error(t("authz.err.hostUnavailable"));
+  }
+  // Only use the web route before a host picker has been invoked. Never retry a refusal.
+  const result = await authorizeDirectory(path, sdk.isStandaloneWeb ? undefined : surface);
+  if (path && result.paths.length && (result.paths.length !== 1 || result.paths[0] !== normalizeProjectDir(path))) {
+    throw new Error(t("authz.err.pathMismatch"));
+  }
+  return path || result.paths[0];
+}
+
 export async function authorizeDirectory(path = "", providedSurface?: AuthSurface): Promise<AuthResult> {
   const state = randomState();
   const url = buildAuthorizationUrl(window.location.origin, state, CALLBACK_PATH, path);
@@ -215,7 +343,7 @@ export async function authorizeDirectory(path = "", providedSurface?: AuthSurfac
       clearInterval(pollTimer);
       clearInterval(resultPollTimer);
       clearTimeout(timeout);
-      try { localStorage.removeItem(RESULT_KEY); } catch {}
+      clearStoredAuthorizationResult(state);
       surface.close();
       if (error) reject(error);
       else if (result) resolve(result);
@@ -301,8 +429,13 @@ export function readStoredAuthorizationResult(now = Date.now()): AuthResult | nu
   }
 }
 
-export function clearStoredAuthorizationResult(): void {
-  try { localStorage.removeItem(RESULT_KEY); } catch {}
+export function clearStoredAuthorizationResult(state: string): boolean {
+  try {
+    const stored = localStorage.getItem(RESULT_KEY);
+    if (!stored || JSON.parse(stored)?.state !== state) return false;
+    localStorage.removeItem(RESULT_KEY);
+    return true;
+  } catch { return false; }
 }
 
 export async function readAuthorizationResult(state: string): Promise<string> {

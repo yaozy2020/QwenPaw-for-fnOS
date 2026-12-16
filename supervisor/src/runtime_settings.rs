@@ -38,12 +38,18 @@ impl SettingsPatch {
 pub struct ApplyOutcome {
     pub result: Result<String, ManagementError>,
     pub notify_observers: bool,
+    pub invalidate_auth_cache: bool,
 }
 
-fn outcome(result: Result<String, ManagementError>, notify_observers: bool) -> ApplyOutcome {
+fn outcome(
+    result: Result<String, ManagementError>,
+    notify_observers: bool,
+    invalidate_auth_cache: bool,
+) -> ApplyOutcome {
     ApplyOutcome {
         result,
         notify_observers,
+        invalidate_auth_cache,
     }
 }
 
@@ -67,10 +73,10 @@ async fn spawn_healthy(core: &ManagementCore) -> Result<(), String> {
 
 pub async fn apply(core: &ManagementCore, patch: SettingsPatch) -> ApplyOutcome {
     if let Err(error) = patch.validate(core.supervisor_port) {
-        return outcome(Err(error), false);
+        return outcome(Err(error), false, false);
     }
     if patch.port.is_none() && patch.log_level.is_none() {
-        return outcome(Ok("配置未更改".into()), false);
+        return outcome(Ok("配置未更改".into()), false, false);
     }
 
     let old_port = core.kernel.port();
@@ -82,7 +88,7 @@ pub async fn apply(core: &ManagementCore, patch: SettingsPatch) -> ApplyOutcome 
         let kernel = Arc::clone(&core.kernel);
         match tokio::task::spawn_blocking(move || kernel.installed()).await {
             Ok(installed) => installed,
-            Err(error) => return outcome(Err(failed(error.to_string())), false),
+            Err(error) => return outcome(Err(failed(error.to_string())), false, false),
         }
     };
     let var = core.var_dir.clone();
@@ -93,8 +99,14 @@ pub async fn apply(core: &ManagementCore, patch: SettingsPatch) -> ApplyOutcome 
     .await
     {
         Ok(Ok(transaction)) => Arc::new(transaction),
-        Ok(Err(error)) => return outcome(Err(failed(format!("无法建立配置事务: {error}"))), false),
-        Err(error) => return outcome(Err(failed(error.to_string())), false),
+        Ok(Err(error)) => {
+            return outcome(
+                Err(failed(format!("无法建立配置事务: {error}"))),
+                false,
+                false,
+            )
+        }
+        Err(error) => return outcome(Err(failed(error.to_string())), false, false),
     };
 
     if restart {
@@ -104,12 +116,12 @@ pub async fn apply(core: &ManagementCore, patch: SettingsPatch) -> ApplyOutcome 
                 Ok(()) => error,
                 Err(rollback) => format!("{error}; 配置事务清理失败: {rollback}"),
             };
-            return outcome(Err(failed(message)), false);
+            return outcome(Err(failed(message)), false, true);
         }
     }
     core.kernel.set_port(new_port);
     if let Err(error) = core.kernel.set_log_level(&new_level) {
-        return outcome(Err(failed(error)), false);
+        return outcome(Err(failed(error)), false, restart);
     }
 
     let result = async {
@@ -190,7 +202,7 @@ pub async fn apply(core: &ManagementCore, patch: SettingsPatch) -> ApplyOutcome 
         }
     }
     .map_err(failed);
-    outcome(result, true)
+    outcome(result, true, restart)
 }
 
 #[cfg(test)]
@@ -221,9 +233,9 @@ mod tests {
         std::fs::create_dir_all(home.join("venv/bin")).unwrap();
         std::fs::create_dir_all(&var).unwrap();
         let script = if fail_start {
-            "#!/usr/bin/python3\nimport sys\nif sys.argv[1] == '-c': print('2.3.0'); sys.exit(0)\nsys.exit(1)\n"
+            "#!/usr/bin/python3\nimport sys\nif '-c' in sys.argv: print('2.3.0'); sys.exit(0)\nsys.exit(1)\n"
         } else {
-            "#!/usr/bin/python3\nimport sys, time\nif sys.argv[1] == '-c': print('2.3.0'); sys.exit(0)\ntime.sleep(3600)\n"
+            "#!/usr/bin/python3\nimport sys, time\nif '-c' in sys.argv: print('2.3.0'); sys.exit(0)\ntime.sleep(3600)\n"
         };
         let python = home.join("venv/bin/python3");
         std::fs::write(&python, script).unwrap();

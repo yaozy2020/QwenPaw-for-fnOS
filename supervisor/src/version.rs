@@ -455,15 +455,18 @@ mod tests {
         assert_eq!(beta_only.adapted_versions, ["2.3.1b3", "2.3.1b2"]);
         assert_eq!(beta_only.adapted_version, None);
         assert_eq!(beta_only.recommended_version, None);
-        mirror.insert("2.3.0.post1".into(), None);
+        mirror.insert("2.3.1".into(), None);
         let fresh = build_version_list(&mirror, "");
-        assert_eq!(fresh.recommended_version.as_deref(), Some("2.3.0.post1"));
-        assert_eq!(fresh.latest_stable, "2.3.0.post1");
+        assert_eq!(fresh.recommended_version.as_deref(), Some("2.3.1"));
+        assert_eq!(fresh.latest_stable, "2.3.1");
         for current in ["2.3.1b2", "2.3.1b3", "2.3.1"] {
             let installed = build_version_list(&mirror, current);
-            assert_eq!(installed.recommended_version, None);
-            assert_eq!(installed.adapted_version.as_deref(), Some("2.3.0.post1"));
+            assert_eq!(installed.recommended_version.as_deref(), Some("2.3.1"));
+            assert_eq!(installed.adapted_version.as_deref(), Some("2.3.1"));
         }
+        let newer = build_version_list(&mirror, "2.3.2");
+        assert_eq!(newer.recommended_version, None);
+        assert_eq!(newer.adapted_version.as_deref(), Some("2.3.1"));
     }
 
     #[test]
@@ -475,6 +478,7 @@ mod tests {
             "2.1.0b2".into(),
             "2.1.0".into(),
             "2.3.0.post1".into(),
+            "2.3.1".into(),
             "2.3.1b2".into(),
             "2.3.1b3".into(),
             "2.3.1b4".into(),
@@ -483,10 +487,13 @@ mod tests {
         assert!(res.success);
         assert_eq!(res.latest_stable, "2.10.0");
         assert_eq!(res.latest_beta, "2.3.1b4");
-        assert_eq!(res.recommended_version.as_deref(), Some("2.3.0.post1"));
+        assert_eq!(res.recommended_version.as_deref(), Some("2.3.1"));
         for item in &res.versions {
             if res.adapted_versions.contains(&item.version) {
-                assert_eq!(item.is_beta, item.version != "2.3.0.post1");
+                assert_eq!(
+                    item.is_beta,
+                    !matches!(item.version.as_str(), "2.3.0.post1" | "2.3.1")
+                );
             }
         }
         assert_eq!(
@@ -496,6 +503,7 @@ mod tests {
         assert_eq!(
             res.adapted_versions,
             vec![
+                "2.3.1".to_string(),
                 "2.3.1b3".to_string(),
                 "2.3.1b2".to_string(),
                 "2.3.0.post1".to_string()

@@ -2,7 +2,7 @@
 import type { AuthorizedDirsState } from '../authorizedDirsPanel';
 import { t } from '../i18n';
 defineProps<{ state: AuthorizedDirsState; backupAvailable: boolean }>();
-const emit = defineEmits<{ refresh: []; add: []; open: [path: string]; reauthorize: [path: string]; remove: [path: string]; backup: [] }>();
+const emit = defineEmits<{ refresh: []; add: []; bindAvailable: [path: string]; open: [path: string]; reauthorize: [path: string]; remove: [path: string]; backup: [] }>();
 </script>
 
 <template>
@@ -10,17 +10,16 @@ const emit = defineEmits<{ refresh: []; add: []; open: [path: string]; reauthori
     <div class="info-row">
       <span id="authorizedDirsTitle" class="info-label">{{ t('authz.workspaceDirs') }}</span>
       <div class="row-inline">
-        <button id="refreshAuthorizedDirsBtn" type="button" class="btn-outline btn-xs" :disabled="state.busy" @click="emit('refresh')">{{ t('authz.refresh') }}</button>
-        <button id="addAuthorizedDirBtn" type="button" class="btn-primary btn-xs" :disabled="state.busy" @click="emit('add')">{{ t('authz.addDir') }}</button>
+        <button id="refreshAuthorizedDirsBtn" type="button" class="btn-outline btn-xs" :disabled="state.busy || !!state.blockedReason" @click="emit('refresh')">{{ t('authz.refresh') }}</button>
+        <button id="addAuthorizedDirBtn" type="button" class="btn-primary btn-xs" :disabled="!state.canAdd" @click="emit('add')">{{ t('authz.addDir') }}</button>
       </div>
     </div>
-    <p class="section-subtitle">{{ t('authz.subtitle') }}</p>
-    <p id="authorizedDirsStatus" class="card-note" role="status" aria-live="polite" :data-error="state.error">{{ state.message }}</p>
-    <div id="authorizedDirsList" aria-live="polite">
-      <template v-if="state.listError">{{ state.listError }}</template>
-      <span v-else-if="state.entries === null" class="log-empty" role="status">{{ t('authz.loading') }}</span>
-      <span v-else-if="!state.entries.length" class="log-empty">{{ t('authz.empty') }}</span>
-      <div v-for="entry in state.listError ? [] : state.entries" :key="entry.path" class="info-row">
+    <p v-if="!state.blockedReason" class="section-subtitle">{{ t('authz.subtitle') }}</p>
+    <p id="authorizedDirsStatus" class="card-note" role="status" aria-live="polite" :data-error="state.error">{{ state.blockedReason || state.message }}</p>
+    <div v-if="!state.blockedReason" id="authorizedDirsList" aria-live="polite">
+      <span v-if="state.entries === null && !state.error && !state.message" class="log-empty" role="status">{{ t('authz.loading') }}</span>
+      <span v-else-if="state.entries?.length === 0" class="log-empty">{{ t('authz.empty') }}</span>
+      <div v-for="entry in state.entries" :key="entry.path" class="info-row">
         <span class="authorized-dir-value" :title="entry.path">{{ entry.label ? `${entry.label} · ${entry.path}` : entry.path }}</span>
         <div class="authorized-dir-actions">
           <button v-if="state.canOpen" type="button" class="btn-outline btn-xs" :disabled="state.busy" @click="emit('open', entry.path)">{{ t('authz.openDir') }}</button>
@@ -29,6 +28,27 @@ const emit = defineEmits<{ refresh: []; add: []; open: [path: string]; reauthori
         </div>
       </div>
     </div>
+    <div v-if="!state.blockedReason && state.available.length" id="availableDirsList">
+      <div class="section-label">{{ t('authz.available') }}</div>
+      <div v-for="path in state.available" :key="path" class="info-row">
+        <span class="authorized-dir-value" :title="path">{{ path }}</span>
+        <div class="authorized-dir-actions">
+          <button type="button" class="btn-primary btn-xs" :disabled="!state.canAdd" @click="emit('bindAvailable', path)">{{ t('authz.bindAvailable') }}</button>
+        </div>
+      </div>
+    </div>
+    <div v-if="!state.blockedReason && state.startup.length" id="startupDirsList">
+      <div class="section-label">{{ t('authz.startup') }}</div>
+      <p class="card-note">{{ t(state.confirmStartup ? 'authz.startupHint' : 'authz.startupBlocked') }}</p>
+      <div v-for="path in state.startup" :key="path" class="info-row">
+        <span class="authorized-dir-value" :title="path">{{ path }}</span>
+        <div v-if="state.confirmStartup" class="authorized-dir-actions">
+          <button type="button" class="btn-primary btn-xs" :disabled="!state.canAdd" @click="emit('bindAvailable', path)">{{ t('authz.confirmStartup') }}</button>
+        </div>
+      </div>
+    </div>
+    <p v-if="!state.blockedReason && state.grantIssue" class="card-note">{{ state.grantIssue }}</p>
+    <p v-else-if="!state.blockedReason && state.grantsUnavailable" class="card-note">{{ t('authz.grantsUnavailable') }}</p>
   </div>
   <div class="section-label">{{ t('authz.backupSection') }}</div>
   <div class="info-row">

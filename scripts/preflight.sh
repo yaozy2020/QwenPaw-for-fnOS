@@ -268,7 +268,11 @@ config_source = (root / "supervisor/src/config.rs").read_text(encoding="utf-8")
 service_source = (root / "supervisor/src/service.rs").read_text(encoding="utf-8")
 if 'join("bin/qwenpaw-supervisor")' not in config_source:
     failures.append("Config must pin the manager binary to the installed target/bin path")
-if "&cfg.supervisor_binary" not in service_source or "Command::new(expected_exe)" not in service_source:
+child_source = (root / "supervisor/src/child_process.rs").read_text(encoding="utf-8")
+if ("&cfg.supervisor_binary" not in service_source
+        or not re.search(r'child_process::service\(expected_exe\)\s*\.arg\("serve"\)', service_source)
+        or "command(executable, SERVICE_ENV)" not in child_source
+        or "Command::new(executable)" not in child_source):
     failures.append("service lifecycle must identify and spawn the configured target binary")
 if re.search(r'env::var(?:_os)?\(\s*"[^"]*(?:SUPERVISOR|MANAGER)[^"]*(?:BIN|PATH)', config_source):
     failures.append("Config must not accept a manager executable path override")

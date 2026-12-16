@@ -1,10 +1,10 @@
 # 当前交接：QwenPaw for fnOS
 
-更新于 2026-12-14。本文集中记录发布状态、当前送审物料和必要证据。现行行为见[管理契约](management-contract-inventory.md)，操作与验证纪律见 [AGENTS.md](../AGENTS.md) 和[架构与验证](management-refactor-plan.md)。
+更新于 2026-12-16。本文集中记录发布状态、当前送审物料和必要证据。现行行为见[管理契约](management-contract-inventory.md)，操作与验证纪律见 [AGENTS.md](../AGENTS.md) 和[架构与验证](management-refactor-plan.md)。
 
 ## 发布状态与日志规则
 
-以下状态由用户确认：
+发布记录沿用用户确认的状态，本地构建和验证单列。
 
 | 版本 | 状态 |
 |---|---|
@@ -15,10 +15,146 @@
 | 1.7.1 | 升级及异常启动整改验证，测试版 1.7.1-1 |
 | 1.7.2 | 已在本机构建正式签名包，尚未送审。前一轮真机验证使用 1.7.2-6 |
 | 1.7.3 | 已送审，审核结果待定。用户反馈真机环境注入验证通过，应用中心升级路径待确认 |
+| 1.7.4 | 已完成 2.3.1 适配并构建签名包，未送审 |
+| 1.7.5 | 开发验证阶段，安装向导可选工作目录，最低 fnOS 1.2.1200，未送审 |
+| 1.8.0 | 已在本机构建签名包并验签，含 1.7.4、1.7.5、管理层并发优化、环境隔离、控制台改进、目录绑定 503 修复、飞牛宿主直接授权和安装向导可选目录修复，未送审 |
 
 用户确认 1.6.8 更新已撤回。1.6.9 已合并到 `main`，提交 `d4cfec6` 的[六项 CI](https://github.com/yaozy2020/QwenPaw-for-fnOS/actions/runs/49005123787)通过，本地未生成正式签名包。1.7.0 的送审更新日志汇总 1.6.8–1.7.0。
 
 更新日志按实际发布批次：单版本只写本版；多个未发布版本一起发布时才累计这批变更，不重复已发布历史。现有 1.6.6 送审包在规则明确前生成，包内仍包含 1.6.0–1.6.6 累计日志；本次文档清理保留该不可变物料，不修改 manifest 或重签包，后续说明按新规则执行。
+
+## 1.8.0 虚拟 fnOS 生命周期验证（2026-12-16）
+
+- 本轮物料为 `build/validation/fnos-vm.p8JOF6xx/artifacts/fpk/qwenpaw-1.8.0-x86-debug.fpk`，60,952,664 字节，SHA-256 为 `23f6af8ef7f3f354f340cbfbef5e0c0ac9148d422c5e928450d7c10c72efd637`。当前工作树以 `FPK_MODE=debug` 构建，构建内审计及独立 `audit-fpk.sh` 均通过；两份包内监督者 SHA-256 均为 `ec8b1e1c1e570513fbb3f45ea14e097412e9df12ce75e3ecd59a1d743bac7121`。本包未签名。
+- 新建 QEMU/KVM 虚拟机，2 vCPU、4 GiB 内存、80 GB 系统盘及 40 GB 数据盘，Btrfs Basic。官方 fnOS 1.2.1202 ISO 按下载页 MD5 校验通过。虚拟机使用用户态 NAT 和宿主机回环转发，不连接真实 NAS 应用或用户数据。`clean-base` 与 `fpk-test-complete` 快照均已保留，最终虚拟机处于停止状态。
+- 真实应用中心安装 1.7.3 签名包及 Node.js 24.22.3、Python 3.12.4，随后通过 Gateway UI 实装 2.3.0.post1。创建原生账号和聊天哨兵后，经正式手动更新界面升级到本轮 1.8.0，应用中心、manifest 和两份程序摘要一致，原内核版本、账号、聊天、Gateway 和独立入口鉴权均保留。
+- 应用中心停止/启动及整机重启均恢复 `running` 和实际服务。带安装前备份升级至 2.3.1，精确 HTTP 版本与聊天读回通过；私有备份为应用用户所有的 0600 文件。环境自检识别受管 Python/pip/uv 与飞牛 Node.js，授权目录查询返回 200，内核进程的 `TRIM_*` 和 `wizard_*` 变量均为 0。独立入口匿名业务 API 返回 401，原生登录与 Bearer 校验通过。
+- 保留数据卸载后 target 和运行环境清理，配置、版本钉、缓存、日志及备份保留；重装 1.8.0 按原版本钉恢复 2.3.1 和聊天。受支持回退链为保留数据卸载 1.8.0、安装兼容该内核的 1.7.4 签名包、验证数据，再经正式更新界面升回 1.8.0，全部通过。
+- 完整删除使用 `wizard_keep_data=remove`，应用文件内容清除，飞牛仅保留空目录占位，无残留进程，依赖套件与范围外哨兵保留。随后全新安装 1.8.0 和 2.3.1，并创建全新的原生账号与聊天数据，最终状态为 `running`。
+- 阿里云低速下载阶段执行过一次应用中心停止/启动，首装恢复为未安装、空闲、`recovery_required=false` 且无 staging 遗留；换用腾讯云后安装成功。`appcenter-cli install-fpk` 对已有应用只返回已安装，未记作升级；正式升级均使用应用中心更新任务。
+- 证据、截图、ISO、FPK 与虚拟机磁盘位于 `build/validation/fnos-vm.p8JOF6xx/`。本轮是虚拟 fnOS 的真实应用中心生命周期验证，不代替新包签名、真实硬件、手机 App、外层 HTTPS、在线模型、语音或长稳验收。
+
+## 1.8.0 架构调整与飞牛平台核对
+
+- 进程发现与启停分开加锁，成功的空结果最多复用 2 秒。启停或端口改变后丢弃旧扫描，发现失败保留进程身份。鉴权展示缓存封装代次、等待和失效，同值保存不再丢掉有效探测。公网转发继续实时检查。
+- 测试工具由 `api/mod.rs` 归并到 `api/test_support.rs`，保留端口预留与清理逻辑。安装前备份显式设置并核验 0600，权限设置失败也清理本次临时文件。
+- [飞牛更新日志](https://developer.fnnas.com/docs/update-log/)确认 fnpack 1.3.4、fnOS 1.2.1200 的多端口及向导变量和 `TRIM_SYS_TIMEZONE`，飞牛 App 1.36.0 起可配置 `feature.app`。本版沿用统一网关双入口，未新增移动容器配置。依据 [Manifest 端口规则](https://developer.fnnas.com/docs/core-concepts/manifest/)保留 `checkport=false`，不声明固定 `service_port`，避免平台预检阻断自动避让。
+- [用户向导字段表](https://developer.fnnas.com/docs/core-concepts/wizard/)仍未列出 `file`。既有本机语法证据见下节。[环境变量](https://developer.fnnas.com/docs/core-concepts/environment-variables/)明确区分 `TRIM_DATA_SHARE_PATHS` 和 `TRIM_DATA_ACCESSIBLE_PATHS`。安装回调、初始化和控制台复查按两类范围核验，缺失共享根时仍回退到应用数据目录的父目录。选择动作本身不授予权限。真机反馈只确认选择文件夹后触发范围错误，具体回传格式、授权范围和 ACL 仍待复测。
+
+### 1.8.0 安装和升级后的首次目录授权（当前本地签名包）
+
+- 交付 `build/validation/release-1.8.0-signed-lifecycle/qwenpaw-1.8.0-x86.fpk`，61,081,525 字节，SHA-256 为 `52ada1c16d9fb1c6ff731ee8d5e63fd3bbcdef77b747812329a24529cc0a73b4`。fnpack 1.3.4，本机签名、构建内审计、独立 RSA-SHA256 验签和摘要校验通过。与 `signed-grants-final` 对照，2,177 个普通文件路径与权限一致，变更限于 `manifest`、授权回调页、首页和两种压缩副本、两份监督者。两份监督者 SHA-256 均为 `6b3f67183af7c99cba64b8f3575a621da7fb1ee1585f83671695ce75d9b9e10a`。
+- fnOS 1.2.1202 独立覆盖盘复现旧 `signed-grants-final` 的问题。飞牛应用设置已有读写授权，控制台目录接口外层 HTTP 200，但两个飞牛查询都返回 HTTP 401，选择器报 1003103。等任务结束，在飞牛应用中心停用再启用 QwenPaw，查询、手动绑定和重载恢复。应用中心拒绝同号直接覆盖。仅改安装交接的 `signed-start` 验证了重装，但从 1.7.4 正式更新仍复现 401，不作交付。
+- 修复安装和升级回调提前启动的管理服务沿用到正式运行的问题。完成原有事务后按实例身份停止临时服务，由飞牛正式启动。保留数据重装时在正常自启动前复查向导选择，空外壳延至首次部署。遵循[飞牛调用方式](https://developer.fnnas.com/api/calling/)，未读取或留存平台鉴权值做对比，不能据此推断平台内部凭据变更细节。
+- 最终包实测从 1.7.4 签名包经应用中心更新至 1.8.0，内核保持 2.3.1，两个原工作区记录保留。首次授权查询无错误，系统选择器选取「蜡笔小新」后实时列表读回对应路径。随后保留数据重装，在向导选择「终版向导」，自动启动后工作区已有三项。移除新增绑定后可从「飞牛已授权，尚未绑定」直接绑定，选择器重选无重复，重载后仍有三项。两条路径均未手动停启。保留工作区记录不代表飞牛在卸载后保留了所有旧授权。
+- 最终签名包目录内的 `verify-wizard.log`、`verify-grants.log`、`mobile-signed-smoke.log`、`web-signed-smoke.log`、`paired-signed.log` 共 43 项通过，授权接口与工作区联测使用测试替身。另有升级筛选 44 项，首次 43 项通过，1 项受隔离目录的 Unix Socket 路径长度限制，使用隔离挂载内的短目录重跑原用例通过，见 `callback-upgrades.log` 和 `upgrade-short-root.log`。前端 342 项无跳过，类型检查通过。相关 Rust 59 项含补齐进程条件后单独通过的 1 项，升级调整后复测受影响的 37 项，格式和严格 Clippy 通过。源码测试日志在 `build/validation/grants.TkQJ1Yf7/handoff/`。
+
+- 从 `clean-base` 单独导出新副本后，经应用中心安装依赖及最终签名包，安装向导选择「我的文件 / 蜡笔小新」，以默认腾讯云镜像实际部署 2.3.1。首次打开「授权与备份」已绑定 `/vol1/1000/蜡笔小新`，实时查询返回同一路径且 `issues=[]`。系统选择器重选、重载后仍只有一项。三种路径的 Gateway 首页摘要均与包内首页一致。
+- 证据在 `build/validation/fpk-vm.AeMP8XoF/`，包括 `baseline-174.png`、`final-upgrade.png`、`final-picker-upgrade.png`、`final-retained.png`、`final-reload.png`、`clean-wizard.png`、`clean-autobind.png` 和 `clean-reload.png`。`logs/final-*.txt` 和 `logs/clean-*.txt` 是界面读回与最近三次授权响应，跨版本切换时以末项为准。测试浏览器与两台副本均已关闭，仅清理本次创建的临时测试盘，原虚拟机与快照未变更。上述自动化实测在虚拟 fnOS 桌面完成，未覆盖托管 CI、外层 HTTPS、在线模型、语音及长期稳定性。未送审或发布。
+- 2026-12-16 用户在飞牛手机 App 反馈，重装最新包后已能正确显示授权目录。截图中「授权与备份」列出 4 个已绑定目录，包含此前缺失的「蜡笔小新」，并显示「目录已绑定到工作区」。本次确认重装后的目录显示与绑定结果，未区分向导自动绑定和手动绑定，也未验证手机端直接升级。
+
+### 1.7.3 商店版到 1.8.0 原地升级复测（应用中心入口阻断）
+
+- 2026-12-16 在 fnOS 1.2.1202 的 `clean-base` 独立副本中，从应用中心安装开发者 yao2020 的正式 1.7.3，默认阿里云源部署内核 `2.3.0.post1`。应用中心详情仅显示已安装 1.7.3，没有可用的更新入口。
+- 旧版从控制台选择个人目录「蜡笔小新」返回 `access_denied`。通过飞牛「应用设置 → 可访问文件」显式添加该目录读写权限后再次选择，仍返回 `access_denied`。
+- 对现有商店安装使用本地最终签名包 `build/validation/release-1.8.0-signed-lifecycle/qwenpaw-1.8.0-x86.fpk`（SHA-256 `52ada1c16d9fb1c6ff731ee8d5e63fd3bbcdef77b747812329a24529cc0a73b4`）执行应用中心手动安装时，平台提示「请先卸载应用中心版本的 QwenPaw 后再进行手动安装」。没有卸载原版；因此此轮未执行 1.7.3→1.8.0 原地升级，也没有升级后的功能读回结果。需待应用中心提供该目标版本的正常更新入口后重测。
+- 隔离测试虚拟机已正常关机，原始虚拟机与快照未变。截图、交互读回和包摘要保存在 `build/validation/store173.lR0eD55I/`，主要证据为 `installed-173.png`、`installed-update-entry.png`、`before-picker.png`、`before-granted.png`、`upload-state.png`、`store-search-qwenpaw.png` 与 `logs/flow-22.txt`、`logs/flow-28.txt`、`logs/flow-35.txt`。
+
+### 1.8.0 个人授权查询与启动目录记录（历史签名包，保留对照）
+
+- `build/validation/release-1.8.0-signed-grants-final/qwenpaw-1.8.0-x86.fpk` 共 61,078,503 字节，SHA-256 为 `b93403fc71549e663cfff7f28a556a672e3d48539dfa88cd7bbae1ab118bab85`。沿用原签名证书和 fnpack 1.3.4。构建和独立审计均通过 RSA-SHA256 验签及摘要校验。与下方 `signed-bind` 对照，2,177 个普通文件路径和权限一致，内容变更限于两份监督者、`manifest`、控制台首页和两种压缩副本、授权回调页。两份监督者 SHA-256 均为 `662a80fb96553db1634d40b7701148dd044fb615ea5cef17599aa018dd4ff219`。临时 `signed-grants` 仅用于文案校对，`signed-grants-final` 已由上面的 `signed-lifecycle` 取代。
+- 旧包在本机接口持续 503 时无法列出启动时已授权的目录，隔离复现见 `build/validation/grants.TkQJ1Yf7/paired-old.log`。新包在已验证的管理员网关下同时查询共享授权及当前用户授权。共享查询失败时单独显示仍可读写的启动记录，临时故障时经明确确认再复查。成功的空列表优先，明确拒绝时不从启动记录写入。[飞牛 1003103](https://developer.fnnas.com/api/error-codes/) 表示应用权限校验失败。选择器失败不自动重试，页面保留旧绑定。真实设备上查询失败和选择器报错是否同因仍待验证。
+- `build/validation/grants.TkQJ1Yf7/` 留有构建输入摘要和测试日志。定向 Rust 159 项中首次 157 项通过，另外两项按隔离短路径和网关身份要求分别复测通过。另在源码副本验证 Gateway 传入当前用户 UID、共享为空而个人目录可见。严格前端 341 项通过，无跳过。类型、格式、严格 Clippy、预检、严格 lint 和审计清单检查通过。包含工作树中已有的 Python 环境隔离调整，字节一致的监督者通过本机虚拟环境契约测试，详见 `build/validation/release-1.8.0-signed-grants/venv-contract.log`。
+- 最终包隔离验证共 41 项，覆盖安装向导 9 项、模拟授权及保留配置 4 项、双语页面 14 项、包内页面与监督者联测 14 项。证据在最终签名包目录的 `verify-wizard.log`、`verify-grants.log`、`mobile-signed-smoke.log`、`web-signed-smoke.log`、`paired-signed.log`。飞牛授权和工作区接口使用测试替身。未在真实 NAS 或手机 App 验收本签名包，未送审或发布。
+
+### 1.8.0 已授权目录绑定复查（历史签名包，保留对照）
+
+- `build/validation/release-1.8.0-signed-bind/qwenpaw-1.8.0-x86.fpk` 共 61,064,961 字节，SHA-256 为 `0102780688ef020e371477f6105ae5e48c5da6bbfc62f4f0a518117e85c2891c`。沿用原证书和 fnpack 1.3.4。独立审计、RSA-SHA256 验签和摘要检查通过。与下方 `signed-folders` 包相比，2,177 个普通文件的路径和权限一致，变化限于两份监督者、`manifest`、控制台首页与两种压缩副本。包内监督者 SHA-256 为 `c0c6e056cae262d9fc3ba0659565fa94f5fea2457a6d6d66ab4ffe0c4aeb7349`。
+- 真机截图确认上一包能列出未绑定目录，点击绑定后在保存前的 `/authorized-dirs/check` 收到范围错误。在隔离环境中让授权查询第二次返回 503，或模拟转发的路径内容发生变化，旧包均出现同样的提示。真实设备的触发原因仍未确认。新包在点击时复查同一份可读写目录列表，精确匹配后才合并写回。查询短暂故障限再读一次，明确撤权和拒绝不重试，有实时授权接口时查询失败不采用旧快照。无平台令牌时仍支持环境授权路径。保留腾讯云默认源和原有配置。
+- `build/validation/bind.7A0w151l/` 留有旧包对照及源码验证记录。定向 Rust 36 项、严格前端 337 项通过。类型检查、Rust 格式、严格 Clippy、预检、严格 lint 和审计清单检查通过。签名包隔离验证包括 9 项安装向导、4 项模拟本机授权、14 项中英文页面及 9 项包内页面与监督者联测。联测使用实际管理接口和临时文件夹，飞牛服务和工作区接口由测试程序模拟。覆盖保留两项后追加第三项并重新加载、短暂或持续 503、撤权、只读、拒绝、空格差异和环境授权。证据见签名目录的 `paired-signed.log`、`verify-wizard.log`、`verify-grants.log`、`mobile-signed-smoke.log` 与 `web-signed-smoke.log`。尚未在真实 fnOS 设备上复测本包，未送审或发布。
+
+### 1.8.0 飞牛授权目录与腾讯源（历史签名包，保留对照）
+
+- `build/validation/release-1.8.0-signed-folders/qwenpaw-1.8.0-x86.fpk` 共 61,064,482 字节，SHA-256 为 `1ee6c71eab129842b6d6b9fd2ce795ba09fe3e493a07e265797c63cd6a669e98`。沿用原证书和官方 Linux amd64 fnpack 1.3.4，独立审计、RSA-SHA256 验签和摘要检查通过。展开后 2,177 个普通文件路径和权限不变，变化限于两份监督者、`manifest`、安装和升级向导、控制台首页及两种压缩副本。见同目录 `build-signed.log`、`audit-signed.log` 和 `compare-signed.log`。
+- 真机反馈确认安装向导所选文件夹出现在飞牛「可访问文件」中，获读写权限，控制台仍显示两个原有工作目录。上版仅显示内核绑定列表，回调时授权尚未就绪会丢弃选择。截图未提供向导值编码和授权生效时间。现保留可解析的外部目录选择，在初始化时按[飞牛共享授权查询](https://developer.fnnas.com/api/authorization/shared-access/)及实际权限复查。未取得实时列表时可用平台授权变量。控制台可直接绑定已授权的可读写目录。升级不会猜测旧选择，不批量导入或自动重新绑定。新安装默认腾讯云，已有源沿用。
+- `build/validation/sync.icyFJzKe/` 保留源码验证记录。定向 Rust 39 项、严格前端 337 项通过。类型检查、Rust 格式、全目标严格 Clippy、预检、严格 lint 和清单检查通过。包内监督者 SHA-256 为 `807ee7e3f16262ac636bee6bdb4e32b06bee751352fa33e720eeffec75b7d2c1`。隔离回调 9 项、模拟本机飞牛接口 4 项、360 px Chromium 包内中英文页面 14 项通过。涵盖授权和权限延后生效、撤权、已保存源和旧目录保留、默认镜像落盘、直接绑定、拒绝、取消和 503。见 `verify-wizard.log`、`verify-grants.log`、`mobile-signed-smoke.log` 和 `web-signed-smoke.log`。未在真实飞牛 App、NAS 或腾讯云镜像上完成验收，未送审或发布。
+
+### 1.8.0 安装向导修正版（历史签名包，保留对照）
+
+- `build/validation/release-1.8.0-signed-wizardfix/qwenpaw-1.8.0-x86.fpk` 共 61,042,279 字节，SHA-256 为 `c741395f6a90416fc7c9dee19c3f6e01f50974dc25ee61f5d4e8c0816e565838`。与上版同名，按目录和摘要区分。官方 Linux amd64 fnpack 1.3.4 签名，独立审计、RSA-SHA256 验签及摘要检查通过。证书与上版一致。展开后 2,177 个普通文件的路径与权限不变，仅两份监督者、`manifest`、`wizard/install`、控制台首页及两种压缩副本有变化。详见 `build-signed.log`、`audit-signed.log`、`compare-signed.log`。
+- 在上版宿主授权包的回调中复现「目录不在允许的数据共享范围」。传入有效用户授权根和不传时均返回 1。1.8.0 本次修订新增 `TRIM_DATA_ACCESSIBLE_PATHS` 作为管理服务接收的第七项平台变量，内核仍不继承。未通过范围或读写检查的可选目录不绑定，清除旧暂存并记录提示，应用继续安装。控制台「授权与备份」说明如何补授权。保留此前 503 及宿主授权修复。
+- `build/validation/wizard.sLyj9UsB` 下保留本轮源码测试证据。定向 Rust 11 项、普通 release 平台回调 16 项和严格前端 335 项通过。首次只读场景所在卷在 0550 下仍允许实际写入，已增加前置检查，并用独立用户、PID、挂载及网络命名空间和满足容量预检的临时卷验证。Rust 格式、全目标严格 Clippy、前端类型检查、预检、严格 lint、审计清单和差异空白检查通过。
+- 从本包提取未改写的 `cmd/install_callback` 和监督者（SHA-256 为 `ef02b4b05853e0199b8b7dcb872460a24d11def6022ec877ac678391f4ddd568`）。隔离环境搭配测试运行时，向导 8 项均通过，覆盖已授权、越界、授权缺失、只读、部署前撤权、合并旧配置、首次部署和升级保留选择。包内首页在 360 px Chromium 模拟手机 SDK、Web 和中英文提示 12 项通过。见 `verify-wizard.log`、`mobile-signed-smoke.log` 和 `web-signed-smoke.log`。未在真机安装本包，未送审或发布。
+
+### 1.8.0 宿主授权修正版（历史签名包，保留对照）
+
+- 宿主授权修正版 `build/validation/release-1.8.0-signed-hostauth/qwenpaw-1.8.0-x86.fpk` 共 61,039,240 字节，SHA-256 为 `16eb1ce181c9325bf1131e5cceb902d0026343d485508b6a5cb9144c2b5502cd`。基于 `2692c0d` 和本地未提交修改，保留此前目录 503 修正，增加飞牛 App 和桌面 SDK 直接授权。与前一包同版本同文件名，按目录和摘要区分。
+- 官方 Linux amd64 fnpack 1.3.4 签名，包内审计、独立审计及 RSA-SHA256 验签通过，证书 DER SHA-256 为 `8ec4ab4ca2869f5c77318376b3c55036daa7e963b92c70108bdabba52b804838`，与本机证书、前一包一致。见 `build-signed.log`、`audit-signed.log` 和 `compare-signed.log`。对比目录修正版，排除签名元数据并展开 `app.tgz` 后 2,177 个普通文件的路径和权限一致，仅 `manifest`、管理台首页及两种压缩副本、`auth-callback.html` 有变化。
+- 使用包内首页在 360 px Chromium 模拟移动端 SDK 和 Web 接口。中英文选择、重新授权、拒绝和空结果 6 项通过，另有中英文未安装、停止和空 503 共 6 项通过。见 `mobile-signed-smoke.log` 和 `web-signed-smoke.log`。当前修正版未在真实 App、fnOS 或 Gateway 验收，未送审或发布。
+
+### 1.8.0 目录修正版（前一签名包，保留对照）
+
+- 目录修正版 `build/validation/release-1.8.0-signed-dirfix/qwenpaw-1.8.0-x86.fpk` 共 61,039,034 字节，SHA-256 为 `4566e28b5c0f0fff69c26058be3ad9ea163a73245ebeb6f75c3e204275d02d6a`。基于 `2692c0d` 和本地未提交修改，含下文目录绑定 503 修正与中英文提示。文件名与前一包相同，按目录和摘要区分。使用官方 Linux amd64 fnpack 1.3.4，保留原始签名包、`.sha256` 和 `.fnpack.json`。
+- 构建内审计及独立签名包审计均通过。RSA-SHA256 验签通过，证书 DER SHA-256 为 `8ec4ab4ca2869f5c77318376b3c55036daa7e963b92c70108bdabba52b804838`，与本机证书和前一签名包一致。见同目录 `build-signed.log` 和 `audit-signed.log`。
+- 与前一签名包逐项对比，展开 `app.tgz` 并排除签名元数据后，2,177 个普通文件的路径和权限一致。仅 `manifest` 更新说明及归档校验值、管理台 `index.html` 及其 gzip 和 Brotli 副本变化。两份监督者、四版补丁、向导和桌面入口均未改变。见 `compare-signed.log`。
+- 直接使用新包解出的管理台首页，在 360 px Chromium 中模拟接口，中文和英文的未安装、已停止、运行时选目录遇空 503 共 6 项通过。前两种状态未请求目录接口，第三种刷新后只读取列表。见 `web-signed-smoke.log`。未在真实 fnOS、手机或 Gateway 上验收，未送审或发布。
+
+### 1.8.0 文案修正版（历史签名包，保留对照）
+
+- `build/validation/release-1.8.0-signed-copyfix/qwenpaw-1.8.0-x86.fpk` 共 61,035,126 字节，SHA-256 为 `69299ab80ea9c0a45ce517ff7e6e4d5c8acd6502f044ddf2c8fbe6c455d7ccd8`。基于 `2692c0d` 及本地未提交修改，使用官方 Linux amd64 fnpack 1.3.4，保留签名后原始字节。同目录的 `.sha256` 和 `.fnpack.json` 已核对。
+- 构建内审计和独立 `FPK_MODE=signed` 审计均通过。RSA-SHA256 验签通过，证书 DER SHA-256 为 `8ec4ab4ca2869f5c77318376b3c55036daa7e963b92c70108bdabba52b804838`，与本机指定证书和 1.7.4 签名包一致。已核对四版补丁、目录向导、桌面双入口及两份静态监督者。详见 `build-signed.log` 和 `audit-signed.log`。
+- 对比下文环境修正版，分别核验 `app.tgz` 校验值，排除签名元数据并展开归档后，2,177 个普通文件路径和权限一致。仅 `manifest` 更新说明、管理台首页及其 gzip 和 Brotli 副本有变化。首页逐项比对后仅两条中英文 FAQ 有变化，明确两个 Beta 可手动选择，不推荐、不预选。两份监督者 SHA-256 均为 `4ea14ebf11616c8f4b74b0e2b2093b2190808cd4d4407ec52f5ff2148529c54f`。详见 `compare-signed.log`。
+- 反代状态读取失败可重试，日志支持级别筛选，无日志和筛选结果为空时分别提示。修订后管理台严格测试 321 项通过，无跳过，使用 Playwright Chromium 1194 headless shell。类型检查、前端构建、版本同步检查、preflight、严格 lint、审计清单检查和差异空白检查通过。
+- 下文的隔离回调、API 和安装回归使用环境修正版。此签名包未在真实 fnOS 应用中心安装、升级或卸载，未复测 Gateway 端到端、手机或外层 HTTPS。证书注销状态、账号和应用归属待平台联网核验。未送审或发布。
+
+### 手机目录授权 access_denied 反馈
+
+- 用户报告安装新版后，在飞牛 App 的「飞牛目录授权」页收到 `access_denied`。前一包的 `micro_app` 与 `trim.file.userAccess` 已声明。截图显示网页授权未完成，无法判定具体账号、目录或平台拒绝原因。它发生在所选目录提交至工作区之前。
+- 对照飞牛[调用方式](https://developer.fnnas.com/api/calling/)与[用户个人授权](https://developer.fnnas.com/api/authorization/user-access/)，复现移动端 SDK 已就绪时旧页面仍打开网页授权。修订后移动端与就绪的桌面宿主调用 `pickUserFile` 和 `authorizeUserFile`。保留独立网页授权及无宿主的内嵌页兼容，拒绝后不自动重试。未增加权限范围。
+- `build/validation/dir-auth.Pqr8MNG4/` 保留复现及回归记录。模拟 Flutter、桌面及网页回调，新增 5 项测试。完整前端测试 335 项通过、无跳过，类型检查、严格 lint 和清单检查通过。需真机记录 App 和 fnOS 版本、账号类型、新增或重新授权、是否出现选择器及错误码，无需提供私人路径。
+
+### 目录绑定 503 反馈（已纳入 1.8.0 目录修正版）
+
+- 反馈描述先安装内核失败，再授权目录并看到两条相同的非 JSON 503。缺少版本、下载源、安装错误和输出，无法归因首次安装失败。普通安装无需先授权个人目录。安装向导可选共享工作目录的校验与管理台绑定分开。
+- 在 Chromium 中模拟工作区接口返回空 503，复现了重复报错。修订后，管理台在内核运行前提示下一步，不读取项目列表或打开目录选择器。运行中遇到无详情的 503 只提示一次。保存结果不明时引导刷新核对，保留上游给出的具体错误。内核变化后丢弃旧列表，恢复授权只处理页面加载时已存在且仍有效的回调，在提交前清除匹配项。
+- `build/validation/dir503.66ULK5TZ/` 保留复现、复测、360 px 中英文截图及隔离构建。严格前端测试 330 项通过，零跳过。类型检查、隔离前端构建、审计清单、preflight 和严格 lint 通过。ShellCheck 下载超时后使用工作区缓存中与脚本锁定哈希一致的 0.10.0。源码验证完成后另行构建上方 1.8.0 目录修正版，前一签名包的 SHA-256 复核一致。
+
+### 1.8.0 回调环境修正版（未签名对照包）
+
+- 使用 `build/validation/release-1.8.0-envfix/qwenpaw-1.8.0-x86-debug.fpk`，共 60,921,562 字节，SHA256 为 `f2f6791e5552cfd4dc4297804ccfed3eacb09ec1494020b487d244b048c1406a`。同目录的 `.sha256` 和 `.fnpack.json` 已核对。版本仍为 1.8.0，使用官方 fnpack 1.3.4 无签名构建。下节初版仅留作对照。
+- 用户反馈 1.7.2 升级到 1.7.3 后 Shell 中出现 `TRIM_APP_STATUS=UPGRADE` 等变量。本地在初版 1.8.0 模拟环境复现两条路径。普通安装测试继承宿主升级状态，误入升级预检。显式升级从回调经服务、模拟内核向 `/bin/sh` 传递了 13 项平台和向导变量。复现记录见 `build/validation/arch.KwWXC0IA/trim-before.log` 和 `upgrade-inherit-before.log`。无法据此归因既有父 Shell 或独立 SSH 会话。
+- `child_process.rs` 按子进程用途限制环境继承，保留回调本身的升级与卸载判断。管理服务接收平台目录、授权范围和端口参数，本次新增 `TRIM_API_TOKEN` 仅用于本机授权查询，受管程序不继承 `TRIM_*`、`wizard_*`。已经运行的进程需重新启动才会获得新环境。平台回调和管理 API 测试使用独立环境，清理时用工作目录、venv、HOME 和测试目录识别内核，保留 PID、启动时间与可执行文件核验。
+- 通过预检、严格 lint、构建内及独立 FPK 审计，核对版本、目录向导、双入口及控制台。包内 `cmd` 和 `app/bin` 两份监督者 SHA256 均为 `4ea14ebf11616c8f4b74b0e2b2093b2190808cd4d4407ec52f5ff2148529c54f`。搭配普通测试运行时 `51c5e7f776e72999ec30280dc47b2bacf8bf818a6e67709afffe68c93dcd26b7`，向宿主测试环境注入模拟升级状态、日志、向导和未知变量，在隔离 PID、网络及挂载下通过平台回调 83 项、管理 API 14 组。显式升级后服务保留 6 项，模拟内核及其真实子 Shell 各 0 项。记录见 `build/validation/envfix.HAm785Up/` 中的 `package-platform.log`、`package-api.log` 和 `package-inherit.log`。
+- 本次 1.8.0 源码通过全目标严格 Clippy、主程序 511 项和测试运行时 15 项 Rust 测试。普通 release 监督者 `f513d76d5b57473792a7230dbfb622b87b6d86fccda07f06cf705ad81f84f6fc` 通过生命周期竞争（120 次并发 CLI 调用）和配置回调。独立 test-hooks 监督者 `d2b44189da247f4eb14c69bdad6693582f9ca03c36a6c74b236fef52e6d507e0` 通过 7 个 SIGKILL 事务恢复场景，仅用于测试。
+- 包内监督者通过离线真实 venv 与 pip 回归。测试 wheel 的 init/app 和 uv 测试适配器在检测到平台或向导变量时会直接报错。另以真实 uv 验证 2.3.1、2.3.0.post1、2.3.1b2、2.3.1b3 四组锁定安装场景，每组覆盖两轮安装、缓存异常拒绝和环境恢复。日志为 `package-runtime-venv-contract.log` 和 `package-locked-install.log`。测试使用本地索引和测试载荷。
+- 未操作真实 NAS 服务和用户数据，未进行真机升级、Gateway 浏览器端到端复测、签名或送审。初版记录中的浏览器测试限制仍适用。
+
+### 1.8.0 初版交付物和验证范围（已由上节修正版取代）
+
+- `build/validation/release-1.8.0/qwenpaw-1.8.0-x86-debug.fpk` 共 60,919,025 字节。SHA256 为 `3bdb9321ad541c39d4e88f08a0fecb1363ec189c7a9adfa32c386314d8d064ec`。同目录保留 `.sha256` 与 `.fnpack.json`。官方 Linux amd64 fnpack 1.3.4 的 SHA256 为 `f1c8579c161b4dea79cbe193343a32a52b238a77312c73ade7672880408a0269`。使用 `FPK_MODE=debug` 和 `--nosign`，仅供本地验证。
+- `manifest`、README、Cargo 和锁文件版本一致。预检、严格 lint、生成清单、构建内审计、独立 `audit-fpk.sh` 和 SHA256 旁车回读均通过。核对包内目录控件、双入口、回调和控制台版本徽标，HTML 与构建输出逐字节相同。`cmd` 和 `app/bin` 中的监督者与 musl release 一致，SHA256 为 `99d5c256d35cd11089abf079b58d1e4a2ec7feac4b387ca5f51919af8c8fe75d`。
+- 1.7.5 阶段通过 Rust fmt 和严格 Clippy。主程序同一测试文件分环境运行，普通 UID 离线容器 509 项、独立用户命名空间身份用例 2 项，合计 511 项。另有测试运行时 15 项。Web 类型检查、构建和严格测试 321 项通过，无跳过。浏览器用 Playwright Chromium 1194 headless shell。
+- 1.8.0 取包内监督者配合 1.7.5 普通 release 测试运行时，后者 SHA256 为 `0b1b082a061dbbc9d8766ccf7e673e8d986b7875947e3d1fb75466589c2f7af1`。在隔离 PID、网络及挂载下以普通用户运行，临时文件系统上限为 9 GiB。管理 API 14 组和平台回调 83 项全部通过，包含首次部署、保留数据合并工作目录、启动前拒绝越界目录、配置恢复和进程清理。证据为 `complete-api.log` 和 `complete-platform.log`。这些回调使用模拟平台目录与测试运行时，未操作真实 NAS 服务。
+- 对回环 `/status` 启用 JSON 校验，16 个并发客户端，每轮 200 次，间隔 1.2 秒，共 6 轮。内核运行和停止各 1,200 次，均为 HTTP 200，P50 / P95 / P99 各为 3 / 4 / 5 毫秒。该结果来自测试运行时，无旧版对照，不推算真机提升比例。
+- 1.7.5 的 Chromium Gateway 端到端启动在切换测试目录属主时返回 `EINVAL`，单 UID 映射不支持测试所需的 UID 1000，未执行页面断言。WebKit 未运行。尚未进行本次 FPK 的真机安装、桌面及 App 验收、签名、送审或发布。构建与测试记录保留在 `build/validation/arch.KwWXC0IA/`。
+
+## 1.7.5 安装向导工作目录
+
+- `wizard/install` 新增 `wizard_project_dir`，使用 fnOS 1.2.1200 起支持的 `type=file`、`directory=true` 文件夹控件；留空不配置目录。官方向导文档尚未列出该控件，本机平台实现已确认语法。
+- Rust 安装回调将共享范围内的真实可读写目录以 0600 暂存到 `install-project-dir`。首次内核部署初始化完成后，以及保留数据重装的初始化检查中，重新校验并合并默认 Agent 的 `project_dirs` 和旧 `project_dir`；保留已有目录、主目录顺序、标签和其他字段。成功落盘后清除暂存，失败则报告并保留待重试。
+- 本版继续使用 2.3.1 正式基线和 PR #8719 头 `d2d01dfc656270eccb4cc4b84b0674698736d5fc`，不改动既有内核载荷。目录功能已纳入 1.8.0 签名包。
+
+## 1.7.4 QwenPaw 2.3.1 正式版适配
+
+- 正式基线为 GitHub `v2.3.1` 提交 `48ed7eb7d51e12642b46d2e293d85363af9b828b` 和 PyPI 官方 wheel，wheel SHA-256 为 `d48e85847e11d6d9e92140abd088f51ab771c49507f2586becc05c96b2363341`。上游 PR #8719 仍开放，最新头为 `d2d01dfc656270eccb4cc4b84b0674698736d5fc`；通过 Git 树合并叠加到正式 tag，仅使用正式 tag 与该 PR 头，不额外选取其他主线提交。
+- 沿用经回放核验的 26 个 fnOS 前后端差异，合并后重新构建 Console、生成源码补丁与完整载荷。正式版与 Beta3 的 118 条依赖声明一致，沿用其依赖版本集合，仅更新 QwenPaw 自身版本及 wheel 摘要。
+- `patches/verified-version` 切换为 `2.3.1`，`patches/retained-versions` 保留 `2.3.0.post1`、`2.3.1b2`、`2.3.1b3`。外壳升级保留内核版本钉；Beta 不推荐、不预选。最终源码补丁 SHA-256 为 `a3af23318f2fbcab5f7487296799468a59d12409d0d32f2bd5afff317e400195`，载荷清单含 967 个文件和 1,803 条删除记录，逐文件摘要及干净 tag 重放一致。
+- 最新合并源码的 Node 22 Console 全量测试为 724 个文件、9,557 项通过及 2 项预期失败；PR 后端与 CLI 专项为 262 项通过、4 项既有条件跳过。四版静态与鉴权回归各 34 项，管理台 281 项通过。Rust 普通环境 496 项和测试运行时 15 项通过，root/固定端口两项在隔离用户及网络命名空间通过；格式、严格 Clippy、preflight、严格 lint、版本和文件审计通过。
+- 未签名调试包为 `build/validation/compat-231/output-latest/qwenpaw-1.7.4-x86-debug.fpk`，60,880,955 字节，SHA-256 `b062ba43a1bbf3b54b3f17092f2bef337ab7ba7849c6c8af07a667d49cfb7539`。包内管理程序 SHA-256 为 `e00dc8845569ed951f82fb1c183975674965a95b4520241517dee0a1747899fc`，FPK 白名单、权限、压缩、四版载荷及 musl 静态链接审计通过。
+- 使用上述包内程序和载荷在离线容器中实际安装 `2.3.1`，全部 967 个文件及 1,803 条删除记录核对通过；精确 HTTP 版本、Gateway 深链、独立端口匿名拒绝、管理员首次注册、原生登录、桌面绑定、聊天创建及绑定后重启通过。损坏 `index.html.gz` 后重装按预期失败，原环境、版本钉、账号与数据保留。平台回调 80 项和真实 venv 契约通过。
+- 正式签名包为 `build/candidates/1.7.4-signed/qwenpaw-1.7.4-x86.fpk`，60,992,864 字节，SHA-256 `a70ef0f77cc7f3df7f47cafadfe6ca7b927f9ed5b8ed0eed5adacbf1ab6fe549`。使用 fnpack 1.3.4，RSA-SHA256 本地验签及 SHA-256 旁车通过；证书 DER SHA-256 为 `8ec4ab4ca2869f5c77318376b3c55036daa7e963b92c70108bdabba52b804838`。排除签名元数据并展开 `app.tgz` 后，2,177 个应用文件的内容和权限与上述已验证调试包一致。
+- 直接使用上述签名包内程序再次离线实装 `2.3.1`，精确版本、967 个文件、1,803 条删除记录、注册登录、桌面绑定、聊天、重启及损坏载荷回滚全部通过；记录位于 `build/validation/compat-231/tmp/real-fvjuw3cb/`。
+- 本版已在本机完成签名和本地验签，未送审，尚未在真实 NAS、手机、外层 HTTPS 反代、在线模型或语音场景验收。上述容器和源码结果不代替对应真机门禁；平台对证书注销状态、账号和应用归属的联网校验另由真机确认。
 
 ## 1.7.3 正式签名包
 

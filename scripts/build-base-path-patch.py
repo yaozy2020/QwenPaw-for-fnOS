@@ -34,6 +34,21 @@ BACKEND_FILES = (
     "official_channels/voice-0.1.0.zip",
     "pawapp/deps.py",
 )
+PR8719_RUNTIME_FILES = (
+    "app/api_server.py",
+    "app/routers/remote_access.py",
+    "cli/hub_cmd.py",
+    "cli/main.py",
+    "cli/providers_cmd.py",
+    "cli/update_cmd.py",
+    "config/config.py",
+    "config/utils.py",
+    "envs/registry.py",
+    "plugins/_channel_ingress.py",
+    "plugins/channel_ingress.py",
+    "remote_access/enrollment.py",
+    "remote_access/operation_dispatcher.py",
+)
 EXTRA_CLIENTS = ("agents/tools/agent_management.py", "utils/startup_display.py",
                  "agents/memory/proactive/proactive_responder.py", "envs/store.py",
                  "tauri/entry.py", "utils/runtime_api.py")
@@ -66,7 +81,7 @@ def safe_relative(value, console_only=False):
     if (
         len(value) > 4096
         or len(parts) < 2
-        or (parts[0] not in allowed_roots and (console_only or value not in EXTRA_CLIENTS))
+        or (parts[0] not in allowed_roots and (console_only or value not in EXTRA_CLIENTS + PR8719_RUNTIME_FILES))
         or any(part in ("", ".", "..") for part in parts)
         or any(char in value for char in ("\\", ":"))
         or any(ord(char) < 32 or 127 <= ord(char) <= 159 for char in value)
@@ -213,10 +228,14 @@ def main():
             if not name.endswith("/")
         }
         backend_files = tuple(
-            "official_channels/voice-0.1.2.zip" if args.version in {"2.3.1b2", "2.3.1b3"} and name == "official_channels/voice-0.1.0.zip" else name
+            "official_channels/voice-0.1.2.zip" if args.version in {"2.3.1b2", "2.3.1b3", "2.3.1"} and name == "official_channels/voice-0.1.0.zip" else name
             for name in BACKEND_FILES
         )
-        for relative in (*backend_files, *(POST1_FILES if args.version != "2.3.0" else ())):
+        for relative in (
+            *backend_files,
+            *(POST1_FILES if args.version != "2.3.0" else ()),
+            *(PR8719_RUNTIME_FILES if args.version == "2.3.1" else ()),
+        ):
             patched_path = source / "src/qwenpaw" / relative
             original_name = f"qwenpaw/{relative}"
             original = official.get(original_name)

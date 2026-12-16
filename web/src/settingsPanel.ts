@@ -1,9 +1,9 @@
 import type { ApiClient } from "./api";
-import { operationSucceeded } from "./apiResult";
+import { operationSucceeded } from "./apiResult.ts";
 import { computed, reactive, shallowReadonly } from "vue";
 import type { StatusView } from "./statusPanel";
 import type { ShowModal } from "./modal";
-import { t, type MessageKey } from "./i18n";
+import { t, type MessageKey } from "./i18n.ts";
 
 const MIRROR_SPECS: readonly { value: string; labelKey: MessageKey }[] = [
   { value: "https://mirrors.aliyun.com/pypi/simple/", labelKey: "mirror.aliyun" },
@@ -38,8 +38,10 @@ export function createSettingsPanel({
     proxyPort: null as number | null, proxyPublic: null as boolean | null, proxyDraft: false,
     entryLogin: null as boolean | null,
     pending: false, saving: false,
+    proxyReadState: 'idle' as 'idle' | 'loading' | 'ready' | 'error',
   });
   let webProxyReadSeq = 0;
+  let destroyed = false;
   let statusRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   const mirror = reactive({ value: '', ready: false, open: false, saving: false });
   const mirrors = computed(() => MIRROR_SPECS.map(item => ({ value: item.value, label: t(item.labelKey) })));
@@ -106,26 +108,33 @@ export function createSettingsPanel({
     }
   }
 
+  function clearWebProxy(): void {
+    state.proxyPort = null;
+    state.entryLogin = null;
+    setWebProxyScope(null);
+    state.proxyReadState = 'error';
+  }
+
   async function fetchWebProxyPort(): Promise<void> {
+    if (destroyed) return;
     const seq = ++webProxyReadSeq;
+    state.proxyReadState = 'loading';
     try {
       const result = await api.webProxyPort();
       if (seq !== webProxyReadSeq) return;
       const { data } = result;
       if (!result.ok || !data) {
-        state.proxyPort = null;
-        setWebProxyScope(null);
+        clearWebProxy();
         return;
       }
       state.entryLogin = data.entryLogin === true;
       const validPort = Number.isInteger(data.port) && data.port > 0 && data.port <= 65535;
       state.proxyPort = validPort ? data.port : null;
       setWebProxyScope(typeof data.public === "boolean" ? data.public : null);
+      state.proxyReadState = validPort && state.proxyPublic !== null ? 'ready' : 'error';
     } catch (error) {
-      if (seq === webProxyReadSeq) {
-        state.proxyPort = null;
-        setWebProxyScope(null);
-      }
+      if (seq !== webProxyReadSeq) return;
+      clearWebProxy();
       console.error("fetchWebProxyPort err:", error);
     }
   }
@@ -178,6 +187,7 @@ export function createSettingsPanel({
       }
       state.proxyPort = data.port;
       setWebProxyScope(publicAccess);
+      state.proxyReadState = 'ready';
       showToast(t("settings.proxyChanged", { port: data.port }));
     } catch (error) {
       showToast(t("settings.proxyChangeFailed", { error: errorMessage(error) }));
@@ -213,6 +223,7 @@ export function createSettingsPanel({
     try {
       operationSucceeded(await api.changeWebProxyPort(port, publicAccess));
       setWebProxyScope(publicAccess);
+      state.proxyReadState = 'ready';
       showToast(publicAccess ? t("settings.publicEnabled") : t("settings.publicDisabled"));
     } catch (error) {
       showToast(t("settings.scopeChangeFailed", { error: errorMessage(error) }));
@@ -291,6 +302,9 @@ export function createSettingsPanel({
     pickMirror,
     currentMirror: () => mirror.value,
     destroy: () => {
+      destroyed = true;
+      ++webProxyReadSeq;
+      if (state.proxyReadState === 'loading') state.proxyReadState = 'idle';
       if (statusRefreshTimer !== null) clearTimeout(statusRefreshTimer);
       statusRefreshTimer = null;
     },

@@ -417,6 +417,7 @@ const WRITE_ROUTES: &[&str] = &[
     "mirror",
 ];
 const READ_ROUTES: &[&str] = &[
+    "authorized-dirs/available",
     "status",
     "events",
     "logs",
@@ -3468,6 +3469,7 @@ async fn mounted_legacy_pawapp_session_cleanup_is_scoped_to_known_kernels() {
         ("2.3.0", true),
         ("2.2.2.post1", true),
         ("2.3.0.post1", false),
+        ("2.3.1", false),
         ("unknown", false),
     ] {
         let (_dir, state, router) = fixture("legacy-pawapp-cookie");

@@ -214,7 +214,7 @@ fi
 
 if [ "$INIT_READY" -eq 1 ]; then
     # 6.1 config_init 默认回显 (无落盘文件时)
-    out6a="$(env TRIM_PKGVAR="${T}/cfg_var1" TRIM_APPDEST="$INIT_DEST" \
+    out6a="$(env -i PATH="$PATH" HOME="$T" TMPDIR="$T" TRIM_PKGVAR="${T}/cfg_var1" TRIM_APPDEST="$INIT_DEST" \
         SUPERVISOR_PORT="$INIT_SUP_PORT" TRIM_SERVICE_PORT="$INIT_SERVICE_PORT" \
         bash "$ROOT/cmd/config_init")"
     if echo "$out6a" | grep -q "wizard_port=0" && echo "$out6a" | grep -q "service_port=0" && echo "$out6a" | grep -q "wizard_log_level=info"; then
@@ -227,7 +227,7 @@ if [ "$INIT_READY" -eq 1 ]; then
     mkdir -p "${T}/cfg_var2"
     printf '%s\n' "$INIT_SERVICE_PORT" > "${T}/cfg_var2/service_port"
     echo "trace" > "${T}/cfg_var2/qwenpaw-log-level"
-    out6b="$(env TRIM_PKGVAR="${T}/cfg_var2" TRIM_APPDEST="$INIT_DEST" \
+    out6b="$(env -i PATH="$PATH" HOME="$T" TMPDIR="$T" TRIM_PKGVAR="${T}/cfg_var2" TRIM_APPDEST="$INIT_DEST" \
         SUPERVISOR_PORT="$INIT_SUP_PORT" TRIM_SERVICE_PORT="$INIT_SERVICE_PORT" \
         bash "$ROOT/cmd/config_init")"
     if echo "$out6b" | grep -q "wizard_port=${INIT_SERVICE_PORT}" \
@@ -241,7 +241,7 @@ if [ "$INIT_READY" -eq 1 ]; then
     # 6.3 upgrade_init 镜像源回显
     mkdir -p "${T}/up_var"
     echo "https://pypi.tuna.tsinghua.edu.cn/simple" > "${T}/up_var/pip-mirror"
-    out6c="$(env TRIM_PKGVAR="${T}/up_var" TRIM_APPDEST="$INIT_DEST" \
+    out6c="$(env -i PATH="$PATH" HOME="$T" TMPDIR="$T" TRIM_PKGVAR="${T}/up_var" TRIM_APPDEST="$INIT_DEST" \
         SUPERVISOR_PORT="$INIT_SUP_PORT" TRIM_SERVICE_PORT="$INIT_SERVICE_PORT" \
         bash "$ROOT/cmd/upgrade_init")"
     if [ "$out6c" = "wizard_pypi_mirror=tsinghua" ]; then
@@ -250,7 +250,7 @@ if [ "$INIT_READY" -eq 1 ]; then
         bad "upgrade_init 清华源回显异常: $out6c"
     fi
     echo "https://mirrors.aliyun.com/pypi/simple/" > "${T}/up_var/pip-mirror"
-    out6d="$(env TRIM_PKGVAR="${T}/up_var" TRIM_APPDEST="$INIT_DEST" \
+    out6d="$(env -i PATH="$PATH" HOME="$T" TMPDIR="$T" TRIM_PKGVAR="${T}/up_var" TRIM_APPDEST="$INIT_DEST" \
         SUPERVISOR_PORT="$INIT_SUP_PORT" TRIM_SERVICE_PORT="$INIT_SERVICE_PORT" \
         bash "$ROOT/cmd/upgrade_init")"
     if [ "$out6d" = "wizard_pypi_mirror=aliyun" ]; then
@@ -261,7 +261,7 @@ if [ "$INIT_READY" -eq 1 ]; then
 
     # 6.5 官方源回显(pypi.org 落盘后必须回显为 official,不能回落成默认 aliyun)
     echo "https://pypi.org/simple" > "${T}/up_var/pip-mirror"
-    out6e="$(env TRIM_PKGVAR="${T}/up_var" TRIM_APPDEST="$INIT_DEST" \
+    out6e="$(env -i PATH="$PATH" HOME="$T" TMPDIR="$T" TRIM_PKGVAR="${T}/up_var" TRIM_APPDEST="$INIT_DEST" \
         SUPERVISOR_PORT="$INIT_SUP_PORT" TRIM_SERVICE_PORT="$INIT_SERVICE_PORT" \
         bash "$ROOT/cmd/upgrade_init")"
     if [ "$out6e" = "wizard_pypi_mirror=official" ]; then
@@ -320,7 +320,7 @@ cb_no_service_artifacts() {
 }
 cb_before="$(cb_hashes)"
 cb_run() {
-    env TRIM_PKGVAR="${CB_VAR}" TRIM_APPDEST="${CB_DEST}" \
+    env -i PATH="$PATH" HOME="$T" TMPDIR="$T" TRIM_PKGVAR="${CB_VAR}" TRIM_APPDEST="${CB_DEST}" \
         TRIM_PKGHOME="${T}/cb_home" TRIM_PKGETC="${T}/cb_etc" \
         TRIM_DATA_SHARE_PATHS="${T}/cb_share" SUPERVISOR_AUTOSTART=0 QWENPAW_WEB_PROXY_PORT=off \
         SUPERVISOR_PORT="$CB_SUP_PORT" TRIM_SERVICE_PORT="$CB_SERVICE_PORT" \
@@ -385,6 +385,11 @@ life_process_env_has() {
     tr '\0' '\n' < "/proc/${pid}/environ" 2>/dev/null | grep -Fqx -- "$entry"
 }
 
+life_process_env_lacks() {
+    local pid="$1" name="$2"
+    ! tr '\0' '\n' < "/proc/${pid}/environ" 2>/dev/null | grep -q -- "^${name}="
+}
+
 life_supervisor_identity_matches() {
     local pid="$1" expected_ticks="$2" actual_ticks actual_id
     [ -n "$L_BIN_ID" ] && proc_alive_state "$pid" || return 1
@@ -396,6 +401,15 @@ life_supervisor_identity_matches() {
         && life_process_env_has "$pid" "TRIM_APPDEST=$L_DEST"
 }
 
+life_runtime_env_matches() {
+    life_process_env_has "$1" "QWENPAW_WORKING_DIR=$L_SHARE/.qwenpaw" \
+        && life_process_env_has "$1" "QWENPAW_TEST_CONTROL=$L_CONTROL" \
+        && life_process_env_lacks "$1" "VIRTUAL_ENV" \
+        && life_process_env_lacks "$1" "PYTHONHOME" \
+        && life_process_env_lacks "$1" "PYTHONPATH" \
+        && life_process_env_has "$1" "HOME=$L_ETC"
+}
+
 life_runtime_identity_matches() {
     local pid="$1" expected_ticks="$2" actual_ticks actual_id
     [ -n "$L_RUNTIME_ID" ] && proc_alive_state "$pid" || return 1
@@ -403,9 +417,7 @@ life_runtime_identity_matches() {
     [ "$actual_id" = "$L_RUNTIME_ID" ] || return 1
     actual_ticks="$(proc_start_ticks "$pid" 2>/dev/null)" || return 1
     [ "$actual_ticks" = "$expected_ticks" ] || return 1
-    life_process_env_has "$pid" "TRIM_PKGVAR=$L_VAR" \
-        && life_process_env_has "$pid" "TRIM_PKGHOME=$L_HOME" \
-        && life_process_env_has "$pid" "TRIM_APPDEST=$L_DEST"
+    life_runtime_env_matches "$pid"
 }
 
 life_cli_identity_matches() {
@@ -594,8 +606,7 @@ life_collect_owned_processes() {
             life_track_manager "$pid" "$ticks"
         fi
         if [ -n "$L_RUNTIME_ID" ] && [ "$id" = "$L_RUNTIME_ID" ] \
-            && life_process_env_has "$pid" "TRIM_PKGVAR=$L_VAR" \
-            && life_process_env_has "$pid" "TRIM_PKGHOME=$L_HOME"; then
+            && life_runtime_env_matches "$pid"; then
             life_track_runtime "$pid" "$ticks"
         fi
     done
@@ -614,8 +625,7 @@ life_unique_counts() {
             count_sup=$((count_sup + 1))
         fi
         if [ "$id" = "$L_RUNTIME_ID" ] \
-            && life_process_env_has "$pid" "TRIM_PKGVAR=$L_VAR" \
-            && life_process_env_has "$pid" "TRIM_PKGHOME=$L_HOME"; then
+            && life_runtime_env_matches "$pid"; then
             count_runtime=$((count_runtime + 1))
         fi
     done
@@ -875,6 +885,12 @@ life_verify_state_coherent() {
 life_run_race_series() {
     local label="$1" first="$2" second="$3" round sequence
     for ((round = 1; round <= L_RACE_ROUNDS; round++)); do
+        # 每轮独立模拟一次并发操作。只在轮次之间清除测试目录的启动计数，
+        # 同轮两个 CLI 仍共享记录。跨重启限次由 test-platform-callbacks.py 单独验证。
+        if ! rm -f -- "${L_VAR:?}/autostart-attempts.json"; then
+            echo "  [FAIL] ${label} 第${round}轮: 无法重置测试用自动启动计数"
+            return 1
+        fi
         case "$label" in
             start/start)
                 if ! life_ensure_stopped; then

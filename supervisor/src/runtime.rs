@@ -65,7 +65,7 @@ impl RuntimeAdapter {
     }
 
     pub(crate) fn qwenpaw_command(&self) -> Result<Command, String> {
-        let mut command = Command::new(self.python());
+        let mut command = crate::child_process::runtime(&self.python());
         environment::apply(&mut command, &self.venv_dir, Path::new("/"))?;
         command
             .args(["-m", "qwenpaw"])
@@ -90,7 +90,7 @@ impl RuntimeAdapter {
     }
 
     fn probe_command(&self, python: &Path, probe: &str) -> Command {
-        let mut command = Command::new(python);
+        let mut command = crate::child_process::runtime(python);
         command
             .args(["-c", probe])
             .current_dir(&self.share_dir)
@@ -132,7 +132,7 @@ impl RuntimeAdapter {
     }
 
     pub(crate) fn ensure_supported_python(python: &Path) -> Result<(), String> {
-        let mut command = Command::new(python);
+        let mut command = crate::child_process::runtime(python);
         command.arg("--version");
         let output =
             crate::install::run_with_timeout(command, METADATA_TIMEOUT, "检查 Python 版本")
@@ -184,28 +184,35 @@ impl RuntimeAdapter {
         state: &crate::install::InstallState,
         pid_file: &Path,
     ) -> Result<(), String> {
-        if self
+        let initialized = self
             .has_initial_data()
-            .map_err(|error| format!("检查 QwenPaw 数据目录失败: {error}"))?
+            .map_err(|error| format!("检查 QwenPaw 数据目录失败: {error}"))?;
+        if !initialized {
+            let mut command = self.qwenpaw_command()?;
+            command.args(["init", "--defaults"]);
+            let output = state
+                .run_cancellable_command_with_input(
+                    command,
+                    INITIALIZE_TIMEOUT,
+                    "QwenPaw 初始化",
+                    pid_file,
+                    Some(b"Yes\n"),
+                )
+                .map_err(|error| format!("QwenPaw 初始化失败: {error}"))?;
+            if !output.status.success() {
+                return Err(format!("QwenPaw 初始化退出失败: {}", output.status));
+            }
+        }
+        let var_dir = pid_file
+            .parent()
+            .ok_or_else(|| "无法确定安装目录暂存位置".to_string())?;
+        if let Some(warning) =
+            crate::project_dirs::apply_pending_install_directory(var_dir, &self.share_dir)
+                .map_err(|error| format!("应用安装向导工作目录失败: {error}"))?
         {
-            return Ok(());
+            eprintln!("{warning}");
         }
-        let mut command = self.qwenpaw_command()?;
-        command.args(["init", "--defaults"]);
-        let output = state
-            .run_cancellable_command_with_input(
-                command,
-                INITIALIZE_TIMEOUT,
-                "QwenPaw 初始化",
-                pid_file,
-                Some(b"Yes\n"),
-            )
-            .map_err(|error| format!("QwenPaw 初始化失败: {error}"))?;
-        if output.status.success() {
-            Ok(())
-        } else {
-            Err(format!("QwenPaw 初始化退出失败: {}", output.status))
-        }
+        Ok(())
     }
 
     #[cfg(test)]
@@ -485,12 +492,39 @@ mod tests {
                 "rustc", "java", "php"
             ]
         );
-        assert_eq!(lines[13], venv.to_string_lossy());
+        assert_eq!(lines[13], "");
         assert_eq!(lines[14].matches("nodejs_v").count(), 1);
         assert!(!lines[14].contains("python313"));
         let libs: Vec<_> = std::env::split_paths(lines[15]).collect();
         assert_eq!(libs[0], PathBuf::from("/usr/lib/x86_64-linux-gnu"));
         assert_eq!(libs[2], python.join("lib"));
+    }
+
+    #[test]
+    fn managed_tools_do_not_inherit_an_outer_python_environment() {
+        use std::process::Command;
+
+        let fixture = RuntimeFixture::new("python-context");
+        fixture.write_python("#!/bin/sh\nexit 0\n");
+        let mut cmd = Command::new("/bin/sh");
+        cmd.env("VIRTUAL_ENV", "/outer/venv")
+            .env("PYTHONHOME", "/outer/python-home")
+            .env("PYTHONPATH", "/outer/python-path");
+        super::environment::apply(&mut cmd, fixture.adapter.venv_dir(), &fixture.root).unwrap();
+
+        let out = cmd
+            .args([
+                "-ec",
+                "printf '%s\\n' \"${VIRTUAL_ENV-unset}\" \"${PYTHONHOME-unset}\" \"${PYTHONPATH-unset}\"; command -v python3",
+            ])
+            .output()
+            .unwrap();
+
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            format!("unset\nunset\nunset\n{}\n", fixture.python.display())
+        );
     }
 
     #[test]

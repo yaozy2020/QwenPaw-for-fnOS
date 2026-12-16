@@ -19,6 +19,8 @@ from urllib.parse import quote, urlsplit
 import urllib.request
 import zipfile
 
+from fixture_env import fixture_env
+
 ROOT = Path(__file__).resolve().parent.parent
 BIN = Path(os.environ.get("QWENPAW_TEST_SUP_BIN", ROOT / "supervisor/target/release/qwenpaw-supervisor")).resolve()
 TOKEN = "runtime_contract_test_token_12345678901234567890"
@@ -42,7 +44,7 @@ def check(condition, message):
 
 
 def test_environment(root):
-    env = dict(os.environ)
+    env = fixture_env()
     for key in list(env):
         lower = key.lower()
         if key.startswith("PIP_") or key.startswith("PYTHON") or lower.endswith("_proxy"):
@@ -148,6 +150,10 @@ def make_qwenpaw_wheels(wheel_dir):
                 "from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer\n"
                 "import qwenpaw\n"
                 "\n"
+                "if any(k.startswith(('TRIM_', 'wizard_')) for k in os.environ):\n"
+                "    raise SystemExit('fnOS callback environment reached qwenpaw CLI')\n"
+                "if any(k in os.environ for k in ('VIRTUAL_ENV', 'PYTHONHOME', 'PYTHONPATH')):\n"
+                "    raise SystemExit('outer Python environment reached qwenpaw CLI')\n"
                 "if sys.argv[1:] == ['init', '--defaults']:\n"
                 "    if sys.stdin.read().strip() != 'Yes':\n"
                 "        raise SystemExit(24)\n"
@@ -226,6 +232,10 @@ def create_uv_test_adapter_wheel(wheel_dir):
         "    return 2\n"
         "\n"
         "def main():\n"
+        "    if any(k.startswith(('TRIM_', 'wizard_')) for k in os.environ):\n"
+        "        raise SystemExit('fnOS callback environment reached uv')\n"
+        "    if any(k in os.environ for k in ('VIRTUAL_ENV', 'PYTHONHOME', 'PYTHONPATH')):\n"
+        "        raise SystemExit('outer Python environment reached uv')\n"
         "    args = sys.argv[1:]\n"
         "    locked = len(args) == 8 and args[3:5] == ['--require-hashes', '--requirement'] and args[6] == '--python'\n"
         "    unlocked = len(args) == 6 and args[4] == '--python'\n"
@@ -713,7 +723,7 @@ def check_local_uv_adapter_guards(active, env, root, expected_version, label):
 
     python = str(active / "bin/python3")
     valid_args = ["pip", "install", "--upgrade", f"qwenpaw=={expected_version}", "--python", python]
-    local_env = dict(env)
+    local_env = fixture_env(env)
     local_env["UV_DEFAULT_INDEX"] = env["QWENPAW_CONTRACT_INDEX"]
     remote_env = dict(local_env)
     remote_env["UV_DEFAULT_INDEX"] = "https://pypi.org/simple"
@@ -954,7 +964,7 @@ def check_initialization_protocol(paths, env, root):
             original_workspace_marker = "preserve workspace data\n"
             (workspace / "marker").write_text(original_workspace_marker)
 
-        probe_env = dict(env)
+        probe_env = fixture_env(env)
         probe_env["QWENPAW_WORKING_DIR"] = str(working_dir)
         result = run_process(
             [python, "-m", "qwenpaw", "init", "--defaults"],

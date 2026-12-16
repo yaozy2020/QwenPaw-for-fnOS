@@ -265,7 +265,7 @@ impl VenvTransaction {
         let tx_file = parent.join(format!(".venv.transaction.{suffix}.json"));
         let had_active = active.exists() && active.join("bin/python3").exists();
 
-        let mut cmd = std::process::Command::new(python);
+        let mut cmd = crate::child_process::runtime(python);
         cmd.arg("-m").arg("venv").arg(&staged);
         let prepared = run_command(cmd).and_then(|output| {
             if output.status.success() {

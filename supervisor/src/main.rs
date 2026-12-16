@@ -4,6 +4,7 @@
 
 mod api;
 mod auth_reset;
+mod child_process;
 mod cli;
 mod config;
 mod control;
@@ -17,6 +18,7 @@ mod management;
 mod mirror;
 mod platform;
 mod procfs;
+mod project_dirs;
 mod release_notes;
 mod runtime;
 mod runtime_settings;
@@ -352,7 +354,7 @@ fn serve() {
     let mut state = api::AppState {
         core: core.clone(),
         token,
-        auth_cache: Arc::new(Mutex::new(api::AuthCache::default())),
+        auth_cache: Default::default(),
         auth_gate_client: Default::default(),
         metrics: Default::default(),
         web_proxy: None,
@@ -394,6 +396,19 @@ fn serve() {
                     logf(&error);
                 }
                 Ok(()) => {
+                    // Retained installs can already have an initialized Agent. Recheck the
+                    // wizard selection before its first spawn, never against a live kernel.
+                    let var = std::path::Path::new(&cfg.var_dir);
+                    if project_dirs::has_pending(var) {
+                        match project_dirs::apply_pending_install_directory(
+                            var,
+                            std::path::Path::new(&cfg.share_dir),
+                        ) {
+                            Ok(Some(warning)) => logf(&warning),
+                            Ok(None) => (),
+                            Err(error) => logf(&format!("应用安装向导工作目录失败: {error}")),
+                        }
+                    }
                     logf("kernel not running, autostart");
                     if let Err(e) = kernel.spawn() {
                         kernel.pause_autostart();

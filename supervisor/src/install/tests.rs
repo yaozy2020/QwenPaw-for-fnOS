@@ -1307,10 +1307,11 @@ if module == 'pip':
         let mirror = "https://mirrors.aliyun.com/pypi/simple/";
         let state = InstallState::new(Arc::new(|_| {}), Arc::new(|| Ok(0)));
         let channel = InstallChannel::Exact("2.2.2.post1".into());
-        state.run_uv(&python, &channel, mirror, log).unwrap();
+        let plan = super::base_path_patch::InstallPlan::prepare(&channel).unwrap();
+        state.run_uv(&python, &plan, mirror, log).unwrap();
         std::fs::write(var.join("pip-cache/sentinel"), "pip cache").unwrap();
         std::fs::write(var.join("uv-cache-v2/sentinel"), "uv cache").unwrap();
-        state.run_uv(&python, &channel, mirror, log).unwrap();
+        state.run_uv(&python, &plan, mirror, log).unwrap();
         assert_eq!(
             std::fs::read_to_string(var.join("pip-cache/sentinel")).unwrap(),
             "pip cache"
@@ -1321,13 +1322,13 @@ if module == 'pip':
         );
 
         let http_mirror = "http://mirror.example:8080/simple/";
-        state.run_uv(&python, &channel, http_mirror, log).unwrap();
+        state.run_uv(&python, &plan, http_mirror, log).unwrap();
 
         std::fs::write(dir.join("fail-pip"), "").unwrap();
-        assert!(state.run_uv(&python, &channel, mirror, log).is_err());
+        assert!(state.run_uv(&python, &plan, mirror, log).is_err());
         std::fs::remove_file(dir.join("fail-pip")).unwrap();
         std::fs::write(dir.join("fail-uv"), "").unwrap();
-        assert!(state.run_uv(&python, &channel, mirror, log).is_err());
+        assert!(state.run_uv(&python, &plan, mirror, log).is_err());
 
         assert_eq!(
             std::fs::read_to_string(&legacy_cache).unwrap(),
@@ -1399,7 +1400,7 @@ if module == 'pip':
         }
         std::fs::remove_file(dir.join("fail-uv")).unwrap();
         std::fs::write(dir.join("grow-cache"), "").unwrap();
-        let result = state.run_uv(&python, &channel, mirror, log);
+        let result = state.run_uv(&python, &plan, mirror, log);
         assert!(var.join("uv-cache-v2/sparse").is_file());
         assert!(result.unwrap_err().contains("缓存"));
         assert!(!dir.join("venv/.installer-tmp").exists());

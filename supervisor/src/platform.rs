@@ -111,8 +111,16 @@ enum Lifecycle {
     Upgrade,
 }
 
+fn platform_handoff() -> bool {
+    matches!(
+        env::var("TRIM_APP_STATUS").as_deref(),
+        Ok("INSTALL" | "UPGRADE")
+    ) && env::var_os("TRIM_API_TOKEN").is_some_and(|token| !token.is_empty())
+}
+
 fn install_callback(cfg: &Config, existing: bool) -> Result<(), String> {
-    if env::var("TRIM_APP_STATUS").is_ok_and(|status| status == "UPGRADE") {
+    let upgrading = env::var("TRIM_APP_STATUS").is_ok_and(|status| status == "UPGRADE");
+    if upgrading {
         let pin = read_pin_state(&cfg.var_dir)?;
         if matches!(&pin, PinState::Exact(version) if crate::version::has_bundled_patch(version))
             || upgrade_patch_pending(cfg, &pin)?
@@ -123,8 +131,13 @@ fn install_callback(cfg: &Config, existing: bool) -> Result<(), String> {
     }
     let port = env::var("wizard_port").unwrap_or_else(|_| "0".into());
     let log_level = env::var("wizard_log_level").unwrap_or_default();
-    configure_patch(&port, &log_level, crate::config::current_listen_port(cfg))?;
-    let mirror_seed = env::var("wizard_pypi_mirror").unwrap_or_else(|_| "aliyun".into());
+    let patch = configure_patch(&port, &log_level, crate::config::current_listen_port(cfg))?;
+    if !upgrading {
+        // A retained selection must never be consumed by the new install's temporary service.
+        crate::project_dirs::remove_pending(Path::new(&cfg.var_dir))?;
+    }
+    let mirror_seed =
+        env::var("wizard_pypi_mirror").unwrap_or_else(|_| DEFAULT_WIZARD_MIRROR.into());
     mirror_seed_if_needed(cfg, &mirror_seed)?;
     service::stop_for_reinstall(cfg)
         .map_err(|error| format!("安装前停止已登记服务失败: {error}"))?;
@@ -132,10 +145,35 @@ fn install_callback(cfg: &Config, existing: bool) -> Result<(), String> {
     if service::run(ServiceAction::Status, cfg) != 0 {
         apply_platform_permissions(cfg, existing)?;
     }
-    if configure(cfg, &port, &log_level) != 0 {
-        return Err("平台端口或日志设置未能通过监督者事务应用".into());
+    let started = configure(cfg, patch)
+        .map_err(|()| "平台端口或日志设置未能通过监督者事务应用".to_string())?;
+    if let Some(manager) = started.filter(|_| platform_handoff()) {
+        // fnOS may renew app authorization between install_callback and main start.
+        // Leave the selection for that fresh environment, including on a retained install.
+        let result = run_runtime_install_flow(cfg, Lifecycle::Install);
+        manager.finish_callback(cfg)?;
+        result?;
+        if !upgrading {
+            stage_wizard_directory(cfg)?;
+        }
+        log_message(cfg, "安装服务已停止，等待飞牛正式启动应用", false);
+        return Ok(());
+    }
+    if !upgrading {
+        stage_wizard_directory(cfg)?;
     }
     run_runtime_install_flow(cfg, Lifecycle::Install)
+}
+
+fn stage_wizard_directory(cfg: &Config) -> Result<(), String> {
+    if let Some(warning) = crate::project_dirs::stage_install_directory(
+        Path::new(&cfg.var_dir),
+        Path::new(&cfg.share_dir),
+        env::var_os("wizard_project_dir").unwrap_or_default(),
+    )? {
+        log_message(cfg, &warning, false);
+    }
+    Ok(())
 }
 
 fn upgrade_callback(cfg: &Config) -> Result<(), String> {
@@ -177,7 +215,7 @@ fn upgrade_callback(cfg: &Config) -> Result<(), String> {
             false,
         ),
     }
-    let mut start = std::process::Command::new(&cfg.supervisor_binary);
+    let mut start = crate::child_process::service(&cfg.supervisor_binary);
     if upgrade_patch_pending(cfg, &read_pin_state(&cfg.var_dir)?).unwrap_or(true) {
         log_message(cfg, "补丁待更新，先启动管理服务，待安装事务启动内核", false);
         start.env("SUPERVISOR_AUTOSTART", "0");
@@ -191,12 +229,17 @@ fn upgrade_callback(cfg: &Config) -> Result<(), String> {
     }
     log_message(cfg, "start成功", false);
 
+    let manager = platform_handoff()
+        .then(|| service::StartedManager::after_upgrade_start(cfg))
+        .transpose()?;
     log_message(cfg, "runtime flow开始", false);
-    let result = run_runtime_install_flow(cfg, Lifecycle::Upgrade);
-    if result.is_ok() {
-        log_message(cfg, "runtime flow完成", false);
+    run_runtime_install_flow(cfg, Lifecycle::Upgrade)?;
+    log_message(cfg, "runtime flow完成", false);
+    if let Some(manager) = manager {
+        manager.finish_callback(cfg)?;
+        log_message(cfg, "升级服务已停止，等待飞牛正式启动应用", false);
     }
-    result
+    Ok(())
 }
 
 fn upgrade_patch_pending(cfg: &Config, pin: &PinState) -> Result<bool, String> {
@@ -463,11 +506,13 @@ fn read_pin_state(var_dir: &str) -> Result<PinState, String> {
     }
 }
 
+const DEFAULT_WIZARD_MIRROR: &str = "tencent";
+
 fn wizard_mirror_url(seed: &str) -> Result<String, String> {
     match seed {
         "official" => Ok("https://pypi.org/simple".into()),
         // The upgrade wizard's keep option only needs a default if no record exists.
-        "keep" => crate::install::resolve_mirror("aliyun"),
+        "keep" | "" => crate::install::resolve_mirror(DEFAULT_WIZARD_MIRROR),
         _ => crate::install::resolve_mirror(seed),
     }
 }
@@ -488,7 +533,7 @@ fn mirror_seed_if_needed(cfg: &Config, raw_seed: &str) -> Result<(), String> {
 
 fn mirror_for_install(cfg: &Config) -> Result<String, String> {
     prepare_var_directory(cfg)?;
-    let raw_seed = env::var("wizard_pypi_mirror").unwrap_or_else(|_| "aliyun".into());
+    let raw_seed = env::var("wizard_pypi_mirror").unwrap_or_else(|_| DEFAULT_WIZARD_MIRROR.into());
     mirror_seed_if_needed(cfg, &raw_seed)?;
     let mirror = crate::mirror::read(&cfg.var_dir)
         .map_err(|error| format!("读取 pip-mirror 失败: {error}"))?;
@@ -689,6 +734,7 @@ fn secure_upgrade_permissions(
         "supervisor.pid.starttime",
         "kernel.pid",
         "install.pid",
+        "install-project-dir",
         "shutdown-generation.json",
         "settings-transaction.json",
         "web-proxy-transaction.json",
@@ -885,47 +931,41 @@ fn mirror_set(value: Option<&str>, cfg: &Config) -> (i32, String) {
 fn configure_from_environment(cfg: &Config) -> i32 {
     let port = std::env::var("wizard_port").unwrap_or_default();
     let log_level = std::env::var("wizard_log_level").unwrap_or_default();
-    configure(cfg, &port, &log_level)
-}
-
-fn configure(cfg: &Config, port: &str, log_level: &str) -> i32 {
-    let patch = match configure_patch(port, log_level, crate::config::current_listen_port(cfg)) {
-        Ok(Some(patch)) => patch,
-        Ok(None) => {
-            log_message(cfg, "未提供 wizard_port/wizard_log_level，无需修改", false);
-            return 0;
-        }
+    match configure_patch(&port, &log_level, crate::config::current_listen_port(cfg)) {
+        Ok(patch) => i32::from(configure(cfg, patch).is_err()),
         Err(error) => {
             log_message(cfg, &error, true);
-            return 1;
+            1
         }
-    };
+    }
+}
 
+fn configure(
+    cfg: &Config,
+    patch: Option<SettingsPatch>,
+) -> Result<Option<service::StartedManager>, ()> {
+    let Some(patch) = patch else {
+        log_message(cfg, "未提供 wizard_port/wizard_log_level，无需修改", false);
+        return Ok(None);
+    };
     log_message(cfg, "确保监督者在线...", false);
-    if let Err(error) = service::start_with_diagnostics(cfg) {
+    let started = service::start_with_diagnostics(cfg).map_err(|error| {
         log_message(
             cfg,
             &format!("ERROR: 监督者启动失败 ({error})，配置未应用"),
             true,
         );
-        return 1;
-    }
-
+    })?;
     let socket = control::socket_path(&cfg.var_dir);
-    match control::submit_settings(&socket, &patch) {
-        Ok(()) => {
-            log_message(cfg, "设置已由监督者通过私有控制 Socket 应用", false);
-            0
-        }
-        Err(error) => {
-            log_message(
-                cfg,
-                &format!("ERROR: 私有控制 Socket 提交设置失败: {error}"),
-                true,
-            );
-            1
-        }
-    }
+    control::submit_settings(&socket, &patch).map_err(|error| {
+        log_message(
+            cfg,
+            &format!("ERROR: 私有控制 Socket 提交设置失败: {error}"),
+            true,
+        );
+    })?;
+    log_message(cfg, "设置已由监督者通过私有控制 Socket 应用", false);
+    Ok(started)
 }
 
 fn configure_patch(
@@ -1020,7 +1060,7 @@ fn config_init(var_dir: &str) -> (String, Vec<String>) {
 fn upgrade_init(var_dir: &str) -> String {
     let path = Path::new(var_dir).join("pip-mirror");
     let mirror = match first_line_without_ascii_whitespace(&path) {
-        None => "aliyun",
+        None => DEFAULT_WIZARD_MIRROR,
         Some(value) if value.is_empty() => "official",
         Some(value) => {
             // Match the complete index address, never a provider name inside a custom URL.
@@ -1387,6 +1427,14 @@ mod tests {
             }
         }
 
+        assert_eq!(
+            field(&install, "wizard_pypi_mirror")["initValue"],
+            DEFAULT_WIZARD_MIRROR
+        );
+        assert_eq!(
+            wizard_mirror_url("").unwrap(),
+            "https://mirrors.cloud.tencent.com/pypi/simple"
+        );
         let upgrade_source = field(&upgrade, "wizard_pypi_mirror");
         assert_eq!(upgrade_source["initValue"], "keep");
         let sources = upgrade_source["options"].as_array().unwrap();
@@ -1396,6 +1444,13 @@ mod tests {
             assert!(url.starts_with("https://"));
         }
 
+        let project_dir = field(&install, "wizard_project_dir");
+        assert_eq!(project_dir["type"], "file");
+        assert_eq!(project_dir["directory"], true);
+        assert_eq!(project_dir["initValue"], "");
+        assert!(project_dir["rules"]
+            .as_array()
+            .is_none_or(|rules| { rules.iter().all(|rule| rule["required"] != true) }));
         let port = field(&install, "wizard_port");
         let log = field(&install, "wizard_log_level");
         assert_eq!(port["rules"], field(&config, "wizard_port")["rules"]);
@@ -1448,7 +1503,7 @@ mod tests {
         fs::create_dir_all(&var).unwrap();
         assert_eq!(
             upgrade_init(var.to_str().unwrap()),
-            "wizard_pypi_mirror=aliyun\n"
+            "wizard_pypi_mirror=tencent\n"
         );
         let cases = [
             ("https://pypi.tuna.tsinghua.edu.cn/simple", "tsinghua"),
@@ -1859,7 +1914,7 @@ mod tests {
         mirror_seed_if_needed(&cfg, "keep").unwrap();
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
-            "https://mirrors.aliyun.com/pypi/simple/\n"
+            "https://mirrors.cloud.tencent.com/pypi/simple\n"
         );
         fs::remove_file(&path).unwrap();
         mirror_seed_if_needed(&cfg, "official").unwrap();

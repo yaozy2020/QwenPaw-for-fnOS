@@ -6,6 +6,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from fixture_env import fixture_env
+
 
 BOUNDARY_REFERENCE = re.compile(r"\baxum\b|\bapi\s*::\s*AppState\b|\bAppState\b|\bAuthCache\b|\brender_snapshot\b")
 PYTHON_COMMAND = re.compile(
@@ -556,7 +558,7 @@ def gateway_socket_runtime_self_test():
             encoding="utf-8",
         )
         supervisor.chmod(0o755)
-        env = os.environ.copy()
+        env = fixture_env()
         env["TRIM_APPDEST"] = str(appdest)
         env["QWENPAW_GATEWAY_SOCKET"] = str(appdest / "ignored.sock")
         for action in ("start", "status"):

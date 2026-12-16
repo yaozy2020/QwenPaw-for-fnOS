@@ -230,6 +230,7 @@ pub(super) async fn kernel_uninstall(
     };
     let was_running = state.kernel.status_now().running;
     state.kernel.stop().await;
+    state.invalidate_auth_cache();
     if let Some(error) = super::lifecycle::stop_verification_error(&state.kernel) {
         state.events.invalidate();
         return err_json(StatusCode::INTERNAL_SERVER_ERROR, &error);
@@ -253,16 +254,19 @@ pub(super) async fn kernel_uninstall(
                 let kernel = Arc::clone(&state.kernel);
                 let _ = tokio::task::spawn_blocking(move || kernel.spawn()).await;
             }
+            state.invalidate_auth_cache();
             state.events.invalidate();
             return err_json(StatusCode::INTERNAL_SERVER_ERROR, &error);
         }
         Err(RemoveKernelFilesError::PartialRemoval(error)) => {
+            state.invalidate_auth_cache();
             state.kernel.invalidate_version();
             state.install.block_recovery(error.clone());
             state.events.invalidate();
             return err_json(StatusCode::INTERNAL_SERVER_ERROR, &error);
         }
     };
+    state.invalidate_auth_cache();
     state.kernel.invalidate_version();
     // 读+可能写 ui 配置文件:与全库 async 卫生纪律一致,移入 spawn_blocking
     let ui_cfg = state.ui_config_file.clone();
@@ -744,7 +748,7 @@ if pathlib.Path(sys.argv[0]).name == 'uv' and sys.argv[1:3] == ['pip', 'install'
             std::fs::write(
                 &path,
                 r#"#!/bin/sh
-[ "$0" = "$VIRTUAL_ENV/bin/${0##*/}" ] && [ "$#" = 1 ] || exit 1
+[ -z "${VIRTUAL_ENV+x}" ] && [ "$#" = 1 ] || exit 1
 case "${0##*/} $1" in
  'python3 --version') echo Python 3.12.4;;
  'pip --version') echo "pip 26.2.2 from /private/path";;
@@ -880,6 +884,20 @@ esac
         serde_json::from_slice(&body).unwrap()
     }
 
+    fn seed_auth_display_cache(state: &AppState) -> u64 {
+        let mut cache = state.auth_cache.lock();
+        cache.at = Some(std::time::Instant::now());
+        cache.status = "protected".into();
+        cache.generation
+    }
+
+    fn assert_auth_display_cache_invalidated(state: &AppState, previous_generation: u64) {
+        let cache = state.auth_cache.lock();
+        assert!(cache.at.is_none());
+        assert!(cache.status.is_empty());
+        assert!(cache.generation > previous_generation);
+    }
+
     #[tokio::test]
     async fn kernel_pin_publishes_after_persisting_the_new_pin() {
         let dir = TestDir::new("kernel-pin-notification");
@@ -904,10 +922,12 @@ esac
         let journal = std::path::Path::new(&state.var_dir).join("kernel-uninstall.json");
         std::fs::write(&journal, "pending").unwrap();
         let events = state.events.subscribe();
+        let auth_generation = seed_auth_display_cache(&state);
 
         let response = kernel_uninstall(State(state.clone()), uninstall_request(&state)).await;
 
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_auth_display_cache_invalidated(&state, auth_generation);
         assert!(events.has_changed().unwrap());
         let snapshot: serde_json::Value =
             serde_json::from_str(&crate::api::render_snapshot(&state)).unwrap();
@@ -924,8 +944,10 @@ esac
         std::fs::write(home.join("venv/runtime"), "keep").unwrap();
         std::fs::write(var.join("qwenpaw-version"), "2.3.0\n").unwrap();
         std::fs::create_dir(var.join("kernel.pid")).unwrap();
+        let auth_generation = seed_auth_display_cache(&state);
 
         let response = kernel_uninstall(State(state.clone()), uninstall_request(&state)).await;
+        assert_auth_display_cache_invalidated(&state, auth_generation);
         let status = response.status();
         let value = response_json(response).await;
 
@@ -973,8 +995,10 @@ esac
         std::fs::write(home.join("venv/bin/python3"), "runtime").unwrap();
         std::fs::write(var.join("qwenpaw-version"), "2.3.0\n").unwrap();
         let events = state.events.subscribe();
+        let auth_generation = seed_auth_display_cache(&state);
 
         let response = kernel_uninstall(State(state.clone()), uninstall_request(&state)).await;
+        assert_auth_display_cache_invalidated(&state, auth_generation);
         let status = response.status();
         let value = response_json(response).await;
         let message = value["message"].as_str().unwrap_or_default();

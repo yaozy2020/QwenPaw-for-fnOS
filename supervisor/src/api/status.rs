@@ -14,10 +14,83 @@ use tokio_stream::{wrappers::WatchStream, Stream, StreamExt};
 use super::{check_token, err_json, AppState};
 use crate::install::phase_wire;
 
+/// Only the console display may reuse these results. Public access always probes live.
 #[derive(Default)]
 pub struct AuthCache {
-    at: Option<std::time::Instant>,
-    status: String,
+    state: std::sync::Mutex<DisplayState>,
+    changed: std::sync::Condvar,
+}
+
+#[derive(Default)]
+pub(super) struct DisplayState {
+    pub(super) at: Option<std::time::Instant>,
+    pub(super) status: String,
+    pub(super) generation: u64,
+    in_flight: bool,
+}
+
+impl DisplayState {
+    fn fresh_status(&self) -> Option<String> {
+        self.at
+            .filter(|at| at.elapsed() < std::time::Duration::from_secs(5))
+            .map(|_| self.status.clone())
+    }
+}
+
+impl AuthCache {
+    pub(super) fn lock(&self) -> std::sync::MutexGuard<'_, DisplayState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(super) fn invalidate(&self) {
+        let mut cache = self.lock();
+        *cache = DisplayState {
+            generation: cache.generation.wrapping_add(1),
+            ..DisplayState::default()
+        };
+        drop(cache);
+        self.changed.notify_all();
+    }
+
+    fn display(
+        &self,
+        generation: u64,
+        timeout: std::time::Duration,
+        probe: impl FnOnce() -> &'static str,
+    ) -> String {
+        let mut cache = self.lock();
+        if let Some(status) = cache.fresh_status() {
+            return status;
+        }
+        // The caller's running/port snapshot belongs to this generation only.
+        // An invalidated reader must never retry the old port in the new generation.
+        if cache.generation != generation {
+            return "unknown".into();
+        }
+        if cache.in_flight {
+            let (cache, _) = self
+                .changed
+                .wait_timeout_while(cache, timeout, |current| {
+                    current.generation == generation && current.in_flight
+                })
+                .unwrap_or_else(|error| error.into_inner());
+            return cache.fresh_status().unwrap_or_else(|| "unknown".into());
+        }
+        cache.in_flight = true;
+        drop(cache);
+
+        let status = probe();
+        let mut cache = self.lock();
+        if cache.generation != generation {
+            return cache.fresh_status().unwrap_or_else(|| "unknown".into());
+        }
+        cache.at = Some(std::time::Instant::now());
+        cache.status = status.into();
+        cache.in_flight = false;
+        drop(cache);
+        self.changed.notify_all();
+        status.into()
+    }
 }
 
 fn auth_probe_path(state: &AppState) -> &'static str {
@@ -43,26 +116,20 @@ fn parse_auth_body(body: &[u8]) -> Option<&'static str> {
     })
 }
 
-fn auth_status(state: &AppState, running: bool, port: u16, timeout: std::time::Duration) -> String {
-    {
-        let cache = state.auth_cache.lock().unwrap_or_else(|e| e.into_inner());
-        if cache
-            .at
-            .map(|at| at.elapsed() < std::time::Duration::from_secs(5))
-            .unwrap_or(false)
-        {
-            return cache.status.clone();
+fn auth_status(
+    state: &AppState,
+    generation: u64,
+    running: bool,
+    port: u16,
+    timeout: std::time::Duration,
+) -> String {
+    state.auth_cache.display(generation, timeout, || {
+        if running {
+            probe_display_status(state, port, timeout)
+        } else {
+            "unknown"
         }
-    }
-    let status = if running {
-        probe_display_status(state, port, timeout)
-    } else {
-        "unknown"
-    };
-    let mut cache = state.auth_cache.lock().unwrap_or_else(|e| e.into_inner());
-    cache.at = Some(std::time::Instant::now());
-    cache.status = status.into();
-    cache.status.clone()
+    })
 }
 
 fn auth_client() -> reqwest::Result<reqwest::Client> {
@@ -141,6 +208,7 @@ pub(super) fn render_snapshot_with_auth_timeout(
     state: &AppState,
     timeout: std::time::Duration,
 ) -> String {
+    let auth_generation = state.auth_cache.lock().generation;
     let st = state.kernel.status_now();
     let installed = state.kernel.installed();
     let version = if installed {
@@ -150,7 +218,7 @@ pub(super) fn render_snapshot_with_auth_timeout(
         String::new()
     };
     let inst = state.install.snapshot();
-    let auth_state = auth_status(state, st.running, st.port, timeout);
+    let auth_state = auth_status(state, auth_generation, st.running, st.port, timeout);
     let auth = auth_state == "protected";
     let start_epoch = st
         .started_at
@@ -299,14 +367,20 @@ mod tests {
         let ui = json!({".url": {"qwenpaw.main": {"port": state.kernel.port().to_string()}}});
         std::fs::write(&state.ui_config_file, ui.to_string()).unwrap();
 
-        for (body, expected_status, refresh) in [
-            ("{}", StatusCode::OK, false),
-            (r#"{"log_level":"verbose"}"#, StatusCode::BAD_REQUEST, false),
-            (r#"{"log_level":"debug"}"#, StatusCode::OK, true),
-            (r#"{"log_level":"debug"}"#, StatusCode::OK, true),
+        for (body, expected_status, refresh, invalidate_auth) in [
+            ("{}", StatusCode::OK, false, false),
+            (
+                r#"{"log_level":"verbose"}"#,
+                StatusCode::BAD_REQUEST,
+                false,
+                false,
+            ),
+            (r#"{"log_level":"debug"}"#, StatusCode::OK, true, true),
+            (r#"{"log_level":"debug"}"#, StatusCode::OK, true, false),
             (
                 r#"{"log_level":"warning"}"#,
                 StatusCode::INTERNAL_SERVER_ERROR,
+                true,
                 true,
             ),
         ] {
@@ -314,9 +388,10 @@ mod tests {
                 std::fs::write(&state.ui_config_file, "invalid json").unwrap();
             }
             let now = std::time::Instant::now();
-            *state.auth_cache.lock().unwrap() = AuthCache {
+            *state.auth_cache.lock() = DisplayState {
                 at: Some(now),
                 status: "protected".into(),
+                ..DisplayState::default()
             };
             let events = state.events.subscribe();
             let request = Request::post("/settings")
@@ -328,9 +403,13 @@ mod tests {
 
             assert_eq!(response.status(), expected_status, "{body}");
             assert_eq!(events.has_changed().unwrap(), refresh, "{body}");
-            let cache = state.auth_cache.lock().unwrap();
-            assert_eq!(cache.at, (!refresh).then_some(now), "{body}");
-            assert_eq!(cache.status, if refresh { "" } else { "protected" });
+            let cache = state.auth_cache.lock();
+            assert_eq!(cache.at, (!invalidate_auth).then_some(now), "{body}");
+            assert_eq!(
+                cache.status,
+                if invalidate_auth { "" } else { "protected" },
+                "{body}"
+            );
         }
         assert_eq!(
             std::fs::read_to_string(dir.0.join("var/qwenpaw-log-level")).unwrap(),
@@ -521,6 +600,179 @@ mod tests {
         );
     }
 
+    fn read_probe_request(stream: &std::net::TcpStream) {
+        use std::io::BufRead;
+        let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+        assert_eq!(line, "GET /api/auth/status HTTP/1.1\r\n");
+        loop {
+            line.clear();
+            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+            if line == "\r\n" {
+                break;
+            }
+        }
+    }
+
+    fn write_probe_response(stream: &mut std::net::TcpStream, body: &str) {
+        use std::io::Write;
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn concurrent_cold_display_auth_queries_share_one_probe() {
+        let dir = TestDir::new("auth-single-flight");
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let state = dir.state(port);
+        let (probe_started_tx, probe_started_rx) = std::sync::mpsc::channel();
+        let (release_probe_tx, release_probe_rx) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let (mut first, _) = listener.accept().unwrap();
+            read_probe_request(&first);
+            probe_started_tx.send(()).unwrap();
+            release_probe_rx
+                .recv_timeout(std::time::Duration::from_secs(3))
+                .unwrap();
+            write_probe_response(&mut first, r#"{"enabled":true,"has_users":true}"#);
+            drop(first);
+            listener.set_nonblocking(true).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
+            let mut requests = 1;
+            while std::time::Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut second, _)) => {
+                        read_probe_request(&second);
+                        write_probe_response(&mut second, r#"{"enabled":true,"has_users":true}"#);
+                        requests += 1;
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("accept display auth probe: {error}"),
+                }
+            }
+            requests
+        });
+
+        let first_state = state.clone();
+        let first = std::thread::spawn(move || {
+            auth_status(
+                &first_state,
+                0,
+                true,
+                port,
+                std::time::Duration::from_secs(2),
+            )
+        });
+        probe_started_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
+        let second_state = state.clone();
+        let second = std::thread::spawn(move || {
+            auth_status(
+                &second_state,
+                0,
+                true,
+                port,
+                std::time::Duration::from_secs(2),
+            )
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        release_probe_tx.send(()).unwrap();
+
+        assert_eq!(first.join().unwrap(), "protected");
+        assert_eq!(second.join().unwrap(), "protected");
+        assert_eq!(server.join().unwrap(), 1, "only one HTTP probe should run");
+    }
+
+    #[test]
+    fn invalidated_reader_never_retries_or_caches_its_old_port() {
+        let cache = AuthCache::default();
+        let generation = cache.lock().generation;
+        let result = cache.display(generation, AUTH_DISPLAY_TIMEOUT, || {
+            cache.invalidate();
+            "disabled"
+        });
+        assert_eq!(result, "unknown");
+        assert_eq!(
+            cache.display(generation, AUTH_DISPLAY_TIMEOUT, || panic!(
+                "stale snapshot retried"
+            )),
+            "unknown"
+        );
+        let next = cache.lock().generation;
+        assert_eq!(
+            cache.display(next, AUTH_DISPLAY_TIMEOUT, || "protected"),
+            "protected"
+        );
+    }
+
+    #[test]
+    fn waiting_reader_times_out_without_launching_a_second_probe() {
+        let cache = AuthCache::default();
+        let generation = cache.lock().generation;
+        let result = cache.display(generation, AUTH_DISPLAY_TIMEOUT, || {
+            let waiting = cache.display(generation, std::time::Duration::ZERO, || {
+                panic!("duplicate probe")
+            });
+            assert_eq!(waiting, "unknown");
+            "protected"
+        });
+        assert_eq!(result, "protected");
+    }
+
+    #[test]
+    fn invalidated_probe_cannot_overwrite_the_new_generation() {
+        let dir = TestDir::new("auth-generation-race");
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let state = dir.state(port);
+        let (first_started_tx, first_started_rx) = std::sync::mpsc::channel();
+        let (second_started_tx, second_started_rx) = std::sync::mpsc::channel();
+        let (release_old_tx, release_old_rx) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let (mut old, _) = listener.accept().unwrap();
+            read_probe_request(&old);
+            first_started_tx.send(()).unwrap();
+            let (mut new, _) = listener.accept().unwrap();
+            read_probe_request(&new);
+            write_probe_response(&mut new, r#"{"enabled":true,"has_users":true}"#);
+            second_started_tx.send(()).unwrap();
+            release_old_rx
+                .recv_timeout(std::time::Duration::from_secs(3))
+                .unwrap();
+            write_probe_response(&mut old, r#"{"enabled":false,"has_users":false}"#);
+        });
+
+        let old_state = state.clone();
+        let old_probe = std::thread::spawn(move || {
+            auth_status(&old_state, 0, true, port, std::time::Duration::from_secs(2))
+        });
+        first_started_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
+        state.invalidate_auth_cache();
+        let new_state = state.clone();
+        let new_probe = std::thread::spawn(move || {
+            auth_status(&new_state, 1, true, port, std::time::Duration::from_secs(2))
+        });
+        second_started_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
+        assert_eq!(new_probe.join().unwrap(), "protected");
+        release_old_tx.send(()).unwrap();
+        assert_eq!(old_probe.join().unwrap(), "protected");
+        server.join().unwrap();
+        assert_eq!(state.auth_cache.lock().status, "protected");
+    }
+
     fn probe_gate(state: &AppState) -> &'static str {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -566,7 +818,7 @@ mod tests {
         let status = if public_gate {
             probe_gate(&state).to_owned()
         } else {
-            auth_status(&state, true, port, AUTH_DISPLAY_TIMEOUT)
+            auth_status(&state, 0, true, port, AUTH_DISPLAY_TIMEOUT)
         };
         server.join().unwrap();
         status
@@ -644,12 +896,12 @@ mod tests {
         let port = crate::api::test_support::free_port();
         let state = dir.state(port);
         assert_eq!(
-            auth_status(&state, true, port, AUTH_DISPLAY_TIMEOUT),
+            auth_status(&state, 0, true, port, AUTH_DISPLAY_TIMEOUT),
             "unknown"
         );
-        *state.auth_cache.lock().unwrap() = AuthCache::default();
+        state.invalidate_auth_cache();
         assert_eq!(
-            auth_status(&state, false, port, AUTH_DISPLAY_TIMEOUT),
+            auth_status(&state, 1, false, port, AUTH_DISPLAY_TIMEOUT),
             "unknown"
         );
     }

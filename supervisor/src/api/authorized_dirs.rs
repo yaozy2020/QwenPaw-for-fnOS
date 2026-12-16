@@ -1,3 +1,6 @@
+use crate::project_dirs::{
+    available_directories, project_directory_health, DirectoryError, GRANTS_UNAVAILABLE,
+};
 use axum::{
     extract::State,
     http::{Request, StatusCode},
@@ -8,7 +11,7 @@ use serde::Deserialize;
 use serde_json::json;
 use std::{
     collections::HashMap,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Mutex, OnceLock},
     time::Instant,
 };
@@ -69,46 +72,30 @@ fn take_result(state: &str) -> Option<String> {
 
 use super::{check_token, err_json, AppState};
 
-#[derive(Debug, PartialEq, Eq)]
-struct DirectoryHealth {
-    path: PathBuf,
-    readable: bool,
-    writable: bool,
-}
-
-fn directory_health(path: &Path, roots: &[PathBuf]) -> Result<DirectoryHealth, String> {
-    use std::os::unix::ffi::OsStrExt;
-
-    if !path.is_absolute()
-        || roots.is_empty()
-        || !roots
-            .iter()
-            .any(|root| root.is_absolute() && path.starts_with(root))
-    {
-        return Err("目录不在允许的数据共享范围".into());
+pub(super) async fn available(
+    State(state): State<AppState>,
+    req: Request<axum::body::Body>,
+) -> axum::response::Response {
+    if !check_token(&state.token, &req) {
+        return err_json(StatusCode::UNAUTHORIZED, "invalid token");
     }
-    let path =
-        std::fs::canonicalize(path).map_err(|error| format!("目录不存在或无法解析: {error}"))?;
-    let allowed = roots.iter().any(|root| {
-        std::fs::canonicalize(root).is_ok_and(|root| path == root || path.starts_with(root))
-    });
-    if !allowed {
-        return Err("目录不在允许的数据共享范围".into());
-    }
-    let metadata =
-        std::fs::metadata(&path).map_err(|error| format!("无法读取目录状态: {error}"))?;
-    if !metadata.is_dir() {
-        return Err("授权目标不是目录".into());
-    }
-    let native = std::ffi::CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| "目录路径包含 NUL".to_string())?;
-    let readable = unsafe { libc::access(native.as_ptr(), libc::R_OK) } == 0;
-    let writable = unsafe { libc::access(native.as_ptr(), libc::W_OK) } == 0;
-    Ok(DirectoryHealth {
-        path,
-        readable,
-        writable,
+    let uid = req
+        .extensions()
+        .get::<crate::gateway::GatewayUser>()
+        .map(|user| user.0);
+    let response = match tokio::task::spawn_blocking(move || {
+        available_directories(Path::new(&state.share_dir), uid)
     })
+    .await
+    {
+        Ok(directories) => {
+            let mut data = json!(directories);
+            data["success"] = json!(true);
+            Json(data).into_response()
+        }
+        Err(_) => err_json(StatusCode::INTERNAL_SERVER_ERROR, "读取飞牛授权目录失败"),
+    };
+    ([(axum::http::header::CACHE_CONTROL, "no-store")], response).into_response()
 }
 
 #[derive(Deserialize)]
@@ -123,6 +110,10 @@ pub(super) async fn check(
     if !check_token(&state.token, &req) {
         return err_json(StatusCode::UNAUTHORIZED, "invalid token");
     }
+    let uid = req
+        .extensions()
+        .get::<crate::gateway::GatewayUser>()
+        .map(|user| user.0);
     let body = match axum::body::to_bytes(req.into_body(), 8 * 1024).await {
         Ok(body) => body,
         Err(error) => return err_json(StatusCode::BAD_REQUEST, &error.to_string()),
@@ -134,21 +125,10 @@ pub(super) async fn check(
     if request.path.is_empty() || request.path.len() > 4096 {
         return err_json(StatusCode::BAD_REQUEST, "目录路径为空或过长");
     }
-    let mut roots = std::env::var_os("TRIM_DATA_SHARE_PATHS")
-        .map(|paths| {
-            std::env::split_paths(&paths)
-                .filter(|path| path.is_absolute())
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    if roots.is_empty() {
-        if let Some(root) = Path::new(&state.share_dir).parent() {
-            roots.push(root.to_path_buf());
-        }
-    }
-    let result =
-        tokio::task::spawn_blocking(move || directory_health(Path::new(&request.path), &roots))
-            .await;
+    let result = tokio::task::spawn_blocking(move || {
+        project_directory_health(Path::new(&state.share_dir), Path::new(&request.path), uid)
+    })
+    .await;
     match result {
         Ok(Ok(health)) => Json(json!({
             "success": true,
@@ -157,7 +137,10 @@ pub(super) async fn check(
             "writable": health.writable,
         }))
         .into_response(),
-        Ok(Err(error)) => err_json(StatusCode::UNPROCESSABLE_ENTITY, &error),
+        Ok(Err(DirectoryError::GrantsUnavailable)) => {
+            err_json(StatusCode::SERVICE_UNAVAILABLE, GRANTS_UNAVAILABLE)
+        }
+        Ok(Err(DirectoryError::Path(error))) => err_json(StatusCode::UNPROCESSABLE_ENTITY, &error),
         Err(error) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
     }
 }
@@ -223,6 +206,7 @@ pub(super) async fn take_result_http(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::project_dirs::directory_health;
 
     #[test]
     fn accepts_a_real_directory_and_reports_access() {

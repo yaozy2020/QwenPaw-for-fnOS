@@ -183,7 +183,7 @@ impl InstallState {
     pub(super) fn run_uv(
         &self,
         python: &Path,
-        channel: &InstallChannel,
+        plan: &super::base_path_patch::InstallPlan<'_>,
         mirror: &str,
         pip_log: &str,
     ) -> Result<(), String> {
@@ -199,9 +199,7 @@ impl InstallState {
             .map_err(|e| format!("创建安装临时目录失败: {e}"))?;
         let result = [InstallerTool::PipBootstrap, InstallerTool::Uv]
             .into_iter()
-            .try_for_each(|tool| {
-                self.run_installer(python, channel, mirror, pip_log, tool, &scratch)
-            });
+            .try_for_each(|tool| self.run_installer(python, plan, mirror, pip_log, tool, &scratch));
         let cleanup =
             std::fs::remove_dir_all(&scratch).map_err(|e| format!("清理安装临时目录失败: {e}"));
         result.and(cleanup)
@@ -210,7 +208,7 @@ impl InstallState {
     fn run_installer(
         &self,
         python: &Path,
-        channel: &InstallChannel,
+        plan: &super::base_path_patch::InstallPlan<'_>,
         mirror: &str,
         pip_log: &str,
         tool: InstallerTool,
@@ -233,32 +231,34 @@ impl InstallState {
             .map_err(|error| format!("选择安装缓存目录失败: {error}"))?;
         std::fs::create_dir_all(&cache_dir)
             .map_err(|error| format!("创建安装缓存目录失败: {error}"))?;
-        let mut cmd = Command::new(python);
-        match tool {
+        let mut cmd = match tool {
             InstallerTool::PipBootstrap => {
-                let requirements = super::base_path_patch::bootstrap_lock_for(channel)?;
+                let mut cmd = crate::child_process::runtime(python);
+                let requirements = plan.bootstrap_lock()?;
                 cmd.arg("-m")
                     .arg("pip")
                     .args(uv_bootstrap_args(&requirements));
                 if !mirror.is_empty() {
                     cmd.env("PIP_INDEX_URL", mirror);
                 }
+                cmd
             }
             InstallerTool::Uv => {
                 let uv = python
                     .parent()
                     .ok_or_else(|| "venv Python 路径缺少 bin 目录".to_string())?
                     .join("uv");
-                let requirements = super::base_path_patch::requirements_lock(channel)?;
-                cmd = Command::new(uv);
-                cmd.args(uv_install_args(channel, requirements.as_deref()))
+                let requirements = plan.requirements_lock()?;
+                let mut cmd = crate::child_process::runtime(&uv);
+                cmd.args(uv_install_args(plan.channel, requirements.as_deref()))
                     .arg("--python")
                     .arg(python)
                     // Patch files must never share an inode with the installer cache.
                     .env("UV_LINK_MODE", "copy")
                     .env("UV_DEFAULT_INDEX", mirror);
+                cmd
             }
-        }
+        };
         cmd.env("TMPDIR", scratch);
         cmd.env(
             match tool {

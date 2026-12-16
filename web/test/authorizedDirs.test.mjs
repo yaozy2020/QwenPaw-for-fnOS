@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { buildAuthorizationUrl, parseAuthCallback, mergeProjectDirs, removeProjectDir, bindAuthorizedDirectory, unlinkAuthorizedDirectory, loadProjectDirs, checkDirectory, readAuthorizationResult, authorizeDirectory } from "../src/authorizedDirs.ts";
+import { buildAuthorizationUrl, parseAuthCallback, mergeProjectDirs, removeProjectDir, bindAuthorizedDirectory, unlinkAuthorizedDirectory, loadProjectDirs, checkDirectory, readAuthorizationResult, authorizeDirectory, requestDirectory, AppAuthorizationError, WorkspaceUnavailable } from "../src/authorizedDirs.ts";
 
 function jsonBody(body, init = {}) {
   return new Response(body, { ...init, headers: { "content-type": "application/json", ...init.headers } });
@@ -76,6 +76,32 @@ test("removing the last project directory uses the upstream DELETE route", async
   assert.deepEqual(calls.map(call => call.method), ["GET", "DELETE"]);
 });
 
+test('workspace distinguishes an unavailable list from a 503 with a specific explanation', async t => {
+  const responses = [jsonBody('{', { status: 503 }), Response.json({}, { status: 503 }),
+    Response.json({ detail: 'Workspace is being restored' }, { status: 503 })];
+  t.mock.method(globalThis, 'fetch', async () => responses.shift());
+  for (let i = 0; i < 2; i++) {
+    await assert.rejects(loadProjectDirs(), error => error instanceof WorkspaceUnavailable && !error.saving);
+  }
+  await assert.rejects(loadProjectDirs(), /Workspace is being restored/);
+});
+
+for (const [method, action] of [['PUT', bindAuthorizedDirectory], ['DELETE', unlinkAuthorizedDirectory]]) {
+  test(`workspace reports an unconfirmed ${method} on 503 without retrying`, async t => {
+    const calls = [];
+    t.mock.method(globalThis, 'fetch', async (_url, init) => {
+      calls.push(init.method ?? 'GET');
+      return calls.length === 1 ? Response.json({ project_dirs: [{ path: '/vol1/old' }] }) : new Response(null, { status: 503 });
+    });
+    await assert.rejects(action(method === 'PUT' ? '/vol1/new' : '/vol1/old'), error => {
+      assert.ok(error instanceof WorkspaceUnavailable && error.saving);
+      assert.match(error.message, /HTTP 503/);
+      return true;
+    });
+    assert.deepEqual(calls, ['GET', method]);
+  });
+}
+
 test("structured upstream errors remain readable", async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (_input, init = {}) => {
@@ -92,6 +118,45 @@ test("structured upstream errors remain readable", async () => {
     });
   } finally {
     globalThis.fetch = originalFetch;
+  }
+});
+
+test('access_denied is distinct from cancellation in the callback page and the console', async t => {
+  const html = await readFile(new URL('../src/auth-callback.html', import.meta.url), 'utf8');
+  const source = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const search = '?status=error&error=access_denied&method=pickUserFile&state=abc';
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true }));
+  for (const language of ['zh-CN', 'en']) {
+    const dom = { title: {}, message: {}, close: { addEventListener() {} } };
+    const win = { navigator: { language }, location: { search, origin: 'https://nas.example' },
+      setTimeout() { assert.fail('a refusal must not schedule the success redirect'); } };
+    win.parent = win;
+    new Function('window', 'document', 'location', source)(win, { getElementById: id => dom[id], cookie: '' }, win.location);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(dom.message.textContent, language === 'en' ? /permission.*access_denied/i : /权限.*access_denied/);
+  }
+  assert.throws(() => parseAuthCallback(search, 'abc'), /权限.*access_denied/);
+  assert.throws(() => parseAuthCallback('?status=cancel&state=abc', 'abc'), /已取消/);
+});
+
+test('fnOS app authorization failure remains distinct across SDK errors and callback pages', async t => {
+  const html = await readFile(new URL('../src/auth-callback.html', import.meta.url), 'utf8');
+  const source = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const search = '?status=error&error=1003103&method=pickUserFile&state=abc';
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true }));
+  for (const language of ['zh-CN', 'en']) {
+    const dom = { title: {}, message: {}, close: { addEventListener() {} } };
+    const win = { navigator: { language }, location: { search, origin: 'https://nas.example' },
+      setTimeout() { assert.fail('an app authorization failure must not redirect'); } };
+    win.parent = win;
+    new Function('window', 'document', 'location', source)(win, { getElementById: id => dom[id], cookie: '' }, win.location);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(dom.message.textContent, language === 'en' ? /1003103.*App Center.*disable.*enable/ : /1003103.*应用中心停用.*再启用/);
+  }
+  assert.throws(() => parseAuthCallback(search, 'abc'), AppAuthorizationError);
+  for (const error of [{ code: '1003103' }, { msg: '应用鉴权异常(1003103)' }, new Error('Error 1003103')]) {
+    const sdk = { ready: async () => {}, pickUserFile: async () => { throw error; } };
+    await assert.rejects(requestDirectory(sdk, '', {}, new AbortController().signal), AppAuthorizationError);
   }
 });
 

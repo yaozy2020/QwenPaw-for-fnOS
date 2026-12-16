@@ -374,7 +374,7 @@ mod tests {
 
     #[test]
     fn accepts_supported_release_spellings_without_changing_requests() {
-        for version in ["2.3.0", "2.3.0.post1", "2.3.1b2", "2.3.0-beta.4"] {
+        for version in ["2.3.0", "2.3.0.post1", "2.3.1", "2.3.1b2", "2.3.0-beta.4"] {
             let (api, server) = serve(404, "not found");
             let note = fetch_upstream_with_bases(version, &api, "http://127.0.0.1:1").unwrap();
             server.join().unwrap();

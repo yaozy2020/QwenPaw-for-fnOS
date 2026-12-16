@@ -41,6 +41,7 @@ pub(super) async fn start(
         .unwrap_or_else(|e| Err(e.to_string()));
     match res {
         Ok(pid) => {
+            state.invalidate_auth_cache();
             state.events.invalidate();
             Json(json!({"ok": true, "success": true, "code": "service_started", "message": "QwenPaw 已启动", "pid": pid}))
                 .into_response()
@@ -69,6 +70,7 @@ pub(super) async fn stop(
         Err(response) => return *response,
     };
     state.kernel.stop().await;
+    state.invalidate_auth_cache();
     if let Some(error) = stop_verification_error(&state.kernel) {
         return err_json(StatusCode::INTERNAL_SERVER_ERROR, &error);
     }
@@ -88,6 +90,7 @@ pub(super) async fn restart(
         Err(response) => return *response,
     };
     state.kernel.stop().await;
+    state.invalidate_auth_cache();
     if let Some(error) = stop_verification_error(&state.kernel) {
         return err_json(StatusCode::INTERNAL_SERVER_ERROR, &error);
     }
@@ -97,6 +100,7 @@ pub(super) async fn restart(
         .unwrap_or_else(|e| Err(e.to_string()));
     match res {
         Ok(pid) => {
+            state.invalidate_auth_cache();
             state.events.invalidate();
             Json(json!({"ok": true, "success": true, "code": "service_restarted", "message": "QwenPaw 已重启", "pid": pid}))
                 .into_response()

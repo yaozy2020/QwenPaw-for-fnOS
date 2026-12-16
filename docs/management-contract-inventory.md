@@ -1,6 +1,6 @@
 # 管理层现行契约
 
-本文对应 1.7.0 工作树，记录接口和运行行为。发布状态、送审包与已执行验证见[当前交接](session-handoff-2026-11-04.md)，架构与测试选择见[架构与验证](management-refactor-plan.md)。历史方案不作为现行契约。
+本文对应 1.8.0 工作树，记录接口和运行行为。发布状态、送审包与已执行验证见[当前交接](session-handoff-2026-11-04.md)，架构与测试选择见[架构与验证](management-refactor-plan.md)。历史方案不作为现行契约。
 
 ## 入口与管理核心
 
@@ -20,6 +20,10 @@
 服务身份核验包括 PID、starttime 和可执行路径；`/proc/PID/exe` 受限时才回退完整 cmdline 并规范化比较。登记与当前目标一致则复用；无登记的 orphan 仅在所需历史证据及唯一目标身份均可核验时接管，多实例或未知身份失败关闭。健康内核不因重装被任意停止。
 
 停服核验管理进程时，读取 `/proc` 目标返回 `ENOENT` 或 `ESRCH` 按进程已消失处理，权限和 I/O 错误不能作为退出证据。停服确认目标进程退出后，在生命周期锁内检查已有的 `supervisor.lock` 是否可独占。等待时间取 2 秒与正常停服剩余时限中的较小值。锁仍被占用时返回失败，保留已有登记与停服记录，阻止本次重启或卸载继续。
+
+内核状态缓存失效后，同一时间只允许一次 `/proc` 扫描。扫描期间释放共享状态锁，提交时重新检查进程代次。启动、停止或切换端口后，旧扫描无法写回进程身份和 PID 文件。成功确认没有进程时，结果可复用 2 秒。扫描失败会保留原进程身份，下次查询重新发现。
+
+面板在读取内核快照前记录鉴权缓存代次。同一代的并发查询共享一次探测，等待超时返回 `unknown`。失效后，旧请求只可使用已经刷新的有效结果，否则返回 `unknown`，不会重试旧端口。此缓存仅用于展示。
 
 卸载在生命周期锁内核验已登记和重新发现的监督者停服结果，回收 `install.pid` 登记的安装进程，并在发送信号前收集各内核实例的进程组和后代。卸载复查允许端口记录过期，按应用 UID、venv 解释器和启动参数核验内核，按应用 UID 和继承的工作目录及入口记录标记核验脱离父进程的任务。仍有无法确认归属的 venv 进程时中止删除。完整删除允许在 `home` 已删除后重试，不凭调用者身份推定遗留进程归属。
 
@@ -47,7 +51,7 @@
 - 独立 TCP 只有 GET/HEAD、200 的已知哈希资产使用一年 immutable；识别 `/assets/` 及 `/app/qwenpaw/web/assets/` 下单层 Vite 文件名，八位哈希可含 `-` 和 `_`。HTML、API、预览与错误响应不使用此缓存。
 - Gateway 和独立端口仅对已知内置页面及单段 `/apps/<id>` 的 GET/HEAD 统一尾斜杠，保留查询串；不扩大到图片、未知页面、API 和写请求。文件预览 URL 中已编码的 `#`、`%` 可作为文件名内容，保留原始编码、HEAD、Range 和 If-Range，不对预览内容做 Console 重写。
 
-**Console 只读路径**：post1/beta2/beta3 的原生访客通道允许明确的内置页面，以及 `/chat/*`、`/settings/*`、`/console/*`、单段 `/apps/<id>` 和 7 个随包图片，仅限 GET/HEAD。页面与图片不依赖 localStorage Bearer，页面内业务 API 继续原生鉴权；未知路径、任意插件页面、更深 App 子路径及写请求不自动放行。Rust 旧内核预检与 Python 载荷规则一致。回归从实际出货 JS 提取 38 个页面实例，清单提取失败必须报错。
+**Console 只读路径**：2.3.1/post1/beta2/beta3 的原生访客通道允许明确的内置页面，以及 `/chat/*`、`/settings/*`、`/console/*`、单段 `/apps/<id>` 和 7 个随包图片，仅限 GET/HEAD。页面与图片不依赖 localStorage Bearer，页面内业务 API 继续原生鉴权；未知路径、任意插件页面、更深 App 子路径及写请求不自动放行。Rust 旧内核预检与 Python 载荷规则一致。回归从实际出货 JS 提取 38 个页面实例，清单提取失败必须报错。
 
 **密码恢复**：`POST /kernel/admin-password` 只接受新密码，保留管理授权、CSRF 和操作互斥，经核验私有通道检查账号及桌面绑定并原子替换原生密码和签名密钥。不清空账号、不重启内核、不改飞牛会话或绑定；新记录使用参数化 scrypt，旧 SHA-256 验证成功后迁移。旧 `/kernel/reset-auth` 不再注册，历史 journal 仍恢复。收养实例返回 `native_auth_adopted_restart_required`，须先重启内核重建私有通道。
 
@@ -65,14 +69,15 @@
 
 ## 配置、安装与适配载荷
 
-- 配置经 Rust 平台模块及 ManagementCore；端口、日志和桌面入口有恢复事务。HTTP/私有控制共用收尾，根据事务通知标记先清展示缓存再发 SSE，错误后的必要刷新不能漏掉；空补丁不通知，状态查询不改配置。
-- 向导与面板支持六档日志级别及 `aliyun/tsinghua/ustc/tencent/official` 五源。种子值仅文件不存在时写入，升级/保留数据重装沿用原镜像。升级向导只回填预设标识或 `keep`，自定义地址不回显原文。`keep` 仅在升级需要下载且源文件不存在时按阿里云初始化。新源与安装仅 HTTPS；旧 HTTP 可读/查询，恢复安装前迁移为同地址 HTTPS，不静默换官方源。
+- 配置经 Rust 平台模块及 ManagementCore，端口、日志和桌面入口有恢复事务。HTTP 和私有控制共用收尾，分别判断是否清除鉴权展示缓存和通知 SSE。需要两者时先清缓存再发通知。同值保存可通知刷新并保留在途探测，空补丁不通知，状态查询不改配置。
+- 向导与面板支持六档日志级别及 `aliyun/tsinghua/ustc/tencent/official` 五源。种子值仅文件不存在时写入，升级/保留数据重装沿用原镜像。升级向导只回填预设标识或 `keep`，自定义地址不回显原文。新安装、无源记录时的升级回显以及升级需要下载且源文件不存在时的 `keep` 默认使用腾讯云。新源与安装仅 HTTPS；旧 HTTP 可读/查询，恢复安装前迁移为同地址 HTTPS，不静默换官方源。
 - 内核和独立反代支持 `0` 自动分配或 1024–65535 自定义。自启动前先绑定管理与独立 Web 入口，再选择内核回环端口。`service_port` 为 `0`、已占用或与入口冲突时自动分配并原子回写，后续启动优先复用空闲的已保存端口；`/status`、安装健康检查、Gateway 和反代读取实际端口。内部管理仅在未显式设置 SUPERVISOR_PORT 时退避至动态回环端口，0600 记录供健康检查读取。唯一可识别旧监督者须安全收尾，不能当外部冲突绕开。
 - 安装在独立 staging/rollback venv 中进行。事务临时文件只移除普通文件或符号链接本身，再 create_new，拒绝其他类型；持久化提交决定区分恢复分支。未提交失败先停新实例、还原环境和 pin、恢复旧服务；恢复不完整保留证据并阻断写操作。
-- post1/beta2/beta3 分别使用完整 Console、后端、bootstrap.lock 和 requirements.lock，清单校验路径与哈希；补丁根或锁缺失不能降级安装。锁内唯一 `qwenpaw==目标` 必须匹配，uv 仅接收锁并 `--require-hashes`，引导用 `--no-deps`。其他版本保持既有依赖解析，不宣称全锁。
-- uv 固定复制模式与 `var/uv-cache-v2`，按 UID 隔离，旧缓存保留；补丁文件不得写穿缓存。新缓存首次需下载。已知官方/历史摘要可接受，未知修改拒绝覆盖；旧资源只在 staging 按 delete_files 清单核验清理。两套 Console 重建后 post1 有 8,202 个历史删除记录；Rust 与 FPK 审计均限制为最多 12,288 条，安装清单总字节上限仍为 4 MiB。
+- 2.3.1/post1/beta2/beta3 分别使用完整 Console、后端、bootstrap.lock 和 requirements.lock，清单校验路径与哈希；补丁根或锁缺失不能降级安装。锁内唯一 `qwenpaw==目标` 必须匹配，uv 仅接收锁并 `--require-hashes`，引导用 `--no-deps`。其他版本保持既有依赖解析，不宣称全锁。
+- uv 固定复制模式与 `var/uv-cache-v2`，按 UID 隔离，旧缓存保留；补丁文件不得写穿缓存。新缓存首次需下载。已知官方/历史摘要可接受，未知修改拒绝覆盖；旧资源只在 staging 按 delete_files 清单核验清理。新版 Console 重建后 post1 有 8,202 个历史删除记录；Rust 与 FPK 审计均限制为最多 12,288 条，安装清单总字节上限仍为 4 MiB。
+- 环境继承由 `child_process.rs` 在构造命令时控制。平台回调读取本次 `TRIM_APP_STATUS`、`TRIM_TEMP_LOGFILE`、身份和向导参数。启动 `service`、`serve` 时，在 `TRIM_*` 和 `wizard_*` 中只保留 `TRIM_APPDEST`、`TRIM_PKGVAR`、`TRIM_PKGHOME`、`TRIM_PKGETC`、`TRIM_DATA_SHARE_PATHS`、`TRIM_DATA_ACCESSIBLE_PATHS`、`TRIM_SERVICE_PORT` 和 `TRIM_API_TOKEN`。最后一项仅供本机飞牛授权查询，不持久化，不进入前端、日志或受管内核。创建 venv、运行 pip/uv、探测 Python 与内核、执行 init/app 时两类变量全部移除。过滤不改写父进程或既有会话。
 - `RuntimeAdapter` 固定 argv 管理 venv、pip、CLI 及限定探针，不承担 Python 管理策略。激活前重定位 console-script shebang；真实 venv 验证覆盖 sys.prefix、import、脚本执行及后续 pip。
-- 1.7.3 由 `RuntimeAdapter` 统一设置 `qwenpaw init` 与 `qwenpaw app` 的 `VIRTUAL_ENV` 和 `PATH`。优先使用受管 venv，其次是飞牛 Node.js、Python 和可选工具，最后使用系统路径。仅在创建命令时检查 `/var/apps/<套件>/target` 与 `/volN/@appcenter/<套件>`，优先选择 `nodejs_v24` 和 `python312`。追加套件动态库时将系统多架构库目录置前。仅继承环境的子进程沿用这些路径，不改变安装器、版本探测或系统环境。
+- `RuntimeAdapter` 统一设置 `qwenpaw init` 与 `qwenpaw app` 的 `PATH`。优先使用受管 venv，其次是飞牛 Node.js、Python 和可选工具，最后使用系统路径。仅在创建命令时检查 `/var/apps/<套件>/target` 与 `/volN/@appcenter/<套件>`，优先选择 `nodejs_v24` 和 `python312`。追加套件动态库时将系统多架构库目录置前。受管子进程统一清除外层 `VIRTUAL_ENV`、`PYTHONHOME` 和 `PYTHONPATH`，由 QwenPaw 自行管理虚拟环境状态；仅继承环境的子进程沿用注入的工具路径，不改变系统环境。
 - 1.7.3 管理端 `GET /kernel/environment` 仅供「部署版本 → 本机环境」展开或手动刷新。返回 `venv`（受管 python3 文件是否存在）及 `tools`，每项有名称、状态 `ready/missing/failed/timeout`，找到命令时附来源 `venv/fnos/system` 与可解析的版本号。无内核时仍可查看飞牛与系统工具。固定查询 11 种命令，复用默认命令和动态库路径，隔离项目配置，每个输出流最多 4 KiB，不返回原始输出和目录。单项启动预算 1.2 秒，整组 4 秒，超时另需回收子进程。安装中返回 409，已有自检返回 429。不参与启动、状态轮询、安装或依赖下载。
 - 1.7.3 升级日志按已有检查结果区分适配补丁更新和环境缺损恢复。已安装的内核版本与版本钉一致、仅需更新适配补丁时，记录保留版本并更新补丁。两者沿用同一安装事务及原有重试限制。
 - 1.7.2-6 安装、升级和配置回调每次尝试追加 `qwenpaw-config.log` 后检查大小，无需管理服务在线。超过 10 MiB 时复用运行日志的原地截短逻辑，保留最近约 128 KiB。截短失败只记录诊断，保留回调原有退出码和向导错误输出。
@@ -84,7 +89,7 @@
 - 1.7.1 在监督者持锁、写入本次 `shutdown-generation.json` 前读取前次记录。前次仍为 running 或记录不可读时，保留事务恢复、已有内核收养及管理入口，跳过本次普通自动拉起；无记录或正常停服按原配置处理。显式安装、手动启动和配置重启仍执行各自的就绪条件。
 - 标记 `TRIM_APP_STATUS=UPGRADE` 且精确版本钉命中随包适配版本或有待应用补丁时，安装回调保留已保存设置，将内核检查和启动延迟到升级回调。1.7.1-1 覆盖补丁指纹相同的情况。升级回调启动管理进程前预判是否需补丁，待更新时抑制旧内核自启动；事务恢复后以重新读取的版本钉及补丁为准。旧包在卸载回调中可能清除停止记录，跨版本升级不能依赖该记录判断上次退出状态。
 - 外壳升级保留内核 pin；适配变化经原版本事务更新，旧 post1 等价指纹不能跳过本次 auth 补丁。私有入口按完整版本集合核验，只接受清单中的已知历史 auth/entry 组合，未知或跨版本混合拒绝；摘要以源码清单与 entry_login 校验为准。
-- `version_index.rs` 查询最近 10 个版本，按最早制品发布时间倒序，同时间或无日期用既有 PEP 440 规则；升级/降级独立比较版本，不看列表位置。`adapted_versions` 列出返回列表内的随包匹配项。`adapted_version` 仅兼容旧客户端，指向列表中的正式版基线。仅当 `patches/verified-version` 对应的正式版在列表内且不会引发降级时，才以 `recommended_version` 推荐和预选。`patches/retained-versions` 中的 b2、b3 仅预适配，需手动选择。外壳不会定时查源，同一时间只安装一版内核。
+- `version_index.rs` 查询最近 10 个版本，按最早制品发布时间倒序，同时间或无日期用既有 PEP 440 规则；升级/降级独立比较版本，不看列表位置。`adapted_versions` 列出返回列表内的随包匹配项。`adapted_version` 仅兼容旧客户端，指向列表中的正式版基线。仅当 `patches/verified-version` 对应的正式版在列表内且不会引发降级时，才以 `recommended_version` 推荐和预选。`patches/retained-versions` 保留 post1、b2、b3 的手动安装与原版本恢复；其中 b2、b3 不推荐、不预选。外壳不会定时查源，同一时间只安装一版内核。
 - 保留数据重装仅在 var 根属主/组正确且模式精确 0770 时收敛至 0750，不递归或 chown；其他权限与升级检查仍失败关闭。
 
 ## 管理台状态、导航和任务
@@ -107,7 +112,16 @@ Vue 3 是唯一前端，预编译单文件，不加载 CDN、运行时模板编�
 - 行号单调，按稳定块复用 DOM；支持高亮、复制和筛选导出。清空/切页/销毁通过请求序号淘汰旧响应，清空只在 HTTP 成功且 success:true 后清画面。空导出不生成文件。
 - `/logs`、`/kernel/install-log` 共用尾读器，以捕获文件末尾为界，8 KiB 分块、最多 256 KiB，仅截断最终行（UTF-8 安全、2000 字节）；保持首残行、CRLF 和非法 UTF-8 处理。默认/上限为运行日志 80/2000、安装日志 40/500。
 - 目录以 QwenPaw project_dirs 登记，资源声明四项文件授权 scope。绑定/解绑先读有效列表，只提交规范化 path 和适用 label，不写回 exists 等只读字段；异常停止写回，错误显示在目录区。解绑不删除文件。
-- 权限复查仅检查 TRIM_DATA_SHARE_PATHS 内归一化后仍合法的路径。授权结果带 CSRF 的 POST 一次消费；监听先于导航，回调为同源绝对地址，恢复 5 分钟内落盘结果并在成功后清除。只在结果发布成功后返回/关闭，失败保留错误；关闭与查询协调，嵌入回调只用同源且 state 匹配消息由父页收起。
+- `wizard_project_dir` 可选一个工作目录。可解析绝对路径、`vol数字/` 开头的卷路径、JSON 字符串及单元素路径数组。安装回调用 0600 `install-project-dir` 暂存路径。已通过校验时保存规范化路径，外部目录的授权或权限若尚未生效，暂存的选择仅供稍后复查，不作为授权根。首次部署初始化后及保留数据重装时复查范围、真实路径、读写和进入权限，通过后合并默认 Agent 的 `project_dirs` 与旧 `project_dir`，保留原目录顺序及其他设置。成功后清除暂存。有待应用目录且内核运行时先停内核，成功后重启加载。
+- 飞牛安装回调在 `TRIM_APP_STATUS=INSTALL` 且平台提供应用鉴权环境时，若本次配置启动了管理服务，会在内核事务结束后持生命周期锁核验 PID 和启动时间，正常停止该实例。保留已在运行的实例。待选目录在临时服务收尾后暂存，正式 `main start` 使用当次平台环境。保留数据重装时，仅在恢复正常、上次干净退出、没有运行中的内核且满足自启动条件时，在启动内核前复用初始化的授权检查。空外壳等首次内核部署再处理。升级回调使用已安装的程序启动服务。飞牛提供 `UPGRADE` 和应用鉴权环境时，按原版本钉完成恢复与核验，再按已登记的进程身份停止临时服务，交给飞牛正式启动。重复回调识别到当前版本的健康实例时沿用原核验流程。
+- 1.8.0 安装留空会清除旧暂存，升级回调不覆盖待应用选择。目录未授权、不可用、实际路径改变或新增将超过 10 个上限时，清除待应用选择、记录提示并继续，不写入 Agent。暂存文件读写或清理失败、Agent 配置异常仍需报告错误。
+- 1.8.0 遵循飞牛[调用方式](https://developer.fnnas.com/api/calling/)和[用户个人授权路径](https://developer.fnnas.com/api/authorization/user-access/)。飞牛 App 和就绪的桌面宿主调用 `pickUserFile({ directory: true })`，仅接受 `code=0` 且返回单个合法目录。已知路径用 `authorizeUserFile(path)`，兼容 SDK 0.5.0 的 `true` 和文档的单个匹配路径数组。拒绝、取消、异常及过期结果不触发绑定或换入口重试。独立浏览器走原授权页，内嵌 Web 在 SDK 初始化超时且尚未发起选择时保留同源授权遮罩，移动 App 不回退网页。
+- 管理接口 `GET /authorized-dirs/available` 经鉴权返回飞牛授给应用的可读写目录，排除应用自有共享根和重叠路径，响应禁止缓存。控制台只显示未绑定项。点击「绑定到工作区」时重新读取同一列表，只有完整路径仍匹配才读取最新工作区、合并、提交一次并回读确认。复查失败或目录消失时清除失效选项，不写工作区。刷新不写入，解绑不撤销飞牛授权。`POST /authorized-dirs/check` 保留给重新授权后的路径检查。
+- 管理服务通过[飞牛本机 Unix Socket](https://developer.fnnas.com/api/calling/)调用 [`trim.file.getSharedAccessibleFolders`](https://developer.fnnas.com/api/authorization/shared-access/)。经 Gateway 校验的管理员请求额外以该身份的数字 UID 查询 [`trim.file.getUserAccessibleFolders`](https://developer.fnnas.com/api/authorization/user-access/)。回环和安装初始化不读请求头推断 UID。两项独立处理，保留成功项。通信故障、未带明确拒绝的 HTTP 5xx 或[业务码 200006](https://developer.fnnas.com/api/error-codes/)最多再查一次。两类查询时每次限时 1 秒，仅查共享时每次限时 2 秒。无 `TRIM_API_TOKEN` 时沿用 `TRIM_DATA_ACCESSIBLE_PATHS`。应用自带共享目录可独立检查。
+- 列表响应保留 `success` 和 `paths`，另用 `issues` 返回去敏错误类别或代码。共享查询成功时即使为空也不补入启动记录。共享查询失败时，`startup` 仅列出飞牛启动变量中规范化路径不变、可读写进入且与应用共享根无重叠的目录。只有短暂失败或接口不可用（HTTP 404、飞牛 200005）才可能返回 `confirm_startup=true`。用户确认完整路径后复查，仍满足条件或已实时确认方可写入。普通绑定失败不会自动切换到启动记录。启动记录不用于补充安装或重新授权检查的实时查询结果。选择器报 1003103 时本页暂停从启动记录绑定，不自动重试。授权查询返回 HTTP 401 或飞牛返回 1003103 时，提示等任务结束后在飞牛应用中心停用再启用 QwenPaw，多个相同提示合并显示。
+- 应用向导选择和控制台复查共用 `project_directory_health`。按飞牛[环境变量](https://developer.fnnas.com/docs/core-concepts/environment-variables/)约定，以 `:` 分隔 `TRIM_DATA_SHARE_PATHS` 和 `TRIM_DATA_ACCESSIBLE_PATHS`。共享根缺失时保留应用数据目录父目录的回退。只接受有效绝对根下且规范化后仍在范围内的目录。用户授权路径不作为应用数据或卸载根。网页授权结果带 CSRF 的 POST 一次消费，监听先于导航，回调为同源绝对地址。只在结果发布成功后返回或关闭，失败保留错误。关闭与查询协调，嵌入回调只用同源且 state 匹配消息由父页收起。
+- 1.8.0 管理台须确认状态可用、内核已安装且运行、无安装或待恢复任务，才读取目录或打开选择器。停机或进程标识变化后丢弃旧列表，旧读取不能继续提交。无具体错误详情的 503 在目录区仅提示一次，保存结果未知时提示刷新列表核对，刷新只读。离线恢复说明始终可查。
+- 管理台仅尝试恢复页面加载时已有、首个可用状态到达时仍有效且 state 匹配的 5 分钟内授权回调，无需先访问授权页。恢复绑定在读取有效列表后、提交 PUT 前核对并清除对应本地回调，避免响应丢失后重新加载页面再次提交。
 - 原生打开通过 TrimApp.ready → openFileManager，独立浏览器隐藏此入口；异常、false、失败标记或非零 code 明确报错，空响应不伪报成功。共用授权遮罩处理焦点、Escape 和恢复。
 - 备份复用上游 `/app/qwenpaw/web/backups`。可选 backup:true 在停机安装 worker 中创建校验私有 preinstall-data.tar，失败中止，不新增下载端点、不自动回写数据。完整删除仅限应用自有根及共享 `.qwenpaw` / `.qwenpaw.secret`，不删外部授权目录。
 

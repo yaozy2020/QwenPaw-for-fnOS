@@ -289,6 +289,8 @@ pub struct KernelManager {
     port: AtomicU16,
     log_level: Mutex<String>,
     state: Mutex<State>,
+    /// Serialize stale status scans without holding the state mutex across /proc enumeration.
+    status_discovery: Mutex<()>,
     version_probe: Mutex<()>,
     /// 进程生命周期操作的序列化锁。
     ///
@@ -305,6 +307,7 @@ struct State {
     shutdown: bool,
     tracked: i32,
     tracked_identity: Option<procfs::ProcessIdentity>,
+    process_generation: u64,
     native_proxy_identity: Option<procfs::ProcessIdentity>,
     pending_stop: Vec<procfs::ProcessIdentity>,
     last_stop_clean: bool,
@@ -373,6 +376,7 @@ impl KernelManager {
             port: AtomicU16::new(port),
             state: Mutex::new(State::default()),
             lifecycle: Mutex::new(()),
+            status_discovery: Mutex::new(()),
             version_probe: Mutex::new(()),
         }
     }
@@ -404,7 +408,12 @@ impl KernelManager {
     }
 
     pub fn set_port(&self, port: u16) {
-        self.port.store(port, Ordering::Relaxed);
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if self.port.swap(port, Ordering::Relaxed) != port {
+            // Discovery matches the command line against the port it started with.
+            state.process_generation = state.process_generation.wrapping_add(1);
+            state.cache_at = None;
+        }
     }
 
     pub fn log_level(&self) -> String {
@@ -581,6 +590,7 @@ impl KernelManager {
         state.last_stop_clean = false;
         state.stop_diagnostics = diagnostics;
         state.pending_stop = pending;
+        state.process_generation = state.process_generation.wrapping_add(1);
         if target > 0 {
             state.tracked = target;
             state.tracked_identity = target_identity;
@@ -680,8 +690,6 @@ impl KernelManager {
         cmd.stderr(std::process::Stdio::from(log));
         let mut child = cmd.spawn().map_err(|e| format!("spawn kernel: {e}"))?;
         let pid = child.id() as i32;
-        // 原子写:裸 write 在断电/并发下可能留下半截 pid,导致后续识别错乱
-        let _ = crate::install::atomic_write_0600(&self.cfg.pid_file, &format!("{pid}\n"));
         // 收尾线程:wait() 回收僵尸并落退出日志;std Child drop 不杀进程,
         // 内核生命周期仍由自身管理(与原 kill_on_drop(false) 语义一致)
         let log_path = self.cfg.log_file.clone();
@@ -702,10 +710,14 @@ impl KernelManager {
             st.autostart_paused = false;
             st.tracked = pid;
             st.tracked_identity = procfs::process_identity(pid).ok().flatten();
+            st.process_generation = st.process_generation.wrapping_add(1);
             st.native_proxy_identity = st.tracked_identity.filter(|_| compatible);
             st.started_wall = procfs::started_wall(pid);
             st.cache_pid = pid;
             st.cache_at = Some(Instant::now());
+            // Serialize the PID hint with tracked-state updates so an older status
+            // scan cannot overwrite the file after this spawn has committed.
+            let _ = crate::install::atomic_write_0600(&self.cfg.pid_file, &format!("{pid}\n"));
         }
         Ok(pid)
     }
@@ -821,6 +833,7 @@ impl KernelManager {
             return;
         }
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.process_generation = state.process_generation.wrapping_add(1);
         state.tracked = 0;
         state.tracked_identity = None;
         state.pending_stop.clear();
@@ -839,27 +852,84 @@ impl KernelManager {
         }
     }
 
+    fn cached_status_locked(&self, state: &mut State, now: Instant) -> Option<KernelStatus> {
+        let cache_valid = state
+            .cache_at
+            .is_some_and(|at| now.duration_since(at) < Duration::from_secs(2))
+            && state.cache_pid == state.tracked
+            && if state.cache_pid == 0 {
+                state.tracked_identity.is_none()
+            } else {
+                state.sample(now)
+            };
+        if !cache_valid {
+            return None;
+        }
+        let running = state.cache_pid > 0;
+        Some(KernelStatus {
+            pid: state.cache_pid,
+            running,
+            adopted: false,
+            started_at: running.then_some(state.started_wall).flatten(),
+            cpu_percent: running.then_some(state.cache_cpu).flatten(),
+            rss_kb: if running { state.cache_rss_kb } else { 0 },
+            port: self.port(),
+        })
+    }
+
+    fn status_after_discovery_error(&self, state: &mut State, now: Instant) -> KernelStatus {
+        let pid = state.tracked;
+        let identity = state.tracked_identity.filter(|id| id.pid == pid);
+        let running = identity
+            .is_some_and(|id| matches!(procfs::identity_status(id), procfs::IdentityStatus::Alive));
+        let (cpu_percent, rss_kb) = if running && state.sample(now) {
+            (state.cache_cpu, state.cache_rss_kb)
+        } else {
+            (None, 0)
+        };
+        KernelStatus {
+            pid,
+            running,
+            adopted: false,
+            started_at: running.then_some(state.started_wall).flatten(),
+            cpu_percent,
+            rss_kb,
+            port: self.port(),
+        }
+    }
+
     /// 内核状态:受管 pid 失效时 /proc 重新发现并收养(结果缓存 2s)。
     pub fn status_now(&self) -> KernelStatus {
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let now = Instant::now();
-        let cache_valid = st
-            .cache_at
-            .map(|t| now.duration_since(t) < Duration::from_secs(2))
-            .unwrap_or(false)
-            && st.cache_pid != 0
-            && st.cache_pid == st.tracked
-            && st.sample(now);
-        let mut adopted = false;
-        let pid;
-        if !cache_valid {
-            let discovered =
-                procfs::rediscover_all_in_venv(self.port(), &self.cfg.venv_dir).map(|all| {
-                    let best = all.into_iter().max_by_key(|id| id.pid);
-                    (best.map_or(0, |id| id.pid), best)
-                });
-            let (best, identity) = match discovered {
-                Ok(discovered) => discovered,
+        self.status_now_with_discovery(procfs::rediscover_all_in_venv)
+    }
+
+    fn status_now_with_discovery<F>(&self, mut discover: F) -> KernelStatus
+    where
+        F: FnMut(u16, &str) -> Result<Vec<procfs::ProcessIdentity>, String>,
+    {
+        loop {
+            {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(status) = self.cached_status_locked(&mut state, Instant::now()) {
+                    return status;
+                }
+            }
+
+            // Only one stale scan runs at a time. The shared state lock is held
+            // briefly to snapshot and commit, never while enumerating /proc.
+            let scan = self
+                .status_discovery
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let generation = {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(status) = self.cached_status_locked(&mut state, Instant::now()) {
+                    return status;
+                }
+                state.process_generation
+            };
+
+            match discover(self.port(), &self.cfg.venv_dir) {
                 Err(error) => {
                     if let Ok(mut log) = std::fs::OpenOptions::new()
                         .create(true)
@@ -869,54 +939,64 @@ impl KernelManager {
                         use std::io::Write as _;
                         let _ = writeln!(log, "[kernel] status rediscovery failed: {error}");
                     }
-                    (0, None)
+                    let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if state.process_generation != generation {
+                        drop(state);
+                        drop(scan);
+                        continue;
+                    }
+                    return self.status_after_discovery_error(&mut state, Instant::now());
                 }
-            };
-            if best != st.tracked
-                || identity.map(|id| id.starttime) != st.tracked_identity.map(|id| id.starttime)
-            {
-                adopted = best > 0;
-                st.tracked = best;
-                st.tracked_identity = identity;
-                st.started_wall = if best > 0 {
-                    procfs::started_wall(best)
-                } else {
-                    None
-                };
-                if best > 0 {
-                    let _ =
-                        crate::install::atomic_write_0600(&self.cfg.pid_file, &format!("{best}\n"));
+                Ok(all) => {
+                    let identity = all.into_iter().max_by_key(|id| id.pid);
+                    let best = identity.map_or(0, |id| id.pid);
+                    let started_wall = (best > 0).then(|| procfs::started_wall(best)).flatten();
+                    let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if state.process_generation != generation {
+                        drop(state);
+                        drop(scan);
+                        continue;
+                    }
+
+                    let mut adopted = false;
+                    if best != state.tracked
+                        || identity.map(|id| id.starttime)
+                            != state.tracked_identity.map(|id| id.starttime)
+                    {
+                        adopted = best > 0;
+                        state.tracked = best;
+                        state.tracked_identity = identity;
+                        state.started_wall = started_wall;
+                        state.process_generation = state.process_generation.wrapping_add(1);
+                        if best > 0 {
+                            let _ = crate::install::atomic_write_0600(
+                                &self.cfg.pid_file,
+                                &format!("{best}\n"),
+                            );
+                        }
+                    }
+                    let pid = state.tracked;
+                    state.cache_pid = pid;
+                    state.cache_at = Some(Instant::now());
+                    let now = Instant::now();
+                    let running = pid > 0 && procfs::process_alive(pid);
+                    let started_wall = if running { state.started_wall } else { None };
+                    let (cpu, rss) = if running && state.sample(now) {
+                        (state.cache_cpu, state.cache_rss_kb)
+                    } else {
+                        (None, 0)
+                    };
+                    return KernelStatus {
+                        pid,
+                        running,
+                        adopted,
+                        started_at: started_wall,
+                        cpu_percent: cpu,
+                        rss_kb: rss,
+                        port: self.port(),
+                    };
                 }
             }
-            pid = st.tracked;
-            st.cache_pid = pid;
-            st.cache_at = Some(now);
-        } else {
-            return KernelStatus {
-                pid: st.cache_pid,
-                running: true,
-                adopted: false,
-                started_at: st.started_wall,
-                cpu_percent: st.cache_cpu,
-                rss_kb: st.cache_rss_kb,
-                port: self.port(),
-            };
-        }
-        let running = pid > 0 && procfs::process_alive(pid);
-        let started_wall = if running { st.started_wall } else { None };
-        let (cpu, rss) = if running && st.sample(now) {
-            (st.cache_cpu, st.cache_rss_kb)
-        } else {
-            (None, 0)
-        };
-        KernelStatus {
-            pid,
-            running,
-            adopted,
-            started_at: started_wall,
-            cpu_percent: cpu,
-            rss_kb: rss,
-            port: self.port(),
         }
     }
 }
@@ -985,6 +1065,71 @@ mod tests {
         assert_eq!(status.cpu_percent, Some(42.0));
         assert_eq!(status.rss_kb, 1024);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn changing_the_port_discards_discovery_and_expires_cached_absence() {
+        use crate::api::test_support::{free_port, TestDir};
+
+        let dir = TestDir::new("status-port-change");
+        let port = free_port();
+        let state = dir.state(port);
+        let mut scanned = Vec::new();
+        let result = state.kernel.status_now_with_discovery(|candidate, _| {
+            scanned.push(candidate);
+            if candidate == port {
+                state.kernel.set_port(0);
+                let old = procfs::process_identity(std::process::id() as i32)
+                    .unwrap()
+                    .unwrap();
+                return Ok(vec![old]);
+            }
+            Ok(vec![])
+        });
+        assert_eq!(scanned, [port, 0]);
+        assert!(!result.running);
+        assert!(!Path::new(&state.kernel.cfg.pid_file).exists());
+
+        state.kernel.set_port(0);
+        state
+            .kernel
+            .status_now_with_discovery(|_, _| panic!("unchanged port cleared cache"));
+        state.kernel.set_port(port);
+        state.kernel.status_now_with_discovery(|candidate, _| {
+            scanned.push(candidate);
+            Ok(vec![])
+        });
+        assert_eq!(scanned, [port, 0, port]);
+    }
+
+    #[test]
+    fn failed_status_discovery_preserves_tracked_identity_without_caching() {
+        use crate::api::test_support::TestDir;
+
+        let dir = TestDir::new("failed-status-discovery");
+        let state = dir.state(crate::api::test_support::free_port());
+        let venv = Path::new(&state.home_dir).join("venv");
+        std::fs::write(&venv, "not a directory").unwrap();
+        let pid = std::process::id() as i32;
+        let identity = procfs::process_identity(pid).unwrap().unwrap();
+        {
+            let mut cache = state.kernel.state.lock().unwrap();
+            cache.tracked = pid;
+            cache.tracked_identity = Some(identity);
+            cache.cache_pid = pid;
+            cache.cache_at = None;
+        }
+
+        let status = state.kernel.status_now();
+        assert!(status.running);
+        assert_eq!(status.pid, pid);
+        let cache = state.kernel.state.lock().unwrap();
+        assert_eq!(cache.tracked, pid);
+        assert_eq!(cache.tracked_identity, Some(identity));
+        assert!(
+            cache.cache_at.is_none(),
+            "failed discovery must not cache an empty result"
+        );
     }
 
     #[test]
@@ -1583,6 +1728,94 @@ time.sleep(3600)
             std::thread::sleep(Duration::from_millis(10));
         }
         crate::api::test_support::ChildGuard(child)
+    }
+
+    #[test]
+    fn status_scan_releases_state_lock_and_discards_results_after_spawn() {
+        use crate::api::test_support::TestDir;
+        use std::{
+            os::unix::fs::PermissionsExt,
+            sync::{atomic::AtomicUsize, mpsc},
+        };
+
+        let dir = TestDir::new("status-scan-does-not-block-state");
+        let port = crate::api::test_support::free_port();
+        let app = dir.state(port);
+        let python = Path::new(&app.home_dir).join("venv/bin/python3");
+        std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+        std::fs::write(&python, "#!/bin/sh\nexec /bin/sleep 30\n").unwrap();
+        std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let (scan_started_tx, scan_started_rx) = mpsc::channel();
+        let (resume_scan_tx, resume_scan_rx) = mpsc::channel();
+        let scan_count = Arc::new(AtomicUsize::new(0));
+        let status_kernel = Arc::clone(&app.kernel);
+        let scan_count_in_thread = Arc::clone(&scan_count);
+        let status_thread = std::thread::spawn(move || {
+            status_kernel.status_now_with_discovery(move |_, _| {
+                scan_count_in_thread.fetch_add(1, Ordering::SeqCst);
+                scan_started_tx.send(()).unwrap();
+                resume_scan_rx.recv().unwrap();
+                Ok(Vec::new())
+            })
+        });
+        scan_started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("status discovery should start");
+
+        assert!(
+            app.kernel.state.try_lock().is_ok(),
+            "full process discovery must not hold the shared state mutex"
+        );
+        let spawned_pid = app.kernel.spawn().expect("spawn during status scan");
+        resume_scan_tx.send(()).unwrap();
+        let status = status_thread.join().expect("status worker should complete");
+
+        assert_eq!(scan_count.load(Ordering::SeqCst), 1);
+        assert!(status.running);
+        assert_eq!(status.pid, spawned_pid);
+        assert_eq!(
+            app.kernel.state.lock().unwrap().tracked,
+            spawned_pid,
+            "an older empty scan must not overwrite the committed spawn identity"
+        );
+        app.kernel.stop_sync();
+    }
+
+    #[test]
+    fn empty_status_cache_expires_and_rediscovers_a_new_kernel() {
+        let dir = crate::api::test_support::TestDir::new("empty-status-cache-expiry");
+        let port = crate::api::test_support::free_port();
+        let state = dir.state(port);
+        let initial = state.kernel.status_now();
+        assert!(!initial.running);
+        {
+            let cache = state.kernel.state.lock().unwrap();
+            assert_eq!(cache.cache_pid, 0);
+            assert_eq!(cache.tracked, 0);
+            assert!(
+                cache.cache_at.is_some(),
+                "successful empty discovery is cached"
+            );
+        }
+
+        let python = install_discoverable_python(&dir, &state);
+        let child = spawn_discoverable_kernel(&dir, &python, port);
+        assert!(
+            !state.kernel.status_now().running,
+            "empty result remains cached briefly"
+        );
+        {
+            let mut cache = state.kernel.state.lock().unwrap();
+            cache.cache_at = Some(Instant::now() - Duration::from_secs(3));
+        }
+
+        let rediscovered = state.kernel.status_now();
+        assert!(rediscovered.running);
+        assert!(rediscovered.adopted);
+        assert_eq!(rediscovered.pid, child.0.id() as i32);
+        state.kernel.stop_sync();
+        drop(child);
     }
 
     #[test]

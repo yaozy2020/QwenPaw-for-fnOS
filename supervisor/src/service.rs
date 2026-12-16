@@ -9,7 +9,7 @@ use std::{
         io::AsRawFd,
     },
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -738,8 +738,38 @@ fn run_status(cfg: &Config) -> i32 {
     }
 }
 
-pub(crate) fn start_with_diagnostics(cfg: &Config) -> Result<(), String> {
-    with_lifecycle_lock(cfg, |expected_exe| start_locked(cfg, expected_exe))?
+// Only the callback that actually spawned the process may retire it after installation.
+pub(crate) struct StartedManager {
+    pid: i32,
+    starttime: u64,
+}
+
+impl StartedManager {
+    // Upgrade starts via the installed executable so its Gateway probe has the right identity.
+    pub(crate) fn after_upgrade_start(cfg: &Config) -> Result<Self, String> {
+        with_lifecycle_lock(cfg, |exe| {
+            let Some((pid, starttime)) = read_markers(cfg)? else {
+                return Err("升级服务未登记".into());
+            };
+            if check_identity(pid, starttime, exe) != IdentityState::Match {
+                return Err("无法确认升级服务身份".into());
+            }
+            Ok(Self { pid, starttime })
+        })?
+    }
+
+    pub(crate) fn finish_callback(self, cfg: &Config) -> Result<(), String> {
+        with_lifecycle_lock(cfg, |exe| {
+            if read_markers(cfg)? != Some((self.pid, self.starttime)) {
+                return Err("回调期间监督者实例已变更，未停止新实例".into());
+            }
+            stop_locked(cfg, exe)
+        })?
+    }
+}
+
+pub(crate) fn start_with_diagnostics(cfg: &Config) -> Result<Option<StartedManager>, String> {
+    with_lifecycle_lock(cfg, |exe| ensure_started_locked(cfg, exe))?
 }
 
 fn run_mutation(cfg: &Config, operation: fn(&Config, &Path) -> Result<(), String>) -> i32 {
@@ -795,7 +825,7 @@ pub(crate) fn current_manager_ready(cfg: &Config) -> bool {
     };
     // Gateway readiness must be probed by the installed executable, not the candidate callback.
     (live.dev(), live.ino()) == (target.dev(), target.ino())
-        && Command::new(&cfg.supervisor_binary)
+        && crate::child_process::service(&cfg.supervisor_binary)
             .args(["service", "status"])
             .stdout(Stdio::null())
             .status()
@@ -860,11 +890,18 @@ fn new_log_output(path: &Path, offset: u64) -> String {
 }
 
 fn start_locked(cfg: &Config, expected_exe: &Path) -> Result<(), String> {
+    ensure_started_locked(cfg, expected_exe).map(|_| ())
+}
+
+fn ensure_started_locked(
+    cfg: &Config,
+    expected_exe: &Path,
+) -> Result<Option<StartedManager>, String> {
     ensure_target_executable(expected_exe)?;
     match inspect(cfg, expected_exe) {
         ManagerStatus::Ready { pid, .. } => {
             println!("management service already ready (pid {pid})");
-            return Ok(());
+            return Ok(None);
         }
         ManagerStatus::Abnormal(error) => return Err(format!("refusing to start: {error}")),
         ManagerStatus::NotRunning(_) => {
@@ -887,7 +924,7 @@ fn start_locked(cfg: &Config, expected_exe: &Path) -> Result<(), String> {
     let stdout = log
         .try_clone()
         .map_err(|error| format!("duplicate supervisor log handle: {error}"))?;
-    let mut child = Command::new(expected_exe)
+    let mut child = crate::child_process::service(expected_exe)
         .arg("serve")
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout))
@@ -934,7 +971,7 @@ fn start_locked(cfg: &Config, expected_exe: &Path) -> Result<(), String> {
                             && gateway_status(cfg, Some(pid)).ready()
                         {
                             println!("management service started (pid {pid})");
-                            return Ok(());
+                            return Ok(Some(StartedManager { pid, starttime }));
                         }
                     }
                     IdentityState::Gone | IdentityState::Mismatch => {
@@ -1240,7 +1277,10 @@ mod tests {
     fn stop_requires_instance_lock_release_even_after_clean_exit() {
         let root = test_path("instance-lock");
         let mut child = crate::api::test_support::ChildGuard(
-            Command::new("/bin/sleep").arg("30").spawn().unwrap(),
+            std::process::Command::new("/bin/sleep")
+                .arg("30")
+                .spawn()
+                .unwrap(),
         );
         let pid = child.0.id() as i32;
         let starttime = wait_for_process_starttime(pid, Instant::now() + KILL_WAIT).unwrap();

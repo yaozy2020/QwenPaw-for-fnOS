@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { logEntryText, type LogLineInput } from '../logPanel';
+import { logEntryText, logLevel, type LogLineInput } from '../logPanel';
 const props = defineProps<{ lines: LogLineInput[]; empty: string; success?: boolean; highlight?: string }>();
 
 interface HighlightPart {
@@ -19,9 +19,8 @@ interface LogChunk {
 }
 
 function lineClass(text: string, success?: boolean) {
-  if (/ERROR|Error|failed|失败/.test(text)) return 'log-error';
-  if (/WARN|Warning/.test(text)) return 'log-warn';
-  return success && /成功|Successfully/.test(text) ? 'log-success' : 'log-info';
+  const level = logLevel(text);
+  return `log-${level === 'success' && !success ? 'info' : level}`;
 }
 
 function splitHighlight(text: string, keyword: string): HighlightPart[] | undefined {

@@ -100,6 +100,8 @@
     sendErr: "Request could not be sent",
     okTitle: "Folder Authorized",
     failTitle: "Authorization Incomplete",
+    appAuthMsg: "fnOS could not verify app permissions (1003103). Wait for tasks to finish. In App Center, disable QwenPaw, enable it again, then reopen the console. You can keep your data.",
+    deniedMsg: "fnOS denied access. Check your folder permissions and ask the administrator to review the app’s file authorization settings (access_denied).",
     okMsg: "Authorized for fnOS app. Returning to QwenPaw.",
     cancelMsg: "Authorization cancelled. Return to QwenPaw and retry."
   } : {
@@ -113,6 +115,8 @@
     sendErr: "请求未能发出",
     okTitle: "目录授权成功",
     failTitle: "未完成授权",
+    appAuthMsg: "飞牛应用鉴权异常（1003103）。请等任务结束，在飞牛应用中心停用 QwenPaw，再启用并重新打开控制台。无需删除数据。",
+    deniedMsg: "飞牛拒绝了本次授权。请确认当前账号有权访问所选目录，并请管理员核对应用的文件授权权限（access_denied）。",
     okMsg: "已授权给飞牛应用，正在返回 QwenPaw。",
     cancelMsg: "授权已取消，请返回 QwenPaw 后重试。"
   };
@@ -136,7 +140,9 @@
     path: paths
   };
   var payload = { type: "qwenpaw:authorized-directory", state: result.state, result: result, search: location.search };
-  var success = result.status === "success" && (paths.length > 0 || result.method === "authorizeUserFile" || result.method === "authorizeSharedFile");
+  var success = result.status === "success" && !result.error && (paths.length > 0 || result.method === "authorizeUserFile" || result.method === "authorizeSharedFile");
+  var failure = /(?:^|\D)1003103(?:\D|$)/.test(result.error) ? text.appAuthMsg :
+    result.error === "access_denied" ? text.deniedMsg : (result.error || text.cancelMsg);
   function notifyConsole() {
     try { if (storage && typeof storage.setItem === "function") storage.setItem("qwenpaw.auth-result.v1", JSON.stringify({ state: result.state, result: result, search: location.search, ts: Date.now() })); } catch (_) {}
     try { if (window.opener && !window.opener.closed) window.opener.postMessage(payload, location.origin); } catch (_) {}
@@ -175,7 +181,7 @@
       }
       notifyConsole();
       document.getElementById("title").textContent = success ? text.okTitle : text.failTitle;
-      document.getElementById("message").textContent = success ? text.okMsg : (result.error || text.cancelMsg);
+      document.getElementById("message").textContent = success ? text.okMsg : failure;
       if (success) {
         window.setTimeout(returnToConsole, 300);
         window.setTimeout(forceReturnConsole, 1500);

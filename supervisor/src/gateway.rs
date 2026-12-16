@@ -706,6 +706,11 @@ async fn dispatch(
             };
             *slot.0.lock().await = Some(permit);
         }
+        // Only this verified Gateway request carries a personal folder identity. Loopback
+        // callers cannot opt in by adding a header, a query parameter or a body field.
+        if let Ok(uid) = identity.userid.parse::<u64>() {
+            parts.extensions.insert(GatewayUser(uid));
+        }
         let request = Request::from_parts(parts, Body::from(body));
         return match tokio::time::timeout(Duration::from_secs(90), state.api.oneshot(request)).await
         {
@@ -784,6 +789,10 @@ struct Identity {
     username: String,
     admin: bool,
 }
+
+#[derive(Clone, Copy)]
+pub(crate) struct GatewayUser(pub(crate) u64);
+
 fn platform_identity(headers: &HeaderMap) -> Option<Identity> {
     let userid = unique_header(headers, "x-trim-userid").ok()??;
     let username = unique_header(headers, "x-trim-username").ok()??;

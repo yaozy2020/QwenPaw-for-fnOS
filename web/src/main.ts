@@ -167,9 +167,12 @@ function syncStatusEvents(): void {
   });
 }
 
-const authorizedDirsPanel = createAuthorizedDirsPanel({ showToast, confirm: showModal, sdk: trimApp });
-const statusPolling = createPollingLifecycle({ refresh: fetchStatus, intervalMs: 30000 });
 const visited = reactive({ configuration: false, authorization: false });
+const authorizedDirsPanel = createAuthorizedDirsPanel({
+  service: statusPanel.view, showToast, confirm: showModal, sdk: trimApp,
+  visible: () => visited.authorization && !navigation.hides('authorization'),
+});
+const statusPolling = createPollingLifecycle({ refresh: fetchStatus, intervalMs: 30000 });
 const panel = {
   toast, webEntry,
   navigation, visited, prompt, settings: settingsPanel, dirs: authorizedDirsPanel, status: statusPanel,
@@ -205,7 +208,6 @@ app.onUnmount(() => {
 });
 app.mount('#consoleRoot');
 logPanel.connect();
-void authorizedDirsPanel.restorePending();
 
 function enterView(view: ConsoleView | null): void {
   statusPanel.viewChanged();

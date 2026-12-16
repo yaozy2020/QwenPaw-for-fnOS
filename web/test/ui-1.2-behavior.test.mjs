@@ -101,6 +101,10 @@ async function fixture(t, options = {}) {
       if (path === "web-proxy/port") return route.fulfill({ json: { success: true, port: req.postDataJSON().port } });
       return route.fulfill({ json: { success: true } });
     }
+    if (path === 'authorized-dirs/available') return route.fulfill({ json: {
+      success: true, paths: state.available ?? [], startup: state.startup ?? [],
+      confirm_startup: state.confirmStartup === true, issues: state.issues ?? [],
+    } });
     if (path === 'kernel/environment' && state.environmentReply) {
       if (state.environmentHeld) await state.environmentHeld;
       return route.fulfill(state.environmentReply);
@@ -117,7 +121,11 @@ async function fixture(t, options = {}) {
       }
       return route.fulfill({ status: statusCode, json: status });
     }
-    if (path === "web-proxy/port") return route.fulfill({ status: state.proxyStatus, json: state.proxy });
+    if (path === "web-proxy/port") {
+      const reply = { status: state.proxyStatus, json: structuredClone(state.proxy) };
+      if (state.proxyHeld) await state.proxyHeld;
+      return route.fulfill(reply);
+    }
     if (path === "kernel/versions") return route.fulfill({ json: state.versions });
     if (path === "kernel/install-status") { state.statusPolls++; return route.fulfill({ json: state.install }); }
     if (path === "kernel/install-log") {
@@ -1301,7 +1309,7 @@ browserTest("about dialog exposes troubleshooting and official links with native
   const patchFaq = dialog.locator(".faq details").filter({ hasText: "哪些内核版本带有飞牛统一网关补丁" });
   await patchFaq.locator("summary").press("Enter");
   await expect(patchFaq.locator("p")).toBeVisible();
-  await expect(patchFaq.locator("p")).toContainText(/正式版.*2\.3\.0\.post1.*2\.3\.1b2.*2\.3\.1b3.*预适配.*不推荐、不预选/);
+  await expect(patchFaq.locator("p")).toContainText(/正式版.*2\.3\.1.*2\.3\.0\.post1.*2\.3\.1b2.*2\.3\.1b3.*不推荐、不预选/);
   await expect(dialog.locator(".about-links a").nth(0)).toHaveAttribute("href", "https://github.com/agentscope-ai/QwenPaw");
   await expect(dialog.locator(".about-links a").nth(1)).toHaveAttribute("href", "https://github.com/yaozy2020/QwenPaw-for-fnOS");
   for (const link of await dialog.locator(".about-links a").all()) {
@@ -1799,6 +1807,395 @@ browserTest("mobile configuration is grouped as its own section", async t => {
   await expect(page.locator('#mobileSectionNav [data-section="configuration"]')).toHaveAttribute("aria-current", "page");
 });
 
+browserTest('workspace lists fnOS grants separately and binds only the selected folder after rechecking', async t => {
+  const selected = '/vol1/1000/蜡笔小新';
+  const original = [{path: '/vol2/1000/下载', label: '原目录'}, {path: '/vol3/1000/下载盘'}];
+  const {page, state} = await fixture(t, {
+    status: runningStatus, viewport: {width: 360, height: 800}, projectDirs: original,
+    available: [selected, selected + '/'],
+  });
+  // Only the fresh list of readable, writable grants can authorize this selection.
+  await page.route('**/api/authorized-dirs/check', route => route.fulfill({
+    status: 422, json: {success: false, message: '目录不在应用共享或飞牛已授权范围内'},
+  }));
+  await page.goto(origin + prefix + '#authorization');
+  const list = page.locator('#availableDirsList');
+  await expect(list).toContainText(selected);
+  await expect(list.locator('button')).toHaveCount(1);
+  await expect(list).not.toContainText(original[0].path);
+  assert.equal(state.projectWrites, undefined);
+  assert.ok(await list.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await list.getByRole('button', {name: '绑定到工作区'}).click();
+  await expect(page.locator('#authorizedDirsList')).toContainText(selected);
+  await expect(list).toHaveCount(0);
+  assert.deepEqual(state.projectDirs, [...original, {path: selected}]);
+  assert.deepEqual(state.projectWrites, ['PUT']);
+  assert.ok(state.requestPaths.filter(request => request.path === 'authorized-dirs/available').length >= 2);
+  await page.locator('#refreshAuthorizedDirsBtn').click();
+  await expect(page.locator('#addAuthorizedDirBtn')).toBeEnabled();
+  assert.deepEqual(state.projectWrites, ['PUT']);
+});
+
+browserTest('workspace refuses a changed grant and keeps the kernel list usable if the grant lookup fails', async t => {
+  const {page, state} = await fixture(t, {status: runningStatus, available: ['/vol1/project'], projectDirs: [{path:'/vol2/current'}]});
+  await page.goto(origin + prefix + '#authorization');
+  await expect(page.locator('#availableDirsList')).toContainText('/vol1/project');
+  state.available = ['/vol1/project-other', '/vol2/current'];
+  await page.locator('#availableDirsList button').click();
+  await expect(page.locator('#authorizedDirsStatus')).toContainText('不可读写');
+  await expect(page.locator('#availableDirsList .authorized-dir-value')).toHaveText('/vol1/project-other');
+  assert.equal(state.projectWrites, undefined);
+  await page.route('**/api/authorized-dirs/available', route => route.fulfill({status: 503, body: ''}));
+  await page.locator('#availableDirsList button').click();
+  await expect(page.locator('#authorizedDirsStatus')).toContainText('暂时无法读取飞牛授权目录');
+  await expect(page.locator('#availableDirsList')).toHaveCount(0);
+  await page.locator('#refreshAuthorizedDirsBtn').click();
+  await expect(page.locator('#authorized-dirs')).toContainText('暂时无法读取飞牛授权目录');
+  await expect(page.locator('#authorizedDirsList')).toContainText('/vol2/current');
+  await expect(page.locator('#availableDirsList')).toHaveCount(0);
+  await expect(page.locator('#addAuthorizedDirBtn')).toBeEnabled();
+  assert.equal(state.projectWrites, undefined);
+});
+
+browserTest('workspace separates startup records, confirms the full path and rechecks before a single write', async t => {
+  const selected = '/vol1/1000/蜡笔小新';
+  const original = [{ path: '/vol2/1000/下载', label: '原目录' }, { path: '/vol3/1000/下载盘' }];
+  const live = '/vol1/1000/个人';
+  const { page, state } = await fixture(t, {
+    status: runningStatus, viewport: { width: 360, height: 800 }, projectDirs: original,
+    available: [live], startup: [selected, selected + '/', live, original[0].path],
+    confirmStartup: true, issues: ['HTTP 503', 'HTTP 503', 'private detail'],
+  });
+  await page.goto(origin + prefix + '#authorization');
+  const records = page.locator('#startupDirsList');
+  await expect(records.locator('.authorized-dir-value')).toHaveText([selected]);
+  await expect(page.locator('#availableDirsList .authorized-dir-value')).toHaveText([live]);
+  const panel = await page.locator('#authorized-dirs').innerText();
+  assert.equal(panel.match(/HTTP 503/g)?.length, 1);
+  assert.doesNotMatch(panel, /private detail/);
+  assert.ok(await records.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await records.locator('button').click();
+  await expect(page.locator('#modalMessage')).toContainText(selected);
+  await page.locator('#modalCancelBtn').click();
+  await expect(records.locator('button')).toBeEnabled();
+  assert.equal(state.projectWrites, undefined);
+  await records.locator('button').click();
+  await page.locator('#modalConfirmBtn').click();
+  await expect(page.locator('#authorizedDirsList')).toContainText(selected);
+  await expect(page.locator('#authorizedDirsStatus')).toHaveText('目录已绑定到工作区');
+  await page.locator('#refreshAuthorizedDirsBtn').click();
+  await expect(page.locator('#availableDirsList')).toContainText(live);
+  await expect(records).toHaveCount(0);
+  assert.deepEqual(state.projectDirs, [...original, { path: selected }]);
+  assert.deepEqual(state.projectWrites, ['PUT']);
+});
+
+browserTest('workspace never switches silently to startup or writes after a refusal during confirmation', async t => {
+  const selected = '/vol1/1000/蜡笔小新';
+  const { page, state } = await fixture(t, { status: runningStatus, available: [selected] });
+  await page.goto(origin + prefix + '#authorization');
+  const live = page.locator('#availableDirsList button');
+  await expect(live).toBeVisible();
+  Object.assign(state, { available: [], startup: [selected], confirmStartup: true, issues: ['HTTP 503'] });
+  await live.click();
+  const records = page.locator('#startupDirsList');
+  await expect(records.locator('button')).toBeEnabled();
+  await expect(page.locator('#customModal')).not.toBeVisible();
+  assert.equal(state.projectWrites, undefined);
+  await records.locator('button').click();
+  Object.assign(state, { confirmStartup: false, issues: ['fnOS 1003103'] });
+  await page.locator('#modalConfirmBtn').click();
+  await expect(page.locator('#authorizedDirsStatus')).toContainText(/1003103.*应用中心/);
+  assert.equal((await page.locator('#authorized-dirs').innerText()).match(/1003103/g)?.length, 1);
+  await expect(records.locator('button')).toHaveCount(0);
+  assert.equal(state.projectWrites, undefined);
+  Object.assign(state, { confirmStartup: true, issues: ['HTTP 503'] });
+  await page.locator('#refreshAuthorizedDirsBtn').click();
+  await records.locator('button').click();
+  Object.assign(state, { startup: [], confirmStartup: false, issues: [] });
+  await page.locator('#modalConfirmBtn').click();
+  await expect(page.locator('#authorizedDirsStatus')).toContainText('不可读写');
+  await expect(records).toHaveCount(0);
+  assert.equal(state.projectWrites, undefined);
+});
+
+browserTest('workspace waits for a running kernel before reading or opening the picker', async t => {
+  const { page, state } = await fixture(t, { viewport: { width: 360, height: 800 }, projectDirs: [{ path: '/vol1/work' }] });
+  await page.goto(origin + prefix + '#authorization');
+  const panel = page.locator('#authorized-dirs');
+  const add = panel.locator('#addAuthorizedDirBtn');
+  await expect(panel).toContainText('安装内核无需授权个人目录');
+  await expect(add).toBeDisabled();
+  await expect(panel.locator('#refreshAuthorizedDirsBtn')).toBeDisabled();
+  await expect(page.locator('#authorization details summary')).toBeVisible();
+  await page.locator('#authorization').screenshot({ path: join(screenshotDirectory, 'workspace-uninstalled-360.png') });
+  for (const [status, hint] of [
+    [{ ...runningStatus, running: false }, '启动服务'],
+    [{ ...runningStatus, install: { running: true } }, '安装任务'],
+    [{ ...runningStatus, install: { running: false, recovery_required: true } }, '恢复'],
+  ]) {
+    await page.evaluate(data => window.fetchStatus(data), status);
+    await expect(panel).toContainText(hint);
+    await expect(add).toBeDisabled();
+  }
+  assert.equal(state.projectReads ?? 0, 0);
+  await page.evaluate(data => window.fetchStatus(data), runningStatus);
+  await expect(panel).toContainText('/vol1/work');
+  await expect(add).toBeEnabled();
+  assert.equal(state.projectReads, 1);
+  await page.evaluate(data => window.fetchStatus(data), { ...runningStatus, running: false });
+  await expect(panel).not.toContainText('/vol1/work');
+  await expect(add).toBeDisabled();
+  assert.deepEqual(state.projectWrites ?? [], []);
+});
+
+for (const locale of ['zh-CN', 'en']) {
+  browserTest(`workspace shows one localized 503 after selection and refresh never replays a write (${locale})`, async t => {
+    const { page, state } = await fixture(t, {
+      status: runningStatus, locale, viewport: { width: 360, height: 800 },
+      initScript: () => { Object.defineProperty(window, 'parent', { value: {} }); },
+    });
+    await page.goto(origin + prefix + '#authorization');
+    const panel = page.locator('#authorized-dirs');
+    await expect(panel.locator('#authorizedDirsList')).toContainText(locale === 'en' ? 'No project folders' : '尚未绑定');
+    await panel.locator('#addAuthorizedDirBtn').click();
+    const frame = page.getByRole('dialog').locator('iframe');
+    await expect(frame).toHaveAttribute('src', /pick-user-file/);
+    const token = new URL(await frame.getAttribute('src')).searchParams.get('state');
+    const requests = [];
+    await page.route('**/web/api/workspace/project-directory/dirs', route => {
+      requests.push(route.request().method());
+      return route.fulfill({ status: 503, body: '' });
+    });
+    await page.evaluate(state => window.postMessage({ type: 'qwenpaw:authorized-directory', state,
+      result: { status: 'success', method: 'pickUserFile', state, path: ['/vol1/new'] } }, location.origin), token);
+    await expect(panel.locator('#authorizedDirsStatus')).toContainText('HTTP 503');
+    const text = await panel.innerText();
+    assert.equal(text.match(/HTTP 503/g)?.length, 1, text);
+    assert.doesNotMatch(text, /non-JSON|尚未绑定|No project folders/);
+    assert.match(text, locale === 'en' ? /Overview/ : /概览/);
+    assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth));
+    await panel.screenshot({ path: join(screenshotDirectory, `workspace-503-${locale}-360.png`) });
+    await expect(panel.locator('#addAuthorizedDirBtn')).toBeDisabled();
+    assert.deepEqual(requests, ['GET']);
+    await page.unroute('**/web/api/workspace/project-directory/dirs');
+    await panel.locator('#refreshAuthorizedDirsBtn').click();
+    await expect(panel.locator('#addAuthorizedDirBtn')).toBeEnabled();
+    await expect(panel).not.toContainText('HTTP 503');
+    assert.deepEqual(state.projectWrites ?? [], []);
+  });
+}
+
+browserTest('workspace drops a delayed removal read when the kernel restarts', async t => {
+  const old = [{ path: '/vol1/old' }];
+  const { page, state } = await fixture(t, { status: runningStatus, projectDirs: old });
+  await page.goto(origin + prefix + '#authorization');
+  const list = page.locator('#authorizedDirsList');
+  await expect(list).toContainText('/vol1/old');
+  let delayed;
+  await page.route('**/web/api/workspace/project-directory/dirs', route => { delayed = route; }, { times: 1 });
+  await list.getByRole('button', { name: '移除绑定' }).click();
+  await page.locator('#modalConfirmBtn').click();
+  await expect.poll(() => delayed?.request().method()).toBe('GET');
+  await page.evaluate(data => window.fetchStatus(data), { ...runningStatus, running: false });
+  await expect(page.locator('#authorizedDirsStatus')).toContainText('启动服务');
+  state.projectDirs = [{ path: '/vol1/new' }];
+  await page.evaluate(data => window.fetchStatus(data), { ...runningStatus, pid: 422 });
+  await delayed.fulfill({ json: { project_dirs: old } });
+  await expect(list).toContainText('/vol1/new');
+  await expect(list).not.toContainText('/vol1/old');
+  assert.deepEqual(state.projectWrites ?? [], []);
+});
+
+browserTest('workspace restores once after status is ready and never resubmits an unconfirmed save on reload', async t => {
+  const { page, state } = await fixture(t, {
+    initScript: () => {
+      if (sessionStorage.getItem('initialized')) return;
+      sessionStorage.setItem('initialized', '1');
+      localStorage.setItem('qwenpaw.auth-result.v1', JSON.stringify({ state: 'pending', ts: Date.now(),
+        result: { status: 'success', method: 'pickUserFile', state: 'pending', path: ['/vol1/new'] } }));
+    },
+  });
+  const writes = [];
+  await page.route('**/web/api/workspace/project-directory/dirs', route => {
+    if (route.request().method() === 'GET') return route.fallback();
+    writes.push(route.request().method());
+    return route.fulfill({ status: 503, body: '' });
+  });
+  await page.goto(origin + prefix + '#authorization');
+  const panel = page.locator('#authorized-dirs');
+  await expect(panel).toContainText('安装内核无需授权个人目录');
+  assert.equal(state.projectReads ?? 0, 0);
+  state.status = runningStatus;
+  await page.evaluate(data => window.fetchStatus(data), runningStatus);
+  await expect(panel).toContainText('无法确认目录更改是否生效');
+  await expect(panel.locator('#addAuthorizedDirBtn')).toBeDisabled();
+  assert.deepEqual(writes, ['PUT']);
+  await page.reload();
+  await expect(panel.locator('#refreshAuthorizedDirsBtn')).toBeEnabled();
+  assert.deepEqual(writes, ['PUT']);
+  await expect(panel.locator('#authorizedDirsList')).toContainText('尚未绑定');
+});
+
+browserTest('workspace ignores a callback stored by another window while waiting for status', async t => {
+  const { page, state } = await fixture(t);
+  await page.goto(origin + prefix + '#authorization');
+  const panel = page.locator('#authorized-dirs');
+  await expect(panel).toContainText('安装内核无需授权个人目录');
+  await page.evaluate(() => localStorage.setItem('qwenpaw.auth-result.v1', JSON.stringify({
+    state: 'other', ts: Date.now(), result: { status: 'success', state: 'other', path: ['/vol1/other'] },
+  })));
+  await page.evaluate(data => window.fetchStatus(data), runningStatus);
+  await expect(panel.locator('#addAuthorizedDirBtn')).toBeEnabled();
+  assert.deepEqual(state.projectWrites ?? [], []);
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('qwenpaw.auth-result.v1'))?.state), 'other');
+});
+
+function installMobileAuthorization(replies) {
+  window.authCalls = [];
+  window.open = () => { window.authCalls.push(['popup']); return null; };
+  window.flutter_inappwebview = {
+    _platformReady: true,
+    async callHandler(method, params) {
+      if (method === 'getAppMessage') return JSON.stringify({ result: JSON.stringify({ appApi: 'v1.0' }) });
+      if (!['pickUserFile', 'authorizeUserFile'].includes(method)) return null;
+      window.authCalls.push([method, JSON.parse(params)]);
+      const response = replies.length ? replies.shift() : await new Promise(resolve => { window.finishPicker = resolve; });
+      return JSON.stringify({ result: JSON.stringify(response) });
+    },
+  };
+}
+
+const mobileAuth = {
+  status: runningStatus, viewport: { width: 360, height: 800 },
+  userAgent: 'Mozilla/5.0 FNAppType/Android FNAppVer/1.38.2', initScript: installMobileAuthorization,
+};
+
+browserTest('mobile authorization uses the native picker and confirms both reauthorization response formats', async t => {
+  const path = '/vol1/work';
+  const { page, state } = await fixture(t, { ...mobileAuth, initScriptArgs: [
+    { code: 0, data: [path + '/'] }, { code: 0, data: true }, { code: 0, data: [path] },
+  ] });
+  await page.goto(origin + prefix + '#authorization');
+  await page.locator('#addAuthorizedDirBtn').click();
+  await expect.poll(() => page.evaluate(() => window.authCalls.length)).toBe(1);
+  assert.deepEqual(await page.evaluate(() => window.authCalls), [['pickUserFile', { directory: true }]]);
+  await expect(page.locator('#authorizedDirsList')).toContainText(path);
+  for (const count of [1, 2]) {
+    const button = page.getByRole('button', { name: '重新授权' });
+    await button.click();
+    await expect(button).toBeEnabled();
+    assert.equal(state.posts.filter(p => p.path === 'authorized-dirs/check').length, count);
+  }
+  assert.deepEqual(await page.evaluate(() => window.authCalls.slice(1)), [
+    ['authorizeUserFile', { path }], ['authorizeUserFile', { path }],
+  ]);
+  assert.deepEqual(state.projectWrites, ['PUT']);
+  assert.deepEqual(state.projectDirs, [{ path }]);
+  assert.ok(!state.posts.some(p => p.path.startsWith('authorized-dirs/result')));
+});
+
+browserTest('mobile authorization refuses denial, cancellation and mismatched responses without retry or write', async t => {
+  const path = '/vol1/work';
+  const { page, state } = await fixture(t, { ...mobileAuth, projectDirs: [{ path }], initScriptArgs: [
+    { code: 1003201, msg: 'access_denied', data: ['/vol1/ignore'] },
+    { code: 0, error: 'access_denied', data: ['/vol1/ignore'] }, null,
+    { code: 0, data: ['relative'] }, { code: 0, data: ['/vol1/other'] }, { code: 0, data: false },
+  ] });
+  await page.goto(origin + prefix + '#authorization');
+  const add = page.locator('#addAuthorizedDirBtn');
+  const reauth = page.getByRole('button', { name: '重新授权' });
+  for (const [button, hint] of [[add, /管理员.*1003201/], [add, /权限.*access_denied/], [add, /未返回授权结果/], [add, /绝对路径/],
+    [reauth, /不匹配/], [reauth, /未授权/]]) {
+    await button.click();
+    await expect(page.locator('#authorizedDirsStatus')).toContainText(hint);
+    await expect(button).toBeEnabled();
+  }
+  assert.deepEqual(await page.evaluate(() => window.authCalls.map(call => call[0])),
+    ['pickUserFile', 'pickUserFile', 'pickUserFile', 'pickUserFile', 'authorizeUserFile', 'authorizeUserFile']);
+  assert.deepEqual(state.posts, []);
+  assert.deepEqual(state.projectWrites ?? [], []);
+  assert.equal(state.projectReads, 1);
+});
+
+browserTest('two grant 401s and picker error 1003103 share one recovery instruction', async t => {
+  const { page, state } = await fixture(t, {
+    ...mobileAuth, projectDirs: [{ path: '/vol2/1000/下载' }], issues: ['HTTP 401', 'HTTP 401'],
+    initScriptArgs: [{ code: 1003103, msg: '应用鉴权异常' }],
+  });
+  await page.goto(origin + prefix + '#authorization');
+  const panel = page.locator('#authorized-dirs');
+  await expect(panel).toContainText(/HTTP 401.*应用中心停用.*再启用/);
+  assert.equal((await panel.innerText()).match(/HTTP 401/g)?.length, 1);
+  await page.locator('#addAuthorizedDirBtn').click();
+  await expect(page.locator('#authorizedDirsStatus')).toContainText(/1003103.*应用中心停用.*再启用/);
+  assert.equal((await panel.innerText()).match(/应用中心停用/g)?.length, 1);
+  await expect(panel).toContainText('/vol2/1000/下载');
+  assert.equal(state.projectWrites, undefined);
+});
+
+browserTest('mobile authorization explains 1003103 without fallback, retry or changing the workspace', async t => {
+  const original = [{ path: '/vol2/1000/下载' }, { path: '/vol3/1000/下载盘' }];
+  const { page, state } = await fixture(t, {
+    ...mobileAuth, projectDirs: original, startup: ['/vol1/1000/蜡笔小新'], confirmStartup: true, issues: ['HTTP 503'],
+    initScriptArgs: [{ code: 1003103, msg: '应用鉴权异常', data: ['/vol1/ignore'] }],
+  });
+  await page.goto(origin + prefix + '#authorization');
+  const records = page.locator('#startupDirsList');
+  await expect(records.locator('button')).toBeEnabled();
+  await page.locator('#addAuthorizedDirBtn').click();
+  await expect(page.locator('#authorizedDirsStatus')).toContainText(/应用鉴权异常.*1003103.*应用中心/);
+  await expect(records.locator('button')).toHaveCount(0);
+  await page.locator('#refreshAuthorizedDirsBtn').click();
+  await expect(records).toContainText('暂不能');
+  await expect(page.locator('#authorizedDirsList .authorized-dir-value')).toHaveText(original.map(entry => entry.path));
+  assert.deepEqual(await page.evaluate(() => window.authCalls), [['pickUserFile', { directory: true }]]);
+  assert.deepEqual(state.posts, []);
+  assert.equal(state.projectWrites, undefined);
+});
+
+browserTest('mobile authorization drops a late picker result after a kernel change and releases the controls', async t => {
+  const { page, state } = await fixture(t, { ...mobileAuth, initScriptArgs: [] });
+  await page.goto(origin + prefix + '#authorization');
+  const add = page.locator('#addAuthorizedDirBtn');
+  await add.click();
+  await page.waitForFunction(() => typeof window.finishPicker === 'function');
+  await expect(add).toBeDisabled();
+  await page.evaluate(data => window.fetchStatus(data), { ...runningStatus, pid: 456 });
+  await expect(add).toBeEnabled();
+  await page.evaluate(() => window.finishPicker({ code: 0, data: ['/vol1/old'] }));
+  await page.locator('#refreshAuthorizedDirsBtn').click();
+  await expect(add).toBeEnabled();
+  assert.equal(state.projectReads, 3);
+  assert.deepEqual(state.projectWrites ?? [], []);
+});
+
+browserTest('desktop authorization calls the host and never switches to a route after denial', async t => {
+  const { page, state } = await fixture(t, { status: runningStatus, locale: 'en', initScript: () => {
+    window.authCalls = [];
+    const reply = data => {
+      const event = new MessageEvent('message', { origin: location.origin, data });
+      Object.defineProperty(event, 'source', { value: window.parent });
+      window.dispatchEvent(event);
+    };
+    Object.defineProperty(window, 'parent', { value: { postMessage(message) {
+      if (message.penpal === 'syn') reply({ penpal: 'synAck', methodNames: ['pickUserFile', 'setTitle'] });
+      if (message.penpal !== 'call') return;
+      const picker = message.methodName === 'pickUserFile';
+      if (picker) window.authCalls.push(message.args);
+      reply({ penpal: 'reply', id: message.id, resolution: 'fulfilled', returnValue: picker
+        ? { code: 1000002, msg: 'access_denied', data: ['/vol1/ignore'] } : null });
+    } } });
+  } });
+  await page.goto(origin + prefix + '#authorization');
+  await page.locator('#addAuthorizedDirBtn').click();
+  await expect(page.locator('#authorizedDirsStatus')).toContainText(/permission.*1000002/i);
+  assert.deepEqual(await page.evaluate(() => window.authCalls), [[{ directory: true }]]);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  assert.deepEqual(state.posts, []);
+  assert.deepEqual(state.projectWrites ?? [], []);
+});
+
 browserTest("mobile authorization page owns directory controls and opens the upstream backup page", async t => {
   const { page } = await fixture(t, {
     viewport: { width: 390, height: 844 },
@@ -1824,6 +2221,7 @@ browserTest("console reconstruction displays the directory and opens it in the n
   const state = "recovered-auth";
   const search = `?status=success&method=pickUserFile&state=${state}&path=%5B%22%2Fvol1%2Fwork%22%5D`;
   const { page, state: fixtureState } = await fixture(t, {
+    status: runningStatus,
     initScript: ({ state, search }) => {
       localStorage.setItem("qwenpaw.auth-result.v1", JSON.stringify({
         state,
@@ -1859,8 +2257,9 @@ browserTest("console reconstruction displays the directory and opens it in the n
     initScriptArgs: { state, search },
   });
   await page.goto(origin + prefix);
-  await expect.poll(() => page.evaluate(() => localStorage.getItem("qwenpaw.auth-result.v1"))).toBeNull();
-  assert.deepEqual(fixtureState.projectDirs, [{ path: "/vol1/work" }]);
+  await expect.poll(() => fixtureState.projectDirs).toEqual([{ path: "/vol1/work" }]);
+  assert.equal(await page.evaluate(() => localStorage.getItem("qwenpaw.auth-result.v1")), null);
+  assert.deepEqual(fixtureState.projectWrites, ['PUT']);
   await expect(page.locator("#authorizedDirsList")).toHaveCount(0);
   await page.locator('[data-section="authorization"]').click();
   await expect(page.locator("#authorizedDirsList")).toContainText("/vol1/work");
@@ -1875,6 +2274,7 @@ browserTest("native directory open reports the bridge result instead of claiming
   const state = "native-open-failure";
   const search = `?status=success&method=pickUserFile&state=${state}&path=%5B%22%2Fvol1%2Fwork%22%5D`;
   const { page } = await fixture(t, {
+    status: runningStatus,
     initScript: ({ state, search }) => {
       localStorage.setItem("qwenpaw.auth-result.v1", JSON.stringify({
         state,
@@ -1928,6 +2328,7 @@ browserTest("native directory open reports the bridge result instead of claiming
 
 browserTest("mobile directory open uses the TrimApp Flutter envelope and app API version", async t => {
   const { page } = await fixture(t, {
+    status: runningStatus,
     projectDirs: [{ path: "/vol1/work" }],
     userAgent: "Mozilla/5.0 FNAppType/Android FNAppVer/1.38.2",
     initScript: () => {
@@ -1958,6 +2359,7 @@ browserTest("mobile directory open uses the TrimApp Flutter envelope and app API
 
 browserTest("mobile directory open reports host appMessage when platform config cannot initialize", async t => {
   const { page } = await fixture(t, {
+    status: runningStatus,
     projectDirs: [{ path: "/vol1/work" }],
     userAgent: "Mozilla/5.0 FNAppType/Android FNAppVer/1.38.2",
     initScript: () => {
@@ -2313,7 +2715,9 @@ browserTest("temporary auth probe failure preserves proxy settings and localizes
 browserTest("unknown proxy port disables scope changes instead of requesting automatic reassignment", async t => {
   const { page, state } = await fixture(t, { proxy: { success: true, port: 0, public: false } });
   await page.goto(origin + prefix + "#configuration");
-  await expect(page.locator("#valWebProxyPort")).toHaveText("自动分配");
+  await expect(page.locator("#valWebProxyPort")).toHaveText("读取失败");
+  await expect(page.locator("#retryWebProxyPort")).toBeEnabled();
+  await expect(page.locator("#proxyReadError")).toBeVisible();
   await expect(page.locator("#webProxyPublic")).toBeDisabled();
   await expect(page.locator("#webProxyPublic")).toHaveJSProperty("indeterminate", true);
   assert.equal(state.posts.length, 0);
@@ -2914,7 +3318,7 @@ browserTest("settings actions: cancelling public access restores the private tog
 
 browserTest("directory removal preserves existing bindings when the latest list is invalid", async t => {
   const entries = [{ path: "/vol1/keep", label: "保留" }, { path: "/vol1/old" }];
-  const { page, state } = await fixture(t, { projectDirs: entries });
+  const { page, state } = await fixture(t, { status: runningStatus, projectDirs: entries });
   await page.goto(origin + prefix + "#authorization");
   const row = page.locator('#authorizedDirsList .info-row').filter({ hasText: '/vol1/old' });
   await expect(row).toBeVisible();
@@ -2931,7 +3335,7 @@ browserTest("directory removal preserves existing bindings when the latest list 
 
 browserTest("settings actions: double removal keeps confirmation focus and only unbinds the selected directory", async t => {
   const keep = {path: "/vol1/keep", label: "保留"};
-  const { page, state } = await fixture(t, {projectDirs: [keep, {path: "/vol1/old"}]});
+  const { page, state } = await fixture(t, { status: runningStatus, projectDirs: [keep, {path: "/vol1/old"}] });
   await page.goto(origin + prefix + "#authorization");
   const row = page.locator("#authorizedDirsList .info-row").filter({hasText: "/vol1/old"});
   const remove = row.getByRole("button", {name: "移除绑定"});
@@ -3065,4 +3469,74 @@ browserTest('mirror dropdown supports keyboard navigation and restores focus on 
   await page.keyboard.press('Escape');
   await expect(dropdown).not.toHaveClass(/show/);
   await expect(trigger).toBeFocused();
+});
+
+for (const locale of ['zh-CN', 'en']) {
+  browserTest(`proxy read failure exposes localized loading and retry recovery (${locale})`, async t => {
+    const { page, state } = await fixture(t, { locale, viewport: { width: 360, height: 800 }, proxyStatus: 503, proxy: {} });
+    await page.goto(origin + prefix + '#configuration');
+    await expect(page.locator('#valWebProxyPort')).toHaveText(locale === 'en' ? 'Read failed' : '读取失败');
+    await expect(page.locator('#proxyReadError')).toBeVisible();
+    await expect(page.locator('#webProxyPublic')).toBeDisabled();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+    for (const selector of ['#valWebProxyPort', '#retryWebProxyPort']) {
+      const bounds = await box(page.locator(selector));
+      assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 360);
+    }
+    await page.locator('#configuration').screenshot({ path: join(screenshotDirectory, `proxy-read-error-${locale}-360.png`) });
+    let release;
+    state.proxyHeld = new Promise(resolve => { release = resolve; });
+    state.proxy = { port: 43127, public: true };
+    state.proxyStatus = 200;
+    await page.locator('#retryWebProxyPort').click();
+    await expect(page.locator('#valWebProxyPort')).toHaveText(locale === 'en' ? 'Loading…' : '读取中…');
+    await expect(page.locator('#retryWebProxyPort')).toBeDisabled();
+    await expect(page.locator('#webProxyPublic')).toBeDisabled();
+    release();
+    await expect(page.locator('#valWebProxyPort')).toHaveText('43127');
+    await expect(page.locator('#retryWebProxyPort')).toHaveCount(0);
+    await expect(page.locator('#proxyReadError')).toHaveCount(0);
+    await expect(page.locator('#webProxyPublic')).toBeEnabled();
+    await expect(page.locator('#webProxyPublic')).toBeChecked();
+    assert.equal(state.posts.length, 0);
+  });
+}
+
+browserTest('empty log exports show feedback without starting a download', async t => {
+  const { page, state } = await fixture(t, { logs: [] });
+  const downloads = [];
+  page.on('download', download => downloads.push(download));
+  await page.goto(origin + prefix + '#logs');
+  await expect.poll(() => state.liveLogQueries.length).toBeGreaterThan(0);
+  await page.locator('#exportLogsBtn').click();
+  await expect(page.locator('#toast')).toHaveText('当前无日志可导出');
+  await expect(page.locator('#exportLogsBtn')).toBeEnabled();
+  assert.equal(downloads.length, 0);
+  await openLogTools(page);
+  await page.locator('#logSearchInput').fill('missing');
+  await expect(page.locator('#logFilterCount')).toHaveText('显示 0 / 0 行');
+  const reads = state.liveLogQueries.length;
+  await expect(page.locator('#exportLogsBtn')).toBeDisabled();
+  assert.equal(state.liveLogQueries.length, reads);
+  assert.equal(downloads.length, 0);
+});
+
+browserTest('log colors and severity filters share explicit level precedence', async t => {
+  const { page, state } = await fixture(t, { logs: [
+    '[error] gateway timeout', 'warn slow mirror', 'INFO last error was handled', '0 failed, 12 passed',
+  ] });
+  await page.goto(origin + prefix + '#logs');
+  const terminal = page.locator('#logTerminal');
+  await expect(terminal.locator('.log-error')).toHaveText(['[error] gateway timeout']);
+  await expect(terminal.locator('.log-warn')).toHaveText(['warn slow mirror']);
+  await expect(terminal.locator('.log-info')).toHaveText(['INFO last error was handled', '0 failed, 12 passed']);
+  const reads = state.liveLogQueries.length;
+  await openLogTools(page);
+  await page.locator('.log-level-btn[data-level="error"]').click();
+  await expect(terminal.locator('.log-error')).toHaveText(['[error] gateway timeout']);
+  await expect(terminal.locator('.log-info')).toHaveCount(0);
+  await page.locator('.log-level-btn[data-level="warn"]').click();
+  await expect(terminal.locator('.log-warn')).toHaveText(['warn slow mirror']);
+  await expect(page.locator('#logFilterCount')).toHaveText('显示 2 / 4 行');
+  assert.equal(state.liveLogQueries.length, reads);
 });

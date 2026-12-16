@@ -2,7 +2,7 @@ use super::InstallState;
 use std::{
     fs::{self, File, OpenOptions},
     io,
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::Path,
     process::Command,
     time::Duration,
@@ -63,7 +63,8 @@ pub(super) fn create(state: &InstallState, data: &Path, pid_file: &Path) -> io::
             )
         })?;
     let result = (|| {
-        if file.metadata()?.mode() & 0o077 != 0 {
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        if file.metadata()?.mode() & 0o777 != 0o600 {
             return Err(io::Error::other("存储卷未保留备份文件的私有权限"));
         }
         let mut tar = Command::new("/usr/bin/tar");

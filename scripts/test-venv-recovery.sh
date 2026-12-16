@@ -141,7 +141,7 @@ proc_alive() {
 }
 
 proc_identity_matches() {
-    local pid="$1" expected_id="$2" test_root="$3" expected_start="$4"
+    local pid="$1" expected_id="$2" expected_start="$3"
     local actual_id actual_start
     actual_id="$(stat -Lc '%d:%i' -- "/proc/$pid/exe" 2>/dev/null)" || return 1
     [ "$actual_id" = "$expected_id" ] || return 1
@@ -149,17 +149,19 @@ proc_identity_matches() {
     if [ -n "$expected_start" ] && [ "$actual_start" != "$expected_start" ]; then
         return 1
     fi
-    tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | grep -Fqx -- "TRIM_PKGHOME=$test_root/home" || return 1
     return 0
 }
 
 supervisor_identity_matches() {
-    proc_identity_matches "$1" "$BIN_ID" "$2" "$3"
+    proc_identity_matches "$1" "$BIN_ID" "$3" || return 1
+    tr '\0' '\n' < "/proc/$1/environ" 2>/dev/null | grep -Fqx -- "TRIM_PKGHOME=$2/home"
 }
 
 runtime_identity_matches() {
     local pid="$1" expected_exe_id="$2" test_root="$3" expected_start="$4" cmdline
-    proc_identity_matches "$pid" "$expected_exe_id" "$test_root" "$expected_start" || return 1
+    proc_identity_matches "$pid" "$expected_exe_id" "$expected_start" || return 1
+    tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | grep -Fqx -- "QWENPAW_TEST_CONTROL=$test_root" || return 1
+    tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | grep -Fqx -- "QWENPAW_WORKING_DIR=$test_root/share/.qwenpaw" || return 1
     cmdline="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null)" || return 1
     case "$cmdline" in
         *"-m qwenpaw app"*) return 0 ;;
@@ -574,6 +576,10 @@ run_crash_test() (
         exit 1
     fi
 
+    # 只向这个恢复场景传入本地构造的平台参数。
+    for inherited in "${!TRIM_@}" "${!wizard_@}"; do
+        unset "$inherited" || exit 1
+    done
     export QWENPAW_PYTHON_BIN="$HELPER"
     export QWENPAW_TEST_CONTROL="$test_dir"
     export QWENPAW_CRASH_POINT="$point"

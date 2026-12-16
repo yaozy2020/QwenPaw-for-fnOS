@@ -21,6 +21,8 @@ import threading
 import time
 from urllib.parse import urlsplit
 
+from fixture_env import fixture_env
+
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = Path(__file__).resolve()
 SUPERVISOR_SOURCE = Path(os.environ.get(
@@ -272,7 +274,7 @@ class GatewayFixture:
         require(self.adapter_identity[2] == os.environ["QWENPAW_BROWSER_ADAPTER_EXE"],
                 "adapter executable identity changed")
         self.source_hashes[Path(self.adapter_identity[2])] = sha256(Path(self.adapter_identity[2]))
-        self.env = os.environ.copy()
+        self.env = fixture_env()
         for name in tuple(self.env):
             if name.startswith("HTTP_") or name in (
                 "HTTPS", "REQUEST_SCHEME", "QUERY_STRING", "REQUEST_URI", "SCRIPT_NAME",
@@ -369,7 +371,7 @@ class GatewayFixture:
     def start(self):
         if self.sentinel is None:
             self.sentinel = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"],
-                                         env=dict(os.environ), start_new_session=True)
+                                         env=fixture_env(), start_new_session=True)
         wait_for(lambda: self.capture_sentinel(), "register unrelated sentinel")
         self.release_port(self.supervisor_port)
         command = [str(self.binary), "serve"]
@@ -957,7 +959,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="qpg-peer-") as root:
         executable = Path(root) / "python3"
         shutil.copy2(Path(os.readlink("/proc/self/exe")), executable)
-        env = dict(os.environ, PYTHONHOME=sys.base_prefix, QWENPAW_BROWSER_ADAPTER_EXE=str(executable))
+        env = dict(fixture_env(), PYTHONHOME=sys.base_prefix, QWENPAW_BROWSER_ADAPTER_EXE=str(executable))
         command = [str(executable), str(SCRIPT), "--serve"]
         if os.geteuid() != 0:
             unshare = shutil.which("unshare")

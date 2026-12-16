@@ -156,6 +156,12 @@ pub fn compatible(venv: &Path) -> bool {
             include_bytes!("../../patches/qwenpaw-2.3.1b3-base-path/payload/app/_app.py")
                 .as_slice(),
         ],
+        [
+            include_bytes!("../../patches/qwenpaw-2.3.1-base-path/payload/app/fnos_entry.py")
+                .as_slice(),
+            include_bytes!("../../patches/qwenpaw-2.3.1-base-path/payload/app/auth.py").as_slice(),
+            include_bytes!("../../patches/qwenpaw-2.3.1-base-path/payload/app/_app.py").as_slice(),
+        ],
     ];
     let files = ["fnos_entry.py", "auth.py", "_app.py"].map(|name| std::fs::read(app.join(name)));
     let previous_beta2_entry = files[0].as_ref().is_ok_and(|actual| {
@@ -288,7 +294,7 @@ mod tests {
         let app = dir.0.join("lib/python3.12/site-packages/qwenpaw/app");
         std::fs::create_dir_all(&app).unwrap();
         let patches = Path::new(env!("CARGO_MANIFEST_DIR")).join("../patches");
-        for version in ["2.3.0.post1", "2.3.1b2", "2.3.1b3"] {
+        for version in ["2.3.0.post1", "2.3.1b2", "2.3.1b3", "2.3.1"] {
             let payload = patches.join(format!("qwenpaw-{version}-base-path/payload/app"));
             for name in ["fnos_entry.py", "auth.py", "_app.py"] {
                 std::fs::copy(payload.join(name), app.join(name)).unwrap();

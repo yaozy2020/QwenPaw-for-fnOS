@@ -19,6 +19,8 @@ import time
 from urllib.parse import urlencode
 from zipfile import ZipFile
 
+from fixture_env import fixture_env
+
 ROOT = Path(__file__).resolve().parents[1]
 from shipping_patch import shipping_patch, shipping_patches
 
@@ -385,7 +387,7 @@ def run(binary, wheel, panel):
         (root/'report.html').write_bytes(b'<html>preview</html>')
         probe_mode = root/'probe-mode'
         probe_mode.write_text('normal')
-        env=dict(os.environ,FIXTURE_PROBE_MODE=str(probe_mode),FIXTURE_VERSION=VERSION,FIXTURE_CONSOLE=str(PAYLOAD/'payload/console'),FIXTURE_STATIC_TEST=str(ROOT/'scripts/test-console-static.py'),TRIM_PKGHOME=str(home),TRIM_PKGVAR=str(var),TRIM_PKGETC=str(etc),TRIM_DATA_SHARE_PATHS=str(share),TRIM_APPDEST=str(dest),TRIM_SERVICE_PORT=str(kernel),SUPERVISOR_PORT=str(manage),QWENPAW_WEB_PROXY_PORT=str(proxy),QWENPAW_WEB_PROXY_PUBLIC='1' if panel else '0',SUPERVISOR_AUTOSTART='1',QWENPAW_GATEWAY_SOCKET=str(var/'app.sock'),QWENPAW_DISABLE_KEYRING='true',QWENPAW_SECRET_DIR=str(root/'fixture-secrets'),PYTHONPATH=os.pathsep.join((str(lib),sysconfig.get_path('purelib'),os.environ.get('PYTHONPATH',''))),PYTHONDONTWRITEBYTECODE='1')
+        env=dict(fixture_env(),FIXTURE_PROBE_MODE=str(probe_mode),FIXTURE_VERSION=VERSION,FIXTURE_CONSOLE=str(PAYLOAD/'payload/console'),FIXTURE_STATIC_TEST=str(ROOT/'scripts/test-console-static.py'),TRIM_PKGHOME=str(home),TRIM_PKGVAR=str(var),TRIM_PKGETC=str(etc),TRIM_DATA_SHARE_PATHS=str(share),TRIM_APPDEST=str(dest),TRIM_SERVICE_PORT=str(kernel),SUPERVISOR_PORT=str(manage),QWENPAW_WEB_PROXY_PORT=str(proxy),QWENPAW_WEB_PROXY_PUBLIC='1' if panel else '0',SUPERVISOR_AUTOSTART='1',QWENPAW_GATEWAY_SOCKET=str(var/'app.sock'),QWENPAW_DISABLE_KEYRING='true',QWENPAW_SECRET_DIR=str(root/'fixture-secrets'),PYTHONPATH=os.pathsep.join((str(lib),sysconfig.get_path('purelib'),os.environ.get('PYTHONPATH',''))),PYTHONDONTWRITEBYTECODE='1')
         fixture_uid=1000 if os.geteuid()==0 else os.geteuid()
         if os.geteuid()==0:
             for path in (root,*root.rglob('*')): os.lchown(path,fixture_uid,fixture_uid)

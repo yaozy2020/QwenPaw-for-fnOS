@@ -520,10 +520,10 @@ impl InstallState {
                     )
                     .map_err(|e| format!("无法准备独立安装环境: {e}"))?;
                     pending_transaction = Some(transaction);
-                    base_path_patch::verify_install_patch(&channel)?;
                     let transaction = pending_transaction.as_mut().unwrap();
                     let python = transaction.python();
-                    this.run_uv(&python, &channel, &mirror, &pip_log)?;
+                    let plan = base_path_patch::InstallPlan::prepare(&channel)?;
+                    this.run_uv(&python, &plan, &mirror, &pip_log)?;
                     let metadata = runtime.metadata_command_for(&python);
                     let metadata = this
                         .run_cancellable_command(
@@ -552,9 +552,9 @@ impl InstallState {
                         }
                     }
                     this.check_cancelled()?;
-                    if let Some(patch) = base_path_patch::for_channel(&channel)? {
+                    if let Some(patch) = plan.patch {
                         if !patch.includes_console() {
-                            return Err("base-path 补丁缺少与 2.3.0 配套的预构建 Console".into());
+                            return Err("base-path 补丁缺少配套的预构建 Console".into());
                         }
                         patch
                             .apply(&transaction.record.staged)

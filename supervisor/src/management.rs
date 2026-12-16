@@ -255,16 +255,17 @@ impl ManagementCore {
     pub async fn ensure_initialized(&self) -> Result<(), ManagementError> {
         let _operation = self.begin_operation()?;
         let adapter = self.runtime_adapter();
-        if adapter.has_initial_data().map_err(|error| {
+        let had_initial_data = adapter.has_initial_data().map_err(|error| {
             ManagementError::OperationFailed(format!("检查 QwenPaw 数据目录失败: {error}"))
-        })? {
-            return Ok(());
-        }
+        })?;
+        let apply_pending = crate::project_dirs::has_pending(Path::new(&self.var_dir));
         let was_running = self.kernel.status_now().running;
-        self.kernel.stop().await;
+        if !had_initial_data || apply_pending {
+            self.kernel.stop().await;
+        }
         let install = self.install.clone();
         let pid_file = Path::new(&self.var_dir).join("install.pid");
-        let initialized = match tokio::task::spawn_blocking(move || {
+        let initialization = match tokio::task::spawn_blocking(move || {
             adapter.ensure_initialized_with_state(&install, &pid_file)
         })
         .await
@@ -272,8 +273,8 @@ impl ManagementCore {
             Ok(result) => result,
             Err(error) => Err(format!("QwenPaw 初始化任务失败: {error}")),
         };
-        if let Err(error) = initialized {
-            let restore = if was_running {
+        if let Err(error) = initialization {
+            let restore = if was_running && (!had_initial_data || apply_pending) {
                 self.restart_kernel().await.err()
             } else {
                 None
@@ -286,7 +287,7 @@ impl ManagementCore {
             };
             return Err(ManagementError::OperationFailed(message));
         }
-        if was_running {
+        if was_running && (!had_initial_data || apply_pending) {
             self.restart_kernel()
                 .await
                 .map_err(ManagementError::OperationFailed)?;

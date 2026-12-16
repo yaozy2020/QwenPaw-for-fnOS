@@ -309,7 +309,19 @@ fn create_minimal_config(working_dir: &Path) -> io::Result<()> {
         Err(error) => return Err(error),
     };
     file.write_all(b"{}\n")?;
-    file.sync_all()
+    file.sync_all()?;
+    if env::var_os("QWENPAW_TEST_CONTROL")
+        .map(PathBuf::from)
+        .is_some_and(|control| control.join("default-agent").exists())
+    {
+        let workspace = working_dir.join("workspaces/default");
+        fs::create_dir_all(&workspace)?;
+        fs::write(
+            workspace.join("agent.json"),
+            b"{\"id\":\"default\",\"name\":\"Default Agent\",\"custom\":{\"preserve\":true}}\n",
+        )?;
+    }
+    Ok(())
 }
 
 fn test_control_dir() -> io::Result<PathBuf> {
@@ -464,10 +476,10 @@ fn serve_kernel(args: &[OsString]) -> io::Result<()> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing valid --port"))?;
     let control = test_control_dir()?;
     if control.join("remove-control-socket").exists() {
-        let var_dir = env::var_os("TRIM_PKGVAR")
-            .map(PathBuf::from)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "TRIM_PKGVAR is not set"))?;
-        let socket = var_dir.join("supervisor-control.sock");
+        let fixture = control.parent().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "missing callback fixture root")
+        })?;
+        let socket = fixture.join("var/supervisor-control.sock");
         for _ in 0..500 {
             if socket.exists() {
                 fs::remove_file(&socket)?;

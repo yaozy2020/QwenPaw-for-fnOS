@@ -14,6 +14,9 @@ import subprocess
 import tempfile
 import time
 import urllib.request
+from unittest.mock import patch
+
+from fixture_env import supervisor_env
 
 ROOT = Path(__file__).resolve().parent.parent
 SUPERVISOR_SOURCE = Path(os.environ.get(
@@ -148,8 +151,8 @@ def pidfd_signal(identity, signum, fixture):
         return False
     require(current is identity or identity_matches(current, identity),
             f"refusing to signal changed process identity pid={identity['pid']}")
-    require(env_contains(current, "TRIM_PKGVAR", fixture.var),
-            f"refusing to signal process outside the temporary TRIM root pid={identity['pid']}")
+    require(fixture.owns_process(current),
+            f"refusing to signal process outside the temporary fixture pid={identity['pid']}")
     pidfd = os.pidfd_open(identity["pid"])
     try:
         current = read_process(identity["pid"])
@@ -161,8 +164,8 @@ def pidfd_signal(identity, signum, fixture):
             return False
         require(current is identity or identity_matches(current, identity),
                 f"process identity changed before pidfd signal pid={identity['pid']}")
-        require(env_contains(current, "TRIM_PKGVAR", fixture.var),
-                f"process left the temporary TRIM root before pidfd signal pid={identity['pid']}")
+        require(fixture.owns_process(current),
+                f"process left the temporary fixture before pidfd signal pid={identity['pid']}")
         signal.pidfd_send_signal(pidfd, signum)
         return True
     finally:
@@ -217,14 +220,7 @@ class Fixture:
         self.control.mkdir()
         self.sentinel = self.root / "outer-sentinel"
         self.sentinel.write_text("must survive uninstall remove\n")
-        self.env = os.environ.copy()
-        for key in (
-            "QWENPAW_CRASH_POINT", "QWENPAW_ENABLE_CRASH_POINT", "QWENPAW_RACE_READY_FILE",
-            "QWENPAW_RACE_GO_FILE", "QWENPAW_TEST_RUNTIME_INSTALL_VERSION",
-            "QWENPAW_BASE_PATH_PATCH", "QWENPAW_TEST_BAD_PYTHON_INODE",
-            "QWENPAW_TEST_REINSTALL_PID", "TRIM_USERNAME", "TRIM_GROUPNAME",
-        ):
-            self.env.pop(key, None)
+        self.env = supervisor_env(self.home)
         self.env.update({
             "TRIM_APPDEST": str(self.app),
             "TRIM_PKGVAR": str(self.var),
@@ -458,6 +454,18 @@ class Fixture:
         if expect_kernel:
             self.wait_kernel()
 
+    def runtime_env(self):
+        return {"HOME": str(self.etc), "QWENPAW_WORKING_DIR": str(self.user_data),
+                "QWENPAW_TEST_CONTROL": str(self.control)}
+
+    def owns_runtime(self, info):
+        return all(env_contains(info, k, v) for k, v in self.runtime_env().items())
+
+    def owns_process(self, info):
+        if any(identity_matches(item, info) for item in self.runtime_identities):
+            return self.owns_runtime(info)
+        return env_contains(info, "TRIM_PKGVAR", self.var)
+
     def wait_kernel(self):
         pid_path = self.venv / ".qwenpaw-test-runtime.pid"
 
@@ -477,10 +485,8 @@ class Fixture:
                         "exe_id": (metadata.st_dev, metadata.st_ino)}
             if not identity_matches(info, expected):
                 return None
-            for key, value in (("TRIM_PKGVAR", self.var), ("TRIM_PKGHOME", self.home),
-                               ("TRIM_APPDEST", self.app)):
-                if not env_contains(info, key, value):
-                    return None
+            if not self.owns_runtime(info):
+                return None
             if not any(identity_matches(item, expected) for item in self.runtime_identities):
                 self.runtime_identities.append(info)
             actual_port = int((self.var / "service_port").read_text().strip())
@@ -495,10 +501,11 @@ class Fixture:
 
     def control_request(self, operation):
         path = self.var / "supervisor-control.sock"
+        request = {"operation": operation} if isinstance(operation, str) else operation
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
             client.settimeout(2)
             client.connect(str(path))
-            client.sendall(json.dumps({"operation": operation}).encode() + b"\n")
+            client.sendall(json.dumps(request).encode() + b"\n")
             response = bytearray()
             while not response.endswith(b"\n"):
                 chunk = client.recv(4096)
@@ -543,13 +550,12 @@ class Fixture:
             info = read_process(pid)
             if info is None or info["state"] in {"Z", "X"}:
                 continue
-            if not env_contains(info, "TRIM_PKGVAR", self.var):
-                continue
             if (info["exe_id"] in self.manager_executable_ids()
+                    and env_contains(info, "TRIM_PKGVAR", self.var)
                     and env_contains(info, "TRIM_APPDEST", self.app)):
                 if not any(identity_matches(item, info) for item in self.manager_identities):
                     self.manager_identities.append(info)
-            elif info["exe_id"] in runtime_exe_ids and env_contains(info, "TRIM_PKGHOME", self.home):
+            elif info["exe_id"] in runtime_exe_ids and self.owns_runtime(info):
                 if not any(identity_matches(item, info) for item in self.runtime_identities):
                     self.runtime_identities.append(info)
 
@@ -701,12 +707,23 @@ def case_legacy_var_helper_is_never_executed(parent, hashes, action):
 
 
 def case_empty_shell(parent, hashes):
-    with Fixture(parent, "empty-shell", hashes) as fixture:
+    inherited = {"TRIM_APP_STATUS": "UPGRADE", "TRIM_ENV_CANARY": "inherited",
+                 "TRIM_TEMP_LOGFILE": str(parent / "foreign.log"),
+                 "TRIM_DATA_ACCESSIBLE_PATHS": str(parent / "foreign-project"),
+                 "wizard_project_dir": str(parent / "foreign-project"), "wizard_keep_data": "remove",
+                 "QWENPAW_GATEWAY_SOCKET": str(parent / "foreign.sock")}
+    with patch.dict(os.environ, inherited), Fixture(parent, "empty-shell", hashes) as fixture:
+        require(all(fixture.env.get(key) != value for key, value in inherited.items()),
+                "callback fixture inherited host settings")
         (fixture.var / 'service_port').unlink()
         (fixture.var / 'qwenpaw-log-level').unlink()
         fixture.var.chmod(0o777)
-        fixture.env.pop("QWENPAW_GATEWAY_SOCKET", None)
+        fixture.env.pop("wizard_pypi_mirror")
         code, output = fixture.callback("install")
+        require((fixture.var / "pip-mirror").read_text() == "https://mirrors.cloud.tencent.com/pypi/simple\n",
+                "missing wizard mirror did not initialize Tencent Cloud")
+        require(not any((parent / name).exists() for name in ("foreign.log", "foreign-project", "foreign.sock")),
+                "install touched a path from the ambient environment")
         require(code == 0, f"install callback failed without a pin (rc={code}): {output}")
         manager = fixture.manager_identity()
         require(env_contains(manager, "TRIM_APPDEST", fixture.app),
@@ -723,6 +740,185 @@ def case_empty_shell(parent, hashes):
         require(not fixture.pin.exists(), "empty shell created a version pin")
         require(not (fixture.control / "pip-started").exists(), "empty shell invoked pip")
         require(not (fixture.control / "init-count").exists(), "empty shell invoked init")
+
+
+def case_install_wizard_project_dir(parent, hashes):
+    with Fixture(parent, "install-wizard-project-dir", hashes) as fixture:
+        fixture.create_runtime("2.4.0")
+        fixture.pin.write_text("2.4.0\n")
+        existing = fixture.share / "existing"
+        selected = fixture.share / "projects"
+        existing.mkdir()
+        selected.mkdir()
+        workspace = fixture.user_data / "workspaces/default"
+        workspace.mkdir(parents=True)
+        agent = workspace / "agent.json"
+        agent.write_text(json.dumps({
+            "id": "default",
+            "name": "Default Agent",
+            "workspace_dir": str(workspace),
+            "project_dir": str(existing),
+            "project_dirs": [{"path": str(existing), "label": "Existing"}],
+            "custom": {"preserve": True},
+        }))
+        (fixture.user_data / "config.json").write_text(json.dumps({
+            "agents": {
+                "active_agent": "default",
+                "profiles": {"default": {"workspace_dir": str(workspace)}},
+            },
+        }))
+
+        code, output = fixture.callback("install", wizard_project_dir=str(selected))
+
+        require(code == 0, f"install with a project directory failed: {output}")
+        saved = json.loads(agent.read_text())
+        require(saved["project_dirs"] == [
+            {"path": str(existing), "label": "Existing"},
+            {"path": str(selected)},
+        ], f"install wizard directory was not merged into project_dirs: {saved}")
+        require(saved["project_dir"] == str(existing) and saved["custom"] == {"preserve": True},
+                "install wizard directory replaced the existing primary directory or Agent settings")
+        require(not (fixture.var / "install-project-dir").exists(),
+                "successfully applied install wizard directory remained pending")
+
+
+def case_install_wizard_handoff(parent, hashes, retained):
+    with Fixture(parent, f"wizard-handoff-{retained}", hashes) as fixture:
+        selected = fixture.root / "向导复测"
+        selected.mkdir()
+        (fixture.control / "default-agent").touch()
+        pending = fixture.var / "install-project-dir"
+        agent = fixture.user_data / "workspaces/default/agent.json"
+        if retained:
+            fixture.create_runtime("2.4.0")
+            fixture.pin.write_text("2.4.0\n")
+            agent.parent.mkdir(parents=True)
+            agent.write_text(json.dumps({"project_dirs": [], "custom": {"preserve": True}}))
+        code, output = fixture.callback("install", TRIM_APP_STATUS="INSTALL", TRIM_API_TOKEN="fixture-install",
+                                        wizard_project_dir=str(selected))
+        require(code == 0, f"install handoff failed: {output}")
+        require(fixture.command(["bash", str(ROOT / "cmd/main"), "status"])[0] == 3,
+                "installation manager remained active before main start")
+        require(pending.read_text().strip() == str(selected) and not list(selected.iterdir()),
+                "install consumed the selection before the startup grant")
+        if retained:
+            require(not json.loads(agent.read_text())["project_dirs"], "install bound the folder too early")
+        fixture.env.update(TRIM_APP_STATUS="START", TRIM_DATA_ACCESSIBLE_PATHS=str(selected))
+        fixture.start_manager(expect_kernel=retained)
+        if not retained:
+            require(pending.exists() and not agent.exists(), "empty shell consumed the selection before deployment")
+            fixture.control_request({"operation": "install", "version": "2.8.4", "mirror": "https://pypi.org/simple"})
+            require(fixture.wait_task()["phase"] == "done", "first deployment failed after handoff")
+            fixture.wait_kernel()
+        saved = json.loads(agent.read_text())
+        require(not pending.exists() and saved.get("project_dirs") == [{"path": str(selected)}]
+                and saved.get("custom") == {"preserve": True}, "startup grant was not applied exactly once")
+        manager = fixture.manager_identity()
+        code, output = fixture.callback("install", TRIM_APP_STATUS="INSTALL", TRIM_API_TOKEN="fixture-install")
+        require(code == 0 and fixture.manager_identity()["pid"] == manager["pid"],
+                f"repeat callback stopped a manager it did not create: {output}")
+
+
+def case_install_wizard_project_dir_first_deploy(parent, hashes):
+    with Fixture(parent, "install-wizard-first-deploy", hashes) as fixture:
+        selected = fixture.share / "selected"
+        selected.mkdir()
+        (fixture.control / "default-agent").touch()
+        code, output = fixture.callback("install", wizard_project_dir=str(selected))
+        require(code == 0, f"shell install with a project directory failed: {output}")
+        require((fixture.var / "install-project-dir").is_file(),
+                "shell install did not retain the selected directory for the first deployment")
+
+        fixture.control_request({"operation": "install", "version": "2.8.4", "mirror": "https://pypi.org/simple"})
+        task = fixture.wait_task()
+        require(task["phase"] == "done" and not task["recovery_required"],
+                f"first deployment with a selected directory failed: {task}")
+        agent = fixture.user_data / "workspaces/default/agent.json"
+        saved = json.loads(agent.read_text())
+        require(saved["project_dir"] == str(selected)
+                and saved["project_dirs"] == [{"path": str(selected)}]
+                and saved["custom"] == {"preserve": True},
+                f"first deployment did not apply the selected directory: {saved}")
+        require(not (fixture.var / "install-project-dir").exists(),
+                "first deployment left the applied directory pending")
+        fixture.wait_kernel()
+
+
+def case_install_wizard_during_upgrade(parent, hashes):
+    with Fixture(parent, "wizard-upgrade", hashes) as fixture:
+        original = fixture.share / "chosen"
+        other = fixture.share / "unrelated"
+        original.mkdir()
+        other.mkdir()
+        pending = fixture.var / "install-project-dir"
+        pending.write_text(f"{original}\n")
+        pending.chmod(0o600)
+        code, output = fixture.callback("install", TRIM_APP_STATUS="UPGRADE", wizard_project_dir=str(other))
+        require(code == 0, f"upgrade of empty shell failed: {output}")
+        require(pending.read_text() == f"{original}\n" and not fixture.venv.exists(),
+                "upgrade cleared or replaced the unconsumed install wizard selection")
+
+
+def case_install_wizard_user_directory(parent, hashes, mode):
+    with Fixture(parent, f"wizard-{mode}", hashes) as fixture:
+        granted = fixture.root / "个人文件"
+        granted.mkdir()
+        selected = (fixture.root / "个人文件夹" if mode == "outside" else granted) / "工作区 A"
+        selected.mkdir(parents=True)
+        sentinel = selected / "untouched"
+        sentinel.write_bytes(b"keep")
+        if mode in ("readonly", "late-acl"):
+            selected.chmod(0o550)
+            require(not os.access(selected, os.W_OK), "fixture needs a filesystem enforcing read-only access")
+        paths = os.pathsep.join((str(fixture.root / "another"), "", "relative", str(granted)))
+        if mode == "absent":
+            paths = ""
+        pending = fixture.var / "install-project-dir"
+        stale = fixture.share / "stale"
+        stale.mkdir()
+        pending.write_text(f"{stale}\n")
+        (fixture.control / "default-agent").touch()
+        code, output = fixture.callback("install", TRIM_DATA_ACCESSIBLE_PATHS=paths,
+                                        wizard_project_dir=str(selected))
+        require(code == 0 and "QwenPaw 安装完成" in output, f"optional directory blocked install: {output}")
+        require(not fixture.venv.exists() and not (fixture.root / "platform.log").exists(),
+                "shell install started deployment or reported an installation error")
+        require(pending.read_text() == f"{selected}\n" and stat.S_IMODE(pending.stat().st_mode) == 0o600,
+                "the selected folder must replace stale state without granting access")
+        require(env_contains(fixture.manager_identity(), "TRIM_DATA_ACCESSIBLE_PATHS", paths),
+                "the manager cannot recheck user grants")
+        if mode in ("absent", "outside", "readonly", "late-acl"):
+            log = (fixture.var / "qwenpaw-config.log").read_text()
+            require("复查飞牛授权" in output and "复查飞牛授权" in log and str(selected) not in log + output,
+                    "deferred selection requires a private notice")
+        if mode == "revoked":
+            selected.chmod(0o550)
+            require(not os.access(selected, os.W_OK), "fixture failed to revoke write access")
+        if mode == "late-acl":
+            selected.chmod(0o750)
+            require(os.access(selected, os.W_OK), "fixture failed to grant write access")
+        try:
+            fixture.control_request({"operation": "install", "version": "2.8.4", "mirror": "https://pypi.org/simple"})
+            task = fixture.wait_task()
+            require(task["phase"] == "done" and not task["recovery_required"],
+                    f"directory selection prevented first deployment: {task}")
+            kernel = fixture.wait_kernel()
+            require(not any(item.startswith((b"TRIM_", b"wizard_")) for item in kernel["environ"]),
+                    "platform environment reached the kernel")
+            saved = json.loads((fixture.user_data / "workspaces/default/agent.json").read_text())
+            if mode in ("granted", "late-acl"):
+                require(saved.get("project_dir") == str(selected) and saved.get("project_dirs") == [{"path": str(selected)}],
+                        f"user-authorized folder was not applied: {saved}")
+            else:
+                require(not saved.get("project_dir") and not saved.get("project_dirs"),
+                        f"unavailable or stale directory was bound: {saved}")
+            require(not pending.exists() and sentinel.read_bytes() == b"keep" and list(selected.iterdir()) == [sentinel],
+                    "pending directory survived or user data was changed")
+            if mode in ("readonly", "revoked"):
+                require(stat.S_IMODE(selected.stat().st_mode) == 0o550, "permissions were widened")
+        finally:
+            if mode in ("readonly", "revoked"):
+                selected.chmod(0o750)
 
 
 def case_empty_shell_upgrade(parent, hashes):
@@ -1110,7 +1306,7 @@ def case_upgrade_launches(parent, hashes, *, current=False):
             stream.write(b"recent entry\n")
         inode = log.stat().st_ino
         for action in ("install", "upgrade"):
-            overrides = {"TRIM_APP_STATUS": "UPGRADE"}
+            overrides = {"TRIM_APP_STATUS": "UPGRADE", "TRIM_ENV_CANARY": "test", "wizard_canary": "test"}
             if action == "install":
                 overrides.update(wizard_port="", wizard_log_level="legacy")
             code, output = fixture.callback(action, **overrides)
@@ -1136,6 +1332,15 @@ def case_upgrade_launches(parent, hashes, *, current=False):
             require(not (fixture.control / "pip-started").exists(), "current patch was reinstalled")
         manager = fixture.manager_identity()
         kernel = fixture.wait_kernel()
+        service_keys = {b"TRIM_APPDEST", b"TRIM_PKGVAR", b"TRIM_PKGHOME", b"TRIM_PKGETC",
+                        b"TRIM_DATA_SHARE_PATHS", b"TRIM_SERVICE_PORT"}
+        for role, info, expected_keys in (("manager", manager, service_keys), ("kernel", kernel, set())):
+            keys = {entry.split(b"=", 1)[0] for entry in info["environ"]
+                    if entry.startswith((b"TRIM_", b"wizard_"))}
+            require(keys == expected_keys, f"unexpected {role} environment keys: {keys ^ expected_keys}")
+        if not current:
+            require((fixture.control / "child-env").read_text().strip() == "clean",
+                    "upgrade leaked callback settings into a managed child shell")
         for action in ("start", "status"):
             code, output = fixture.command(["bash", str(ROOT / "cmd/main"), action])
             require(code == 0, f"main {action} failed after upgrade: {output}")
@@ -1144,6 +1349,33 @@ def case_upgrade_launches(parent, hashes, *, current=False):
                 f"duplicate upgrade restarted the healthy instance: {output}")
         require((fixture.control / "app-launches").read_text().splitlines() == expected,
                 "duplicate upgrade launched another kernel")
+
+
+def case_platform_upgrade_handoff(parent, hashes):
+    with Fixture(parent, "upgrade-handoff", hashes) as fixture:
+        version = "2.3.1b2"
+        fixture.create_runtime(version)
+        fixture.pin.write_text(version + "\n")
+        fixture.user_data.joinpath("config.json").write_text("{}\n")
+        fixture.stage_installed_helper()
+        stage_upgrade_python(fixture)
+        fingerprint, _ = stage_upgrade_patch(fixture, version=version)
+        (fixture.venv / BASE_PATH_MARKER).write_text(fingerprint + "\n")
+        for action in ("install", "upgrade"):
+            code, output = fixture.callback(action, TRIM_APP_STATUS="UPGRADE", TRIM_API_TOKEN="fixture-upgrade")
+            require(code == 0, f"{action} failed during platform upgrade: {output}")
+            require(fixture.command(["bash", str(ROOT / "cmd/main"), "status"])[0] == 3,
+                    f"{action} left an upgrade manager running")
+        launches = fixture.control / "app-launches"
+        require(launches.read_text().splitlines() == ["old"], "upgrade skipped the pre-handoff kernel check")
+        fixture.env["TRIM_APP_STATUS"] = "START"
+        fixture.start_manager(expect_kernel=True)
+        require(fixture.pin.read_text().strip() == version and not (fixture.control / "pip-started").exists(),
+                "handoff changed the version or reinstalled a healthy runtime")
+        manager = fixture.manager_identity()
+        code, output = fixture.callback("upgrade", TRIM_APP_STATUS="UPGRADE", TRIM_API_TOKEN="fixture-upgrade")
+        require(code == 0 and alive(manager) and launches.read_text().splitlines() == ["old", "old"],
+                f"duplicate platform upgrade restarted a healthy service: {output}")
 
 
 def case_healthy_upgrade(parent, hashes):
@@ -1156,7 +1388,7 @@ def case_healthy_upgrade(parent, hashes):
         # Check a real child of the launched app, independent of the test runner's PATH.
         python.write_text(python.read_text().replace("#!/bin/bash\n", """#!/bin/bash
 if [[ "$1 $2 $3" == "-m qwenpaw app" ]]; then
-    /bin/sh -ec 'command -v python3; echo "$VIRTUAL_ENV"' > "$QWENPAW_TEST_CONTROL/tool-paths"
+    /bin/sh -ec 'command -v python3; printf "%s\n" "${VIRTUAL_ENV-unset}" "${PYTHONHOME-unset}" "${PYTHONPATH-unset}"' > "$QWENPAW_TEST_CONTROL/tool-paths"
 fi
 """))
         original_inode = python.stat().st_ino
@@ -1174,7 +1406,8 @@ fi
         require((fixture.venv / "bin/python3").stat().st_ino == original_inode,
                 "healthy upgrade replaced the active runtime")
         paths = (fixture.control / "tool-paths").read_text().splitlines()
-        require(paths == [str(python), str(fixture.venv)], f"app child uses wrong Python environment: {paths}")
+        require(paths == [str(python), "unset", "unset", "unset"],
+                f"app child uses wrong Python environment: {paths}")
         require(after["seq"] == prior["seq"], "healthy upgrade started an install task")
         require(not (fixture.control / "pip-started").exists(), "healthy upgrade invoked pip")
         require(not (fixture.control / "init-count").exists(), "healthy upgrade invoked init")
@@ -1801,6 +2034,7 @@ LEGACY_UPGRADE_SAMPLES = (
     ("post1", "2.3.0.post1", b"2.3.0.post1\n", "workspaces", None),
     ("beta2", "2.3.1b2", b"2.3.1b2\n", "workspaces", None),
     ("beta3", "2.3.1b3", b"2.3.1b3\n", "workspaces", None),
+    ("stable231", "2.3.1", b"2.3.1\n", "workspaces", None),
 )
 BASE_PATH_MARKER = ".qwenpaw-base-path-patch"
 NATIVE_RUNTIME_RECORDS = frozenset({".qwenpaw-test-runtime.pid", ".qwenpaw-test-runtime-health"})
@@ -1937,7 +2171,7 @@ def stage_upgrade_patch(fixture, *, corrupt=False, version="2.3.0"):
         files.append({"path": "app/requirements.lock", "original_sha256": None,
                       "sha256": hashlib.sha256(lock.read_bytes()).hexdigest()})
     bootstrap = root / "payload/app/bootstrap.lock"
-    if version in {"2.3.0.post1", "2.3.1b2", "2.3.1b3"} and not bootstrap.exists():
+    if version in {"2.3.0.post1", "2.3.1b2", "2.3.1b3", "2.3.1"} and not bootstrap.exists():
         shutil.copyfile(ROOT / f"patches/qwenpaw-{version}-base-path/payload/app/bootstrap.lock", bootstrap)
     if bootstrap.exists():
         files.append({"path": "app/bootstrap.lock", "original_sha256": None,
@@ -1964,7 +2198,10 @@ def stage_upgrade_python(fixture, *, fail_bootstrap=False):
     os.chmod(real, 0o755)
     shim = """#!/bin/bash
 set -eu
-if [[ "${1:-} ${2:-} ${3:-}" == "-m qwenpaw app" ]]; then echo new >> "$QWENPAW_TEST_CONTROL/app-launches"; fi
+if [[ "${1:-} ${2:-} ${3:-}" == "-m qwenpaw app" ]]; then
+  echo new >> "$QWENPAW_TEST_CONTROL/app-launches"
+  /bin/sh -ec 'if env | grep -qE "^(TRIM_|wizard_)"; then echo leaked; else echo clean; fi' > "$QWENPAW_TEST_CONTROL/child-env"
+fi
 if [ "${1:-}" = -m ] && [ "${2:-}" = venv ]; then
   "$0.real" "$@"
   cp -- "$0" "$3/bin/python3"
@@ -1996,13 +2233,13 @@ def legacy_upgrade_fixture(parent, name, hashes):
     with Fixture(parent, short_name, hashes, fnos_layout=True) as fixture, \
             Fixture(parent, short_name + "-outside", hashes) as outside:
         print(f"legacy fixture {name}: {fixture.root}")
-        # A separate native listener with its own TRIM identity catches broad
+        # A separate native listener with its own runtime identity catches broad
         # process cleanup; it does not provide health for the tested installation.
         outside.create_runtime("9.9.9")
         with (outside.root / "runtime.log").open("wb") as output:
             process = subprocess.Popen(
                 [str(outside.venv / "bin/python3"), "-m", "qwenpaw", "app",
-                 "--port", str(outside.service_port)], env=outside.env,
+                 "--port", str(outside.service_port)], env={**supervisor_env(outside.home), **outside.runtime_env()},
                 stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
             try:
                 outside.wait_kernel()
@@ -2089,7 +2326,7 @@ def case_legacy_upgrade_keep(parent, hashes, sample):
         if sample[1] in {"2.3.0", "2.2.2.post1"}:
             stage_upgrade_patch(fixture, version="2.3.0.post1")
         seed_legacy_runtime(fixture, sample)
-        if sample[0] in {"post1", "beta2", "beta3"}:
+        if sample[0] in {"post1", "beta2", "beta3", "stable231"}:
             current_manifest = fixture.app / f"www/patches/qwenpaw-{sample[1]}-base-path/manifest.json"
             if not current_manifest.exists():
                 install_bootstrap_fixture(fixture.app, sample[1])
@@ -2110,7 +2347,7 @@ def case_legacy_upgrade_keep(parent, hashes, sample):
 
 def case_legacy_upgrade_exact(parent, hashes, sample):
     with legacy_upgrade_fixture(parent, "legacy-upgrade-exact-" + sample[0], hashes) as fixture:
-        patched = sample[1] in {"2.3.0", "2.3.0.post1", "2.3.1b2", "2.3.1b3"}
+        patched = sample[1] in {"2.3.0", "2.3.0.post1", "2.3.1b2", "2.3.1b3", "2.3.1"}
         seed_legacy_runtime(fixture, sample, bad_import=not patched)
         seed_legacy_user_data(fixture, sample[3])
         before = upgrade_data_snapshot(fixture)
@@ -2263,6 +2500,20 @@ def main():
                          parent, hashes, action), failures)
         run_case("empty shell install does not create a venv or run pip",
                  lambda: case_empty_shell(parent, hashes), failures)
+        for retained in (False, True):
+            run_case(f"install wizard hands service over to main start (retained={retained})",
+                     lambda retained=retained: case_install_wizard_handoff(parent, hashes, retained), failures)
+        run_case("install wizard project directory is merged into the default Agent",
+                 lambda: case_install_wizard_project_dir(parent, hashes), failures)
+        run_case("install wizard project directory is applied by the first kernel deployment",
+                 lambda: case_install_wizard_project_dir_first_deploy(parent, hashes), failures)
+        run_case("install wizard selection survives an empty shell upgrade",
+                 lambda: case_install_wizard_during_upgrade(parent, hashes), failures)
+        for mode in ("granted", "outside", "absent", "readonly", "revoked", "late-acl"):
+            run_case(f"install wizard user folder {mode} through first deployment",
+                     lambda mode=mode: case_install_wizard_user_directory(parent, hashes, mode), failures)
+        run_case("platform upgrade hands the verified runtime over to main start",
+                 lambda: case_platform_upgrade_handoff(parent, hashes), failures)
         run_case("empty shell upgrade keeps the shell usable without installing a kernel",
                  lambda: case_empty_shell_upgrade(parent, hashes), failures)
         run_case("lifecycle lock uses writable var when its parent is read-only",

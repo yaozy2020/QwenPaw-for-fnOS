@@ -76,10 +76,27 @@ export function logEntryText(entry: LogLineInput): string {
   return typeof value === "string" ? value : value.message || JSON.stringify(value);
 }
 
+export function logLevel(text: string): "info" | "warn" | "error" | "success" {
+  // Prefer an explicit level over words in the message. Accept common ISO and Python timestamps.
+  const prefix = text.trimStart().replace(/^\[?\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?\]?\s*(?:[-|]\s*)?/, "");
+  const marker = /^(?:\[\s*(TRACE|DEBUG|INFO|NOTICE|WARN(?:ING)?|ERROR|CRITICAL|FATAL)\s*\]|(TRACE|DEBUG|INFO|NOTICE|WARN(?:ING)?|ERROR|CRITICAL|FATAL)(?=\s|:|\||$))/i.exec(prefix);
+  const level = (marker?.[1] ?? marker?.[2])?.toUpperCase();
+  if (level) {
+    if (level === "ERROR" || level === "CRITICAL" || level === "FATAL") return "error";
+    if (level === "WARN" || level === "WARNING") return "warn";
+    return "info";
+  }
+  // Unstructured tool output uses failure phrases. Numeric summaries such as "0 failed" stay informational.
+  if (/\bfailed\s+to\b|\b(?:failure|exception)\b|\b[a-z][\w-]*\s+failed\b|失败|错误/i.test(text)) return "error";
+  if (/\bwarning\b|警告/i.test(text)) return "warn";
+  return /成功|\bsuccessfully\b/i.test(text) ? "success" : "info";
+}
+
 export function matchesLogFilter(entry: LogLineInput, level: LogLevelFilter, query: string, normalized = false): boolean {
   const text = logEntryText(entry);
-  if (level === "error" && !/ERROR|Error|failed|失败/.test(text)) return false;
-  if (level === "warn" && !/ERROR|Error|failed|失败|WARN|Warning/.test(text)) return false;
+  const severity = logLevel(text);
+  if (level === "error" && severity !== "error") return false;
+  if (level === "warn" && severity !== "error" && severity !== "warn") return false;
   const keyword = normalized ? query : query.trim().toLowerCase();
   if (keyword && !text.toLowerCase().includes(keyword)) return false;
   return true;
@@ -173,10 +190,6 @@ export function createLogPanel({ api, showToast, confirm, errorMessage, visible 
     try {
       let entries: LogLineInput[];
       if (filteredEntries !== undefined) {
-        if (!filteredEntries.length) {
-          showToast(t("logs.nothingToExport"));
-          return;
-        }
         entries = filteredEntries;
       } else {
         const result = await api.logs(LOG_WINDOW_MAX);
@@ -184,6 +197,10 @@ export function createLogPanel({ api, showToast, confirm, errorMessage, visible 
           throw new Error(result.data.message || t("logs.readFailedStatus", { status: result.status }));
         }
         entries = result.data.logs;
+      }
+      if (!entries.length) {
+        showToast(t(filteredEntries === undefined ? "logs.noLogsToExport" : "logs.nothingToExport"));
+        return;
       }
       const content = entries.map(logEntryText).join("\n") + "\n";
       const url = URL.createObjectURL(new Blob([content], { type: "text/plain;charset=utf-8" }));

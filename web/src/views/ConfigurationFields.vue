@@ -24,7 +24,7 @@ const uiStyleOptions: readonly { value: UiStyle; labelKey: MessageKey }[] = [
 ];
 
 const props = defineProps<{ state: SettingsState; service: Pick<StatusView, 'servicePort' | 'reachable' | 'auth'> }>();
-const emit = defineEmits<{ servicePort: []; proxyPort: []; scope: [value: boolean]; reset: [password: string]; migrate: [] }>();
+const emit = defineEmits<{ servicePort: []; proxyPort: []; retryProxy: []; scope: [value: boolean]; reset: [password: string]; migrate: [] }>();
 const proxyKnown = computed(() => props.state.proxyPort !== null && props.state.proxyPublic !== null);
 const recovery = useTemplateRef<InstanceType<typeof ResetPasswordDialog>>('recovery');
 
@@ -67,10 +67,12 @@ function changeScope(event: Event) {
     <div class="info-row">
       <span class="info-label">{{ t('config.proxyPort') }}</span>
       <div class="row-inline">
-        <span id="valWebProxyPort" class="info-val">{{ state.proxyPort ?? t('config.autoAssign') }}</span>
+        <span id="valWebProxyPort" class="info-val" role="status">{{ state.proxyReadState === 'loading' ? t('config.proxyLoading') : state.proxyPort ?? t(state.proxyReadState === 'error' ? 'config.proxyReadFailed' : 'config.proxyUnknown') }}</span>
+        <button v-if="state.proxyReadState !== 'ready'" id="retryWebProxyPort" type="button" class="btn-outline btn-xs" :disabled="state.proxyReadState === 'loading' || state.pending" @click="emit('retryProxy')">{{ t('config.retryProxy') }}</button>
         <button type="button" class="btn-outline btn-xs" :disabled="state.saving" :aria-disabled="state.pending" @click="emit('proxyPort')">{{ t('config.changeProxyPort') }}</button>
       </div>
     </div>
+    <p v-if="state.proxyReadState === 'error'" id="proxyReadError" class="card-note" role="status">{{ t('config.proxyUnknownTitle') }}</p>
     <div class="info-row">
       <span class="info-label">{{ t('config.externalLogin') }}</span>
       <div class="row-inline">

@@ -82,25 +82,51 @@ pub(crate) fn for_channel(channel: &InstallChannel) -> Result<Option<BasePathPat
     BasePathPatch::from_root(&root, channel)
 }
 
-pub(crate) fn requirements_lock(channel: &InstallChannel) -> Result<Option<PathBuf>, String> {
-    let Some(patch) = for_channel(channel)? else {
-        return Ok(None);
-    };
-    requirements_lock_at(&patch.root, &patch.base_version).map(Some)
+// One immutable manifest per install. Do not keep the decompressed Console while pip/uv run.
+pub(super) struct InstallPlan<'a> {
+    pub(super) channel: &'a InstallChannel,
+    pub(super) patch: Option<BasePathPatch>,
 }
 
-#[cfg(test)]
+impl<'a> InstallPlan<'a> {
+    pub(super) fn prepare(channel: &'a InstallChannel) -> Result<Self, String> {
+        let patch = for_channel(channel)?;
+        if matches!(channel, InstallChannel::Exact(version) if has_bundled_patch(version))
+            && patch.is_none()
+        {
+            return Err("已适配内核缺少补丁目录，拒绝未锁定安装".into());
+        }
+        let plan = Self { channel, patch };
+        plan.requirements_lock()?;
+        Ok(plan)
+    }
+
+    pub(super) fn requirements_lock(&self) -> Result<Option<PathBuf>, String> {
+        self.patch
+            .as_ref()
+            .map(BasePathPatch::requirements_lock)
+            .transpose()
+    }
+
+    pub(super) fn bootstrap_lock(&self) -> Result<PathBuf, String> {
+        if let Some(patch) = self
+            .patch
+            .as_ref()
+            .filter(|p| has_bundled_patch(&p.base_version))
+        {
+            return patch.bootstrap_lock();
+        }
+        // Unadapted kernels still use the bundled installer's hash lock only.
+        bootstrap_lock()
+    }
+}
+
 pub(crate) fn bootstrap_lock() -> Result<PathBuf, String> {
-    bootstrap_lock_for(&InstallChannel::Exact(
-        crate::version::verified_kernel_version().into(),
-    ))
+    let version = crate::version::verified_kernel_version();
+    bootstrap_lock_for(version)
 }
 
-pub(crate) fn bootstrap_lock_for(channel: &InstallChannel) -> Result<PathBuf, String> {
-    let version = match channel {
-        InstallChannel::Exact(version) if has_bundled_patch(version) => version.as_str(),
-        _ => crate::version::verified_kernel_version(),
-    };
+fn bootstrap_lock_for(version: &str) -> Result<PathBuf, String> {
     let channel = InstallChannel::Exact(version.into());
     #[cfg(test)]
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -117,59 +143,67 @@ pub(crate) fn bootstrap_lock_for(channel: &InstallChannel) -> Result<PathBuf, St
     let root = std::env::var_os("QWENPAW_BASE_PATH_PATCH")
         .map(PathBuf::from)
         .unwrap_or(packaged_root);
-    BasePathPatch::from_root(&root, &channel)?
+    let patch = BasePathPatch::from_root(&root, &channel)?
         .ok_or_else(|| "安装器哈希锁缺少适配载荷".to_string())?;
-    requirements_lock_at(&root, version)?;
-    let path = root.join("payload/app/bootstrap.lock");
-    let raw = read_regular(&path, MAX_PAYLOAD_FILE_BYTES)?;
-    let text = std::str::from_utf8(&raw).map_err(|_| "安装器依赖锁不是 UTF-8".to_string())?;
-    for package in ["pip", "uv"] {
-        let prefix = format!("{package}==");
-        let pins = text
-            .lines()
-            .filter(|line| line.starts_with(&prefix))
-            .count();
-        if pins != 1 {
-            return Err(format!("依赖锁缺少 {package} 的唯一精确版本"));
+    patch.requirements_lock()?;
+    patch.bootstrap_lock()
+}
+
+impl BasePathPatch {
+    fn checked_lock(&self, name: &str) -> Result<(PathBuf, Vec<u8>), String> {
+        let file = self
+            .files
+            .iter()
+            .find(|f| f.path == name)
+            .ok_or_else(|| format!("适配清单缺少依赖锁: {name}"))?;
+        let path = existing_target(&self.root, &Path::new("payload").join(name))?
+            .ok_or_else(|| format!("已适配内核缺少依赖锁: {name}"))?;
+        let bytes = read_regular(&path, MAX_PAYLOAD_FILE_BYTES)?;
+        if sha256(&bytes) != file.sha256 {
+            return Err(format!("依赖锁哈希不匹配: {name}"));
         }
+        Ok((path, bytes))
     }
-    Ok(path)
-}
 
-pub(crate) fn verify_install_patch(channel: &InstallChannel) -> Result<(), String> {
-    if !matches!(channel, InstallChannel::Exact(version) if has_bundled_patch(version)) {
-        return Ok(());
+    fn requirements_lock(&self) -> Result<PathBuf, String> {
+        let (path, bytes) = self.checked_lock("app/requirements.lock")?;
+        validate_requirements(&bytes, &self.base_version)?;
+        Ok(path)
     }
-    if for_channel(channel)?.is_none() {
-        return Err("已适配内核缺少补丁目录，拒绝未锁定安装".into());
-    }
-    requirements_lock(channel).map(|_| ())
-}
 
-fn requirements_lock_at(root: &Path, version: &str) -> Result<PathBuf, String> {
-    let path = root.join("payload/app/requirements.lock");
-    match fs::symlink_metadata(&path) {
-        Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
-            let raw = read_regular(&path, MAX_PAYLOAD_FILE_BYTES)?;
-            let text = std::str::from_utf8(&raw).map_err(|_| "依赖锁不是 UTF-8".to_string())?;
-            let pins: Vec<_> = text
+    fn bootstrap_lock(&self) -> Result<PathBuf, String> {
+        let (path, raw) = self.checked_lock("app/bootstrap.lock")?;
+        let text = std::str::from_utf8(&raw).map_err(|_| "安装器依赖锁不是 UTF-8".to_string())?;
+        for package in ["pip", "uv"] {
+            let prefix = format!("{package}==");
+            let pins = text
                 .lines()
-                .map(str::trim)
-                .filter(|line| line.starts_with("qwenpaw=="))
-                .collect();
-            let expected = format!("qwenpaw=={version}");
-            if pins.len() != 1 || pins[0].split_ascii_whitespace().next() != Some(expected.as_str())
-            {
-                return Err("依赖锁未精确匹配目标版本".into());
+                .filter(|line| line.starts_with(&prefix))
+                .count();
+            if pins != 1 {
+                return Err(format!("依赖锁缺少 {package} 的唯一精确版本"));
             }
-            Ok(path)
         }
-        Ok(_) => Err("依赖锁不是普通文件".into()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            Err("已适配内核缺少依赖锁，拒绝未锁定安装".into())
-        }
-        Err(error) => Err(format!("无法核验依赖锁: {error}")),
+        Ok(path)
     }
+}
+
+fn validate_requirements(raw: &[u8], version: &str) -> Result<(), String> {
+    let text = std::str::from_utf8(raw).map_err(|_| "依赖锁不是 UTF-8".to_string())?;
+    let mut pins = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("qwenpaw=="));
+    let expected = format!("qwenpaw=={version}");
+    if pins
+        .next()
+        .and_then(|line| line.split_ascii_whitespace().next())
+        != Some(expected.as_str())
+        || pins.next().is_some()
+    {
+        return Err("依赖锁未精确匹配目标版本".into());
+    }
+    Ok(())
 }
 
 pub(crate) fn active(venv: &Path) -> bool {
@@ -247,7 +281,7 @@ impl BasePathPatch {
             delete_files: manifest.delete_files,
         };
         // Validate the entire source before an upgrade can request a venv repair.
-        patch.load_payload()?;
+        patch.visit_payload(drop)?;
         Ok(Some(patch))
     }
 
@@ -276,7 +310,7 @@ impl BasePathPatch {
             .any(|file| file.path.starts_with("console/"))
     }
 
-    fn load_payload(&self) -> Result<Vec<Vec<u8>>, String> {
+    fn visit_payload(&self, mut consume: impl FnMut(Vec<u8>)) -> Result<(), String> {
         require_directory(&self.root)?;
         let payload = self.root.join("payload");
         require_directory(&payload)?;
@@ -342,7 +376,6 @@ impl BasePathPatch {
                 }
             }
         }
-        let mut contents = Vec::with_capacity(self.files.len());
         let mut total = 0;
         for file in &self.files {
             let relative = relative_payload_path(&file.path)?;
@@ -378,9 +411,9 @@ impl BasePathPatch {
             if total > MAX_PAYLOAD_BYTES {
                 return Err("base-path 补丁载荷总大小超过限制".into());
             }
-            contents.push(patched);
+            consume(patched);
         }
-        Ok(contents)
+        Ok(())
     }
 
     pub(crate) fn apply(&self, venv: &Path) -> Result<(), String> {
@@ -389,7 +422,12 @@ impl BasePathPatch {
         }
         let package = python_package(venv)?;
         // Keep the verified bytes; do not copy a source that could change after preflight.
-        let payload = self.load_payload()?;
+        let manifest = read_regular(&self.root.join("manifest.json"), MAX_MANIFEST_BYTES)?;
+        if sha256(&manifest) != self.fingerprint {
+            return Err("安装期间 base-path 补丁清单发生变化".into());
+        }
+        let mut payload = Vec::with_capacity(self.files.len());
+        self.visit_payload(|bytes| payload.push(bytes))?;
         for file in &self.files {
             let relative = relative_payload_path(&file.path)?;
             match existing_target(&package, relative)? {
@@ -479,6 +517,19 @@ fn relative_payload_path(value: &str) -> Result<&Path, String> {
             | "channel_protocol/models.py"
             | "official_channels/voice-0.1.0.zip"
             | "official_channels/voice-0.1.2.zip"
+            | "app/api_server.py"
+            | "app/routers/remote_access.py"
+            | "cli/hub_cmd.py"
+            | "cli/main.py"
+            | "cli/providers_cmd.py"
+            | "cli/update_cmd.py"
+            | "config/config.py"
+            | "config/utils.py"
+            | "envs/registry.py"
+            | "plugins/_channel_ingress.py"
+            | "plugins/channel_ingress.py"
+            | "remote_access/enrollment.py"
+            | "remote_access/operation_dispatcher.py"
     );
     if !(valid_root || extra_client)
         || !value.contains('/')
@@ -738,21 +789,27 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(patch.includes_console());
-        assert!(requirements_lock_at(&root, version).unwrap().is_file());
+        assert!(patch.requirements_lock().unwrap().is_file());
     }
 
     #[test]
     fn shipping_payloads_have_version_specific_bootstrap_locks() {
-        for version in ["2.3.0.post1", "2.3.1b2", "2.3.1b3"] {
+        for version in ["2.3.0.post1", "2.3.1b2", "2.3.1b3", "2.3.1"] {
             let channel = InstallChannel::Exact(version.into());
             let root = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .parent()
                 .unwrap()
                 .join(format!("patches/qwenpaw-{version}-base-path"));
-            let lock = bootstrap_lock_for(&channel).unwrap();
-            assert_eq!(lock, root.join("payload/app/bootstrap.lock"));
+            let plan = InstallPlan {
+                channel: &channel,
+                patch: BasePathPatch::from_root(&root, &channel).unwrap(),
+            };
             assert_eq!(
-                requirements_lock_at(&root, version).unwrap(),
+                plan.bootstrap_lock().unwrap(),
+                root.join("payload/app/bootstrap.lock")
+            );
+            assert_eq!(
+                plan.requirements_lock().unwrap().unwrap(),
                 root.join("payload/app/requirements.lock")
             );
         }
@@ -786,17 +843,16 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
         let appdest = root.parent().unwrap().join("appdest");
         unsafe { std::env::set_var("TRIM_APPDEST", &appdest) };
-        for version in ["2.3.0.post1", "2.3.1b2", "2.3.1b3"] {
+        for version in ["2.3.0.post1", "2.3.1b2", "2.3.1b3", "2.3.1"] {
             let channel = InstallChannel::Exact(version.into());
-            let error = verify_install_patch(&channel).unwrap_err();
+            let error = InstallPlan::prepare(&channel).err().unwrap();
             assert!(error.contains("缺少补丁目录"), "{error}");
-            assert!(requirements_lock(&channel).unwrap().is_none());
         }
         for version in ["2.3.0", "2.3.1b4"] {
             let channel = InstallChannel::Exact(version.into());
-            verify_install_patch(&channel).unwrap();
-            assert!(for_channel(&channel).unwrap().is_none());
-            assert!(requirements_lock(&channel).unwrap().is_none());
+            let plan = InstallPlan::prepare(&channel).unwrap();
+            assert!(plan.patch.is_none());
+            assert!(plan.requirements_lock().unwrap().is_none());
         }
         let _ = fs::remove_dir_all(root.parent().unwrap());
     }
@@ -805,26 +861,51 @@ mod tests {
     fn adapted_patch_requires_a_regular_requirements_lock() {
         let (root, _, _) = fixture("requirements-lock");
         write_manifest(&root, b"official", b"patched");
-        let error = requirements_lock_at(&root, "2.3.0").unwrap_err();
+        let error = load_patch(&root).requirements_lock().unwrap_err();
         assert!(error.contains("缺少依赖锁"), "{error}");
-
         let lock = root.join("payload/app/requirements.lock");
-        fs::write(&lock, b"qwenpaw==2.3.0\n").unwrap();
-        assert_eq!(requirements_lock_at(&root, "2.3.0").unwrap(), lock);
-        assert!(requirements_lock_at(&root, "2.3.1b2")
+        let pin = b"qwenpaw==2.3.0\n";
+        fs::write(&lock, pin).unwrap();
+        edit_manifest(&root, |manifest| {
+            manifest["files"]
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!({"path":"app/requirements.lock", "sha256":sha256(pin)}));
+        });
+        let patch = load_patch(&root);
+        assert_eq!(patch.requirements_lock().unwrap(), lock);
+        assert!(validate_requirements(pin, "2.3.1b2")
             .unwrap_err()
             .contains("目标版本"));
-        fs::write(&lock, b"qwenpaw==2.3.0\nqwenpaw==2.3.0\n").unwrap();
-        assert!(requirements_lock_at(&root, "2.3.0")
-            .unwrap_err()
-            .contains("目标版本"));
-
+        assert!(
+            validate_requirements(b"qwenpaw==2.3.0\nqwenpaw==2.3.0\n", "2.3.0")
+                .unwrap_err()
+                .contains("目标版本")
+        );
+        fs::write(&lock, b"qwenpaw==2.3.0\n# changed\n").unwrap();
+        assert!(patch.requirements_lock().unwrap_err().contains("哈希"));
         fs::remove_file(&lock).unwrap();
         let target = root.join("requirements.lock");
-        fs::write(&target, b"qwenpaw==2.3.0\n").unwrap();
+        fs::write(&target, pin).unwrap();
         std::os::unix::fs::symlink(&target, &lock).unwrap();
-        assert!(requirements_lock_at(&root, "2.3.0").is_err());
+        assert!(patch.requirements_lock().is_err());
         let _ = fs::remove_dir_all(root.parent().unwrap());
+    }
+
+    #[test]
+    fn install_rejects_changed_sources_before_writing_any_target() {
+        let (root, venv, package) = fixture("changed-after-preflight");
+        write_manifest(&root, b"official", b"patched");
+        let target = package.join("app/_app.py");
+        fs::write(&target, b"official").unwrap();
+        let patch = load_patch(&root);
+        fs::write(root.join("payload/app/_app.py"), b"changed").unwrap();
+        assert!(patch.apply(&venv).unwrap_err().contains("哈希"));
+        write_manifest(&root, b"official", b"changed");
+        assert!(patch.apply(&venv).unwrap_err().contains("清单发生变化"));
+        assert_eq!(fs::read(target).unwrap(), b"official");
+        assert!(!active(&venv));
+        fs::remove_dir_all(root.parent().unwrap()).unwrap();
     }
 
     fn staging_fixture(label: &str) -> (PathBuf, PathBuf, PathBuf) {
@@ -1216,6 +1297,19 @@ mod tests {
             "official_channels/voice-0.1.0.zip",
             "pawapp/deps.py",
             "console/index.html",
+            "app/api_server.py",
+            "app/routers/remote_access.py",
+            "cli/hub_cmd.py",
+            "cli/main.py",
+            "cli/providers_cmd.py",
+            "cli/update_cmd.py",
+            "config/config.py",
+            "config/utils.py",
+            "envs/registry.py",
+            "plugins/_channel_ingress.py",
+            "plugins/channel_ingress.py",
+            "remote_access/enrollment.py",
+            "remote_access/operation_dispatcher.py",
         ] {
             assert_eq!(
                 relative_payload_path(relative).unwrap(),
@@ -1228,6 +1322,9 @@ mod tests {
             "agents/tools/other.py",
             "channel_protocol/other.py",
             "official_channels/other.zip",
+            "config/other.py",
+            "plugins/other.py",
+            "remote_access/other.py",
         ] {
             assert!(relative_payload_path(other).is_err());
         }

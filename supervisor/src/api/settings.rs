@@ -349,6 +349,7 @@ mod tests {
             let thread_shutdown = Arc::clone(&shutdown);
             let worker = std::thread::spawn(move || {
                 use std::io::{Read, Write};
+                let mut auth_probes = 0;
                 while !thread_shutdown.load(std::sync::atomic::Ordering::Acquire) {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
@@ -357,8 +358,11 @@ mod tests {
                             let size = stream.read(&mut request).unwrap_or_default();
                             let auth_probe = request[..size].starts_with(b"GET /api/auth/status ");
                             if auth_probe {
-                                auth_started.send(()).unwrap();
-                                release_auth.recv_timeout(Duration::from_secs(10)).unwrap();
+                                auth_probes += 1;
+                                if auth_probes == 1 {
+                                    auth_started.send(()).unwrap();
+                                    release_auth.recv_timeout(Duration::from_secs(10)).unwrap();
+                                }
                             }
                             let body: &[u8] = if request[..size].starts_with(b"GET /api/version ") {
                                 br#"{"version":"2.3.0"}"#

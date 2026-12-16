@@ -17,7 +17,7 @@
                 "initValue": "keep",
                 "options": [
                     {
-                        "label": "沿用已有源（未配置时用阿里云）",
+                        "label": "沿用已有源（未配置时用腾讯云）",
                         "value": "keep"
                     },
                     {

@@ -36,7 +36,7 @@ QwenPaw for fnOS 是将 QwenPaw 部署到飞牛 NAS 的轻量外壳包。Rust �
 - upgrade/uninstall 只执行 cmd sibling `qwenpaw-supervisor`，接受 root 或当前回调用户属主；root 回调仍只接受 root 属主。不可用即失败关闭、退出 127，不恢复持久 helper、target fallback 或 CGI/action 回退。不能仅用 `-O` 排除合法 root 文件。只有升级向导 `upgrade_init` 保留既有的同目录优先、旧 target 兼容查找，两处均按同一属主规则核验。
 - 工程侧 Python/Shell 可保留，但不得进入生产管理业务链路。受管运行时只经 `RuntimeAdapter` 以固定 argv 调用 venv、pip、QwenPaw CLI 和限定探针，不把管理 JSON、联网或版本策略藏进 `python -c`。
 - HTTP 与私有控制通道共用传输无关的 `ManagementCore`；Gateway UDS、管理回环 HTTP、私有控制 UDS 的用途及身份边界分开。
-- 最低 `os_min_version=1.2.0800`；未经新平台验证不得提高下限或公开内部管理端口。
+- 最低 `os_min_version=1.2.1200`；安装向导的可选工作目录使用该版本支持的 `type=file`、`directory=true` 控件。不得公开内部管理端口。
 - Web 基线为 Chrome/Edge 111、Firefox 114、Safari 16.4，与 Vite 8 Baseline 对齐；保留已知兼容问题的局部兜底，新增现代特性需评估关键流程降级，不维护旧设备专用包或通用 polyfill。
 
 ## 目录与职责
@@ -70,6 +70,7 @@ QwenPaw for fnOS 是将 QwenPaw 部署到飞牛 NAS 的轻量外壳包。Rust �
 - 不因重构机械扩大测试；纯文档改动检查内容、引用和清单一致性即可。代码变更先跑受影响用例；合并前完整 CI 与交付门禁按改动和发布范围执行，局部通过不代替包级或平台验证。
 - Rust 变更至少运行对应 `cargo test --locked`，涉及全部 target 或交付时运行严格 Clippy。Shell 变更运行语法与综合 lint；保留门禁脚本收集失败后统一退出的模式，不盲目加 `set -e`。
 - `/status` 首帧不等版本探测；安装或恢复后须在明确时限内确认实际版本，不能只检查 HTTP 成功。浏览器只允许同一条已建立 SSE 因预期切页取消，不按 URL 批量忽略新请求失败。
+- 测试从隔离环境启动，按场景显式设置 `TRIM_*` 和 `wizard_*`，不得继承宿主的升级状态、目录或向导值。核验受管内核归属时使用工作目录、测试控制目录及进程身份，不依赖飞牛回调变量。
 - 平台前置失败、端口不可用、就绪超时及未触发注入点均使测试失败。记录二进制来源与摘要；目录隔离不等于 `/proc` 隔离。发信号前登记核验目标身份，健康端点由替身自身持有，清理后无关哨兵仍存活。
 - 先查失败任务的首个断言、期望与实际值；修复后先复跑原失败用例，不靠自动重试、随意延时或跳过换取通过。区分通过、失败、未运行和条件跳过。
 - [CI](.github/workflows/ci.yml) 的 `validate`、`web`、`gateway`、`rust`、`runtime` 独立报告。全部通过后 `candidate` 才构建、审计和上传无签名 FPK，保留 14 天。CI 不签名、不发布。保留各项的失败阻断和独立反馈，不为节约运行时间跳过行为检查。
@@ -107,7 +108,7 @@ QwenPaw for fnOS 是将 QwenPaw 部署到飞牛 NAS 的轻量外壳包。Rust �
 - 普通 HTTP API 不接受查询 Token；预览仅用限定路径的 HttpOnly、SameSite=Strict Cookie。SSE 与 WebSocket 升级保留兼容例外，不表示外壳支持 WebSocket 代理。
 - 管理写操作保留管理员、CSRF、方法和来源检查，未知路由 404；上游代理按自身契约处理授权，不套用管理 CSRF。
 - 输入不拼接 Shell；外部命令使用固定 argv。新源配置及安装仅用 HTTPS；旧 HTTP 记录仅可读/查询，安装前迁移。
-- 随包 post1/beta2/beta3 安装校验各自补丁清单、bootstrap 与完整依赖锁，精确版本及制品哈希必须匹配，缺失不降级。其他版本只锁引导安装器，不宣称依赖全锁。uv 使用复制模式与新受管缓存，保留旧缓存；未知补丁内容拒绝覆盖。
+- 随包 2.3.1/post1/beta2/beta3 安装校验各自补丁清单、bootstrap 与完整依赖锁，精确版本及制品哈希必须匹配，缺失不降级。其他版本只锁引导安装器，不宣称依赖全锁。uv 使用复制模式与新受管缓存，保留旧缓存；未知补丁内容拒绝覆盖。
 - 三类端口均有占用回避。自启动前先绑定管理与独立 Web 入口，内核回环端口为 0 或被占用时自动分配，持久化后空闲则复用。内部管理只在未显式指定 `SUPERVISOR_PORT` 时退避到动态回环地址；实际端口原子落盘，健康检查使用启动后的实际值。可识别旧监督者不得当外部冲突绕开，只收尾唯一且身份一致的实例。
 - 删除限制于校验后的 `TRIM_*` 应用根，禁止 `/vol*` 全局删除或递归改变用户 ACL。敏感和事务文件保持最小权限及原子写。
 - 常驻 `serve` 在读配置或写盘前拒绝 euid 0；平台须按 package 用户契约启动，不以主动降权替代身份验证。

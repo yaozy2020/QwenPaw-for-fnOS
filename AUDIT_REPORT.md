@@ -3,14 +3,14 @@
 > ⚠️ 本文件由 `scripts/gen-audit.py` 自动生成，请勿手工编辑。
 > 数据源：manifest / cmd / wizard / app / supervisor Gateway testdata / .github / git tags。
 
-## 当前版本：v1.7.3
+## 当前版本：v1.8.0
 
-- **生成时间**：2026-12-14 11:27:38 +0800
+- **生成时间**：2026-12-16 10:14:55 +0800
 - **应用名**：qwenpaw
 - **显示名**：QwenPaw
 - **依赖**：nodejs_v24:python312
-- **服务端口**：?
-- **fnOS 最低版本**：1.2.0800
+- **服务端口**：未声明固定端口（`checkport=false`）
+- **fnOS 最低版本**：1.2.1200
 
 ## 工程统计
 
@@ -46,6 +46,12 @@
 | `wizard/upgrade` | upgrade |
 
 ## QwenPaw base-path 与预构建 Console 补丁载荷
+
+### QwenPaw 2.3.1
+
+- 上游 PR：`#8719`（临时下游兼容，不表示上游已合并）
+- 后端及预构建 Console 差异文件：967 个，原始数据 55,578,977 字节
+- manifest SHA256：`87d2ce2edd67d26a5813a887e7a1e76a2c66e7c8021307f47936bd51b08c0204`
 
 ### QwenPaw 2.3.0.post1
 

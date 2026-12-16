@@ -10,7 +10,7 @@
                 "type": "select",
                 "field": "wizard_pypi_mirror",
                 "label": "内核下载源",
-                "initValue": "aliyun",
+                "initValue": "tencent",
                 "options": [
                     {
                         "label": "阿里云镜像源",
@@ -40,6 +40,15 @@
                     }
                 ],
                 "helpText": "NAS 需联网下载内核和依赖。保留数据重装时会沿用已保存的下载源，可在控制台更换。"
+            },
+            {
+                "type": "file",
+                "field": "wizard_project_dir",
+                "label": "工作目录（可选）",
+                "initValue": "",
+                "directory": true,
+                "multiple": false,
+                "helpText": "可留空。内核初始化时会复查飞牛授权和读写权限，通过后加入默认 Agent。未通过时继续安装，内核启动后可在控制台「授权与备份」查看并绑定已授权的目录。"
             },
             {
                 "type": "tips",

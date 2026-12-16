@@ -14,6 +14,7 @@ SOURCE_COMMITS = {
     "2.3.0.post1": "ee58cb1a64f2b21e825c525f73dc44bc7941edea",
     "2.3.1b2": "6eea07b32efa766570716ac7dbea8dcb8cd2c182",
     "2.3.1b3": "daf4fbcc6ebaf3936bdf51ccac465cd2aa51932d",
+    "2.3.1": "48ed7eb7d51e12642b46d2e293d85363af9b828b",
 }
 
 

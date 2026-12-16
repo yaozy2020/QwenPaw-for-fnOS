@@ -241,7 +241,7 @@ assert_desktop_sentinels() {
         ' "$UI_CONFIG"
 }
 
-run_env() { env "${BASE_ENV[@]}" "$@"; }
+run_env() { env -i "${BASE_ENV[@]}" "$@"; }
 run_main() { run_env bash "$PKG/cmd/main" "$@"; }
 run_native_service() { run_env "$SUP_BIN" service "$@"; }
 run_callback() {
@@ -431,6 +431,8 @@ done
 : > "$TEMP_LOGFILE"
 
 BASE_ENV=(
+    "HOME=$PKGHOME"
+    "TMPDIR=$T"
     "TRIM_APPDEST=$PKG"
     "QWENPAW_BASE_PATH_PATCH=$ROOT/patches/qwenpaw-$(<"$ROOT/patches/verified-version")-base-path"
     "TRIM_PKGVAR=$VAR"

@@ -174,7 +174,9 @@ def render() -> str:
     a(f"- **应用名**：{m.get('appname', '?')}")
     a(f"- **显示名**：{m.get('display_name', '?')}")
     a(f"- **依赖**：{m.get('install_dep_apps', '?')}")
-    a(f"- **服务端口**：{m.get('service_port', '?')}")
+    ports = m.get('service_port') or '未声明固定端口'
+    checkport = m.get('checkport', 'true')
+    a(f"- **服务端口**：{ports}（`checkport={checkport}`）")
     a(f"- **fnOS 最低版本**：{m.get('os_min_version', '?')}")
     a("")
     a("## 工程统计")

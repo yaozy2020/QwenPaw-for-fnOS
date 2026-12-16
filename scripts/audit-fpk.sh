@@ -81,7 +81,7 @@ for base_version, directory in shipping_patches():
     for entry in patch_manifest["files"]:
         relative = entry["path"]
         parts = relative.split("/")
-        if ((parts[0] not in {"app", "browser", "cli", "console", "pawapp"} and "/".join(parts) not in {"agents/tools/agent_management.py", "utils/startup_display.py", "agents/memory/proactive/proactive_responder.py", "envs/store.py", "tauri/entry.py", "utils/runtime_api.py", "channel_protocol/models.py", "official_channels/voice-0.1.0.zip", "official_channels/voice-0.1.2.zip"}) or len(parts) < 2
+        if ((parts[0] not in {"app", "browser", "cli", "console", "pawapp"} and "/".join(parts) not in {"agents/tools/agent_management.py", "utils/startup_display.py", "agents/memory/proactive/proactive_responder.py", "envs/store.py", "tauri/entry.py", "utils/runtime_api.py", "channel_protocol/models.py", "official_channels/voice-0.1.0.zip", "official_channels/voice-0.1.2.zip", "config/config.py", "config/utils.py", "envs/registry.py", "plugins/_channel_ingress.py", "plugins/channel_ingress.py", "remote_access/enrollment.py", "remote_access/operation_dispatcher.py"}) or len(parts) < 2
                 or any(part in {"", ".", ".."} for part in parts) or "\\" in relative):
             raise ValueError(f"base-path patch payload path is invalid: {relative!r}")
         if not re.fullmatch(r"[0-9a-f]{64}", entry["sha256"]):
