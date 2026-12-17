@@ -63,7 +63,11 @@
 
 **会话归属**：两套随包 Console 的请求封装处理 401 时，核对请求实际使用的 Authorization 与当前会话；不匹配只向调用方报告失败，不清除新凭证、不触发 Cookie 清理或登录跳转。Hub 请求同样核对 Token。启动校验在 verify 和 preview-session 返回后分别复核 Token，变化则进入可重试状态，不采信旧结果、不自动重放业务写操作。
 
-登录或注册更换 Token 时，Console 同步保存新 Token，并等待序列化的 PawApps Cookie 清理响应及其响应体读取结束后才跳转。清理请求或读取失败沿用原有的忽略策略，不阻断登录；注销和 401 清理不改为阻塞调用。
+登录或注册更换 Token 时，Console 同步保存新 Token，并等待序列化的 PawApps Cookie 清理响应及其响应体读取结束后才跳转。清理请求或读取失败不阻断登录，注销和 401 清理仍为非阻塞调用。若登录跳转已生效，重复渲染时保留当前登录页的原始目标，避免把 `/login` 再嵌套进 `redirect`。
+
+`2.3.1`、`2.3.1b2`、`2.3.1b3` 共用的 Console 仅在运行时挂载点和当前路径都匹配 `/app/qwenpaw/web` 时启用飞牛资源复查。复查使用同源会话，拒绝重定向，移除查询和片段，资源限同源挂载点 `assets/` 下的单层 JS、MJS、CSS 文件。默认版本端点为挂载点内的 `api/version`。显式配置的其他同源 API 基址继续使用无凭据请求，跨源 API 不参与飞牛就绪检查。独立入口保留原有策略。
+
+自动恢复在 30 秒内连续三轮核验版本 JSON、当前 HTML 和入口脚本，轮次间隔 1 秒，单次请求超时 2.5 秒。入口未变时，第三轮还要校验出错的依赖。新构建可以淘汰旧哈希资源。复查脚本或样式时，HTTP 200 仍需校验类型和正文，拒绝空白、HTML 及 `invalid token`。持续异常超时不消耗重载次数，同一构建沿用最多两次自动重载的限制。服务端鉴权策略不变。
 
 **预览凭证**：生成的本地文件预览 URL 不附加登录 Token。普通 HTTP API 不接受任意查询 Token。文件预览使用限定 base-path 下 `/api/files/preview/` 的 HttpOnly、SameSite=Strict Cookie，HTTPS 加 Secure，并保留原生过期/撤销检查。网关仅为 `qwenpaw_preview` 补强此标记，依据已核验的网关协议或已通过来源校验的 HTTPS POST Origin；不把独立端口请求自带的转发头当作可信协议，不移除上游已有的 Secure。登录、注册、改密及已有 Bearer 会话的 `POST /api/auth/preview-session` 可建立，注销清除。SSE/WebSocket 升级保留查询 Token 兼容例外。
 

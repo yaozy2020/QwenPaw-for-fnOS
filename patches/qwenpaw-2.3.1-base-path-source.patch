@@ -2172,6 +2172,247 @@
  let generation = 0;
  let revision = 0;
  interface AvatarState extends AvatarProfile {
+--- a/console/src/utils/chunkDiagnostics.ts
++++ b/console/src/utils/chunkDiagnostics.ts
+@@ -2,0 +3,5 @@
++import {
++  isGatewayPage,
++  isGatewayAsset,
++  validGatewayAsset,
++} from "./chunkGateway";
+@@ -214,2 +219,8 @@
+-  const url = new URL(resourceUrl);
+-  if (url.origin !== window.location.origin || !navigator.onLine) return result;
++  const page = new URL(window.location.href);
++  const url = new URL(resourceUrl, page);
++  const gateway = isGatewayPage(page);
++  if (url.origin !== page.origin || !navigator.onLine) return result;
++  if (gateway) {
++    if (!isGatewayAsset(url, page)) return result;
++    url.search = url.hash = "";
++  }
+@@ -224 +235,2 @@
+-          credentials: "omit",
++          credentials: gateway ? "same-origin" : "omit",
++          redirect: gateway ? "error" : "follow",
+@@ -249,0 +262,12 @@
++          if (
++            gateway &&
++            (response.status !== 200 ||
++              !validGatewayAsset(
++                url,
++                result.contentType ?? "",
++                new TextDecoder().decode(body),
++              ))
++          ) {
++            result.outcome = "unavailable";
++            return;
++          }
+--- /dev/null
++++ b/console/src/utils/chunkGateway.test.ts
+@@ -0,0 +1,152 @@
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++import * as api from "../api/config";
++import { recheckChunkResource } from "./chunkDiagnostics";
++import { waitForChunkServerReady } from "./chunkServerReadiness";
++
++const base = "/app/qwenpaw/web";
++const chunk = `${base}/assets/ThemeContext-test.js`;
++const entry = `${base}/assets/index-test.js`;
++const meta = document.createElement("meta");
++const script = document.createElement("script");
++let location: URL;
++let caller: AbortController;
++let fail: string | undefined;
++const response = (body: string, type: string) =>
++  new Response(body, { headers: { "Content-Type": type } });
++
++function mount(origin: string) {
++  location = new URL(`${origin}${base}/chat?private=ignored#chat`);
++  vi.stubGlobal("window", { location, setTimeout, clearTimeout });
++  script.src = new URL(entry, location).href;
++}
++
++beforeEach(() => {
++  vi.useFakeTimers();
++  caller = new AbortController();
++  meta.name = "qwenpaw-base-path";
++  meta.content = base;
++  script.type = "module";
++  mount("http://127.0.0.1:25666");
++  document.head.append(meta, script);
++  fail = undefined;
++  vi.stubGlobal(
++    "fetch",
++    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
++      const url = new URL(String(input));
++      if (init?.credentials !== "same-origin")
++        return response("invalid token", "text/plain");
++      if (url.pathname === `${base}/api/version`)
++        return Response.json({ version: "2.3.1" });
++      if (url.pathname === location.pathname)
++        return response(
++          `<base href="${base}/"><script type="module" src="assets/index-test.js"></script>`,
++          "text/html",
++        );
++      if (url.pathname === chunk && fail !== undefined)
++        return response(fail, "text/javascript");
++      if (url.pathname === entry || url.pathname === chunk)
++        return response("export default 42;", "application/javascript");
++      return new Response(null, { status: 403 });
++    }),
++  );
++});
++
++afterEach(() => {
++  caller.abort();
++  meta.remove();
++  script.remove();
++  vi.restoreAllMocks();
++  vi.unstubAllGlobals();
++  vi.useRealTimers();
++});
++
++describe("fnOS Console resource recovery", () => {
++  it.each([
++    "http://127.0.0.1:25666",
++    "https://nas.example:5667",
++    "http://192.0.2.10:5666",
++  ])("confirms the mounted application and asset at %s", async (origin) => {
++    mount(origin);
++    const url = new URL(chunk, location).href;
++    const check = waitForChunkServerReady(url, caller.signal);
++    await vi.advanceTimersByTimeAsync(30000);
++    expect(await check).toMatchObject({
++      outcome: "ready",
++      attempts: 3,
++      elapsedMs: 2000,
++    });
++    const paths = vi.mocked(fetch).mock.calls.map(([input, init]) => {
++      expect(init).toMatchObject({
++        credentials: "same-origin",
++        redirect: "error",
++        cache: "no-store",
++      });
++      const u = new URL(String(input));
++      expect(u.origin).toBe(origin);
++      expect(u.search + u.hash).toBe("");
++      return u.pathname;
++    });
++    expect(new Set(paths)).toEqual(
++      new Set([`${base}/api/version`, location.pathname, entry, chunk]),
++    );
++    expect(vi.getTimerCount()).toBe(0);
++  });
++  it("keeps custom API requests outside the gateway session", async () => {
++    vi.spyOn(api, "getApiUrl").mockReturnValue("/backend/api/version");
++    const check = waitForChunkServerReady(null, caller.signal);
++    await vi.advanceTimersByTimeAsync(30000);
++    expect((await check).outcome).toBe("timeout");
++    expect(fetch).toHaveBeenCalledWith(
++      new URL("/backend/api/version", location).href,
++      expect.objectContaining({ credentials: "omit", redirect: "error" }),
++    );
++  });
++  it("does not probe a different API origin from a mounted page", async () => {
++    vi.spyOn(api, "getApiUrl").mockReturnValue(
++      "https://elsewhere.example/api/version",
++    );
++    const check = waitForChunkServerReady(null, caller.signal);
++    await vi.advanceTimersByTimeAsync(30000);
++    expect((await check).outcome).toBe("not-applicable");
++    expect(fetch).not.toHaveBeenCalled();
++  });
++  it("checks the downloaded script with the current gateway session", async () => {
++    const result = await recheckChunkResource(new URL(chunk, location).href);
++    expect(result).toMatchObject({
++      outcome: "available",
++      contentType: "application/javascript",
++      bodyBytes: 18,
++    });
++    expect(vi.mocked(fetch).mock.calls[0][1]?.redirect).toBe("error");
++  });
++  it.each(["invalid token", "   ", "<html>Sign in</html>"])(
++    "rejects a misleading module body %s",
++    async (body) => {
++      fail = body;
++      const url = new URL(chunk, location).href;
++      expect((await recheckChunkResource(url)).outcome).not.toBe("available");
++      const check = waitForChunkServerReady(url, caller.signal);
++      await vi.advanceTimersByTimeAsync(30000);
++      expect(await check).toMatchObject({ outcome: "timeout" });
++      expect(vi.getTimerCount()).toBe(0);
++    },
++  );
++  it("does not wait on an obsolete chunk after a build change", async () => {
++    script.src = new URL(`${base}/assets/index-old.js`, location).href;
++    const check = waitForChunkServerReady(
++      new URL(`${base}/assets/old.js`, location).href,
++      caller.signal,
++    );
++    await vi.advanceTimersByTimeAsync(30000);
++    expect((await check).outcome).toBe("ready");
++  });
++  it.each([
++    "/app/other/assets/foreign.js",
++    `${base}/api/no.js`,
++    "https://elsewhere.example/assets/foreign.js",
++  ])("does not send gateway requests to %s", async (other) => {
++    const result = await recheckChunkResource(new URL(other, location).href);
++    expect(result.outcome).toBe("unavailable");
++    expect(fetch).not.toHaveBeenCalled();
++  });
++});
+--- /dev/null
++++ b/console/src/utils/chunkGateway.ts
+@@ -0,0 +1,47 @@
++import { getRuntimeBasePath } from "./runtimeBasePath";
++
++const MOUNT = "/app/qwenpaw/web";
++
++/** Only the mounted fnOS Console needs the browser's same-origin session. */
++export function isGatewayPage(page: URL): boolean {
++  return (
++    /^https?:$/.test(page.protocol) &&
++    getRuntimeBasePath() === MOUNT &&
++    (page.pathname === MOUNT || page.pathname.startsWith(`${MOUNT}/`))
++  );
++}
++
++export function isGatewayAsset(url: URL, page: URL): boolean {
++  return (
++    url.origin === page.origin &&
++    !url.username &&
++    !url.password &&
++    url.pathname.startsWith(`${MOUNT}/assets/`) &&
++    /^[\w.-]+\.(?:m?js|css)$/i.test(
++      url.pathname.slice(`${MOUNT}/assets/`.length),
++    )
++  );
++}
++
++export function gatewayVersionUrl(page: URL): URL {
++  return new URL(`${MOUNT}/api/version`, page);
++}
++
++/** A gateway error page or a short text response can also have HTTP status 200. */
++export function validGatewayAsset(
++  url: URL,
++  contentType: string,
++  body: string,
++): boolean {
++  const mime = contentType.split(";", 1)[0].trim().toLowerCase();
++  const validType = url.pathname.endsWith(".css")
++    ? mime === "text/css"
++    : /^(?:application|text)\/(?:javascript|ecmascript)$/.test(mime);
++  const text = body.trim();
++  return (
++    validType &&
++    text.length > 0 &&
++    !text.startsWith("<") &&
++    !/^invalid token$/i.test(text)
++  );
++}
 --- a/console/src/utils/chunkServerReadiness.test.ts
 +++ b/console/src/utils/chunkServerReadiness.test.ts
 @@ -287,6 +287,61 @@
@@ -2238,20 +2479,109 @@
        await waitForChunkServerReady(
 --- a/console/src/utils/chunkServerReadiness.ts
 +++ b/console/src/utils/chunkServerReadiness.ts
-@@ -1,3 +1,4 @@
+@@ -0,0 +1,8 @@
 +import { getApiUrl } from "../api/config";
- import { consoleHostOrigin } from "../features/platform-web/hostBridge";
- 
- const REQUEST_TIMEOUT_MS = 2500;
-@@ -139,7 +140,7 @@
-       report.attempts += 1;
-       try {
-         const version = await readResponse(
++import { getFrontendBuildId } from "./chunkRecovery";
++import {
++  gatewayVersionUrl,
++  isGatewayPage,
++  isGatewayAsset,
++  validGatewayAsset,
++} from "./chunkGateway";
+@@ -23,0 +32 @@
++  gateway: boolean,
+@@ -43 +52 @@
+-          credentials: "omit",
++          credentials: gateway ? "same-origin" : "omit",
+@@ -47 +56,5 @@
+-        if (controller.signal.aborted || !response.ok) {
++        if (
++          controller.signal.aborted ||
++          !response.ok ||
++          (gateway && response.status !== 200)
++        ) {
+@@ -118,0 +132,2 @@
++  const gateway = isGatewayPage(page);
++  const resource = resourceUrl ? new URL(resourceUrl, page) : null;
+@@ -122,2 +137,3 @@
+-    !["localhost", "127.0.0.1", "[::1]"].includes(page.hostname) ||
+-    (resourceUrl && new URL(resourceUrl, page).origin !== page.origin)
++    (!gateway &&
++      !["localhost", "127.0.0.1", "[::1]"].includes(page.hostname)) ||
++    (resource && resource.origin !== page.origin)
+@@ -126,0 +143,4 @@
++  if (gateway && resource) {
++    if (!isGatewayAsset(resource, page)) return report;
++    resource.search = resource.hash = "";
++  }
+@@ -130,0 +151,12 @@
++  const versionUrl = new URL(getApiUrl("/version"), page);
++  if (gateway) {
++    if (
++      versionUrl.origin !== page.origin ||
++      versionUrl.username ||
++      versionUrl.password
++    )
++      return report;
++    versionUrl.search = versionUrl.hash = "";
++  }
++  const mountedVersion =
++    gateway && versionUrl.href === gatewayVersionUrl(page).href;
+@@ -136,0 +169,2 @@
++  const read = (url: URL) =>
++    readResponse(url, controller.signal, report, gateway);
+@@ -142 +176 @@
 -          new URL("/api/version", page),
-+          new URL(getApiUrl("/version"), page),
-           controller.signal,
-           report,
-         );
++          versionUrl,
+@@ -144,0 +179 @@
++          mountedVersion,
+@@ -154 +189 @@
+-        const document = await readResponse(page, controller.signal, report);
++        const document = await read(page);
+@@ -162,5 +197 @@
+-        const entry = await readResponse(
+-          entryUrl(document.body, page),
+-          controller.signal,
+-          report,
+-        );
++        const url = entryUrl(document.body, page);
+@@ -168,4 +199,12 @@
+-          !/^(?:text|application)\/(?:javascript|ecmascript)(?:\s*;|$)/i.test(
+-            entry.contentType,
+-          ) ||
+-          !entry.body.trim()
++          gateway &&
++          (!isGatewayAsset(url, page) || !url.pathname.endsWith(".js"))
++        ) {
++          throw new Error("Unexpected gateway module entry");
++        }
++        const entry = await read(url);
++        if (
++          gateway
++            ? !validGatewayAsset(url, entry.contentType, entry.body)
++            : !/^(?:text|application)\/(?:javascript|ecmascript)(?:\s*;|$)/i.test(
++                entry.contentType,
++              ) || !entry.body.trim()
+@@ -173,0 +213,19 @@
++        }
++        // Recheck a dependency once per stable streak. A different entry can
++        // legitimately retire a hashed chunk from the previous build.
++        if (
++          gateway &&
++          resource &&
++          resource.pathname !== url.pathname &&
++          report.consecutiveSuccesses === REQUIRED_SUCCESSES - 1
++        ) {
++          const current = new URL(getFrontendBuildId(), page);
++          if (
++            !isGatewayAsset(current, page) ||
++            current.pathname === url.pathname
++          ) {
++            const asset = await read(resource);
++            if (!validGatewayAsset(resource, asset.contentType, asset.body)) {
++              throw new Error("Invalid gateway resource response");
++            }
++          }
 --- /dev/null
 +++ b/console/src/utils/filePreview.ts
 @@ -0,0 +1,21 @@
@@ -2293,10 +2623,7 @@
  
 --- a/console/src/utils/navigationMode.test.ts
 +++ b/console/src/utils/navigationMode.test.ts
-@@ -81,7 +81,22 @@
- });
- 
- describe("configured console basename", () => {
+@@ -83,0 +84,13 @@
 +  let baseElement: HTMLBaseElement | undefined;
 +  let runtimeBaseMeta: HTMLMetaElement | undefined;
 +
@@ -2310,16 +2637,11 @@
 +    document.head.append(runtimeBaseMeta);
 +  }
 +
-   afterEach(() => {
+@@ -84,0 +98,2 @@
 +    baseElement?.remove();
 +    runtimeBaseMeta?.remove();
-     vi.unstubAllEnvs();
-     vi.resetModules();
-   });
-@@ -156,4 +171,78 @@
-     );
-     expect(navigation.getOsRootHref("/login")).toBe("/os");
-   });
+@@ -157,0 +173,92 @@
++  });
 +
 +  it.each(["/控制台", "/my console"])(
 +    "keeps browser navigation inside %s",
@@ -2379,6 +2701,24 @@
 +    },
 +  );
 +
++  it.each(["/", "/chat?draft=one", "/os?space=one#top"])(
++    "keeps the original target when a second login redirect sees the login page for %s",
++    async (target) => {
++      const base = "/app/qwenpaw/web";
++      setDocumentBase(base);
++      const navigation = await loadNavigation(undefined);
++      const first = navigation.getLoginHref(
++        new URL(base + target, location.origin),
++      );
++      expect(first).toBe(
++        `${base}/login?redirect=${encodeURIComponent(target)}`,
++      );
++      const next = new URL(first, location.origin);
++      expect(navigation.getLoginHref(next)).toBe(first);
++      expect(navigation.getLoginPath(next)).toBe(first.slice(base.length));
++    },
++  );
++
 +  it("prefers the server-injected runtime base path", async () => {
 +    setDocumentBase("/app/qwenpaw/web");
 +    const navigation = await loadNavigation(undefined);
@@ -2393,20 +2733,11 @@
 +    expect(navigation.getLoginHref(location)).toBe(
 +      "/app/qwenpaw/web/login?redirect=%2Fchat%3Fdraft%3Done",
 +    );
-+  });
- });
 --- a/console/src/utils/navigationMode.ts
 +++ b/console/src/utils/navigationMode.ts
-@@ -1,4 +1,5 @@
- import { normalizeConsoleBasename } from "./consoleBasename";
+@@ -1,0 +2 @@
 +import { getRuntimeBasePath } from "./runtimeBasePath";
- import { consoleHost } from "../features/platform-web/context";
- 
- interface LocationLike {
-@@ -7,9 +8,13 @@
-   hash?: string;
- }
- 
+@@ -10,3 +11,7 @@
 -const CONSOLE_BASENAME = normalizeConsoleBasename(
 -  consoleHost?.basename ?? import.meta.env.VITE_CONSOLE_BASENAME,
 -);
@@ -2417,13 +2748,7 @@
 +  : (runtimeBase &&
 +      new URL(runtimeBase + "/", window.location.href).pathname.slice(0, -1)) ||
 +    normalizeConsoleBasename(import.meta.env.VITE_CONSOLE_BASENAME);
- const OS_PAW_APP_STATE_KEY = "osPawAppId";
- 
- function historyStateRecord(state: unknown): Record<string, unknown> {
-@@ -22,11 +27,39 @@
- }
- 
- export function getRouterBasename(pathname: string): string | undefined {
+@@ -25 +30,11 @@
 -  return CONSOLE_BASENAME &&
 +  const base = matchConsoleBase(pathname);
 +  if (!runtimeBase || !base) return base;
@@ -2436,8 +2761,7 @@
 +function matchConsoleBase(pathname: string): string | undefined {
 +  if (
 +    CONSOLE_BASENAME &&
-     (pathname === CONSOLE_BASENAME ||
-       pathname.startsWith(`${CONSOLE_BASENAME}/`))
+@@ -28,2 +43,20 @@
 -    ? CONSOLE_BASENAME
 -    : undefined;
 +  ) {
@@ -2460,9 +2784,13 @@
 +    // A malformed escape is not an equivalent mount path.
 +  }
 +  return undefined;
- }
- 
- export function stripRouterBasename(pathname: string): string {
+@@ -54,2 +87,4 @@
+-  const redirect = encodeURIComponent(getAppRelativeLocation(location));
+-  return `/login?redirect=${redirect}`;
++  const target = getAppRelativeLocation(location);
++  // A second auth gate render can observe the first navigation before unmount.
++  if (isLoginPath(location.pathname)) return target;
++  return `/login?redirect=${encodeURIComponent(target)}`;
 --- /dev/null
 +++ b/console/src/utils/runtimeBasePath.test.ts
 @@ -0,0 +1,94 @@

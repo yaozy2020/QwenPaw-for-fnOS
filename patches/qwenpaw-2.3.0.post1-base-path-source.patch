@@ -363,51 +363,113 @@ diff --git a/console/src/api/config.test.ts b/console/src/api/config.test.ts
 index cc0eaca..3387082 100755
 --- a/console/src/api/config.test.ts
 +++ b/console/src/api/config.test.ts
-@@ -16,7 +16,10 @@ const setToken = (v: string) => {
- };
- 
- describe("getApiUrl", () => {
--  beforeEach(() => setViteBase(""));
-+  beforeEach(() => {
+@@ -1 +1 @@
+-import { describe, it, expect, beforeEach, vi } from "vitest";
++import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+@@ -10,7 +10,4 @@
+-// VITE_API_BASE_URL / TOKEN are declared globals in config.ts — set via globalThis
+-const setViteBase = (v: string) => {
+-  (globalThis as any).VITE_API_BASE_URL = v;
+-};
+-const setToken = (v: string) => {
+-  (globalThis as any).TOKEN = v;
+-};
++const setViteBase = (v: string) => vi.stubGlobal("VITE_API_BASE_URL", v);
++const setToken = (v: string) => vi.stubGlobal("TOKEN", v);
++
++afterEach(() => vi.unstubAllGlobals());
+@@ -18,0 +16,2 @@
++  let baseElement: HTMLBaseElement | undefined;
++
+@@ -19,0 +19,4 @@
++  afterEach(() => {
++    baseElement?.remove();
 +    setViteBase("");
-+    delete window.__qpBase;
 +  });
- 
-   it("prepends /api prefix when base is empty", () => {
-     expect(getApiUrl("/models")).toBe("/api/models");
-@@ -41,6 +44,13 @@ describe("getApiUrl", () => {
-       "/api/models/openai/config",
-     );
-   });
+@@ -43,0 +47,9 @@
 +
 +  it("uses the server-injected prefix for same-origin API requests", () => {
-+    window.__qpBase = "/app/qwenpaw/web";
++    baseElement = document.createElement("base");
++    baseElement.href = "/app/qwenpaw/web/";
++    document.head.append(baseElement);
 +    expect(getApiUrl("/models")).toBe("/app/qwenpaw/web/api/models");
 +    setViteBase("http://localhost:8088");
 +    expect(getApiUrl("/models")).toBe("http://localhost:8088/api/models");
 +  });
- });
- 
- describe("getApiToken", () => {
+@@ -96,0 +109,35 @@
++  });
++
++  it("setAuthToken waits for the cleanup response body", async () => {
++    setViteBase("http://localhost:8088");
++    localStorage.setItem("qwenpaw_auth_token", "old-token");
++    let closeBody!: () => void;
++    let closed = false;
++    const body = new ReadableStream<Uint8Array>({
++      start(controller) {
++        closeBody = () => {
++          if (!closed) {
++            closed = true;
++            controller.close();
++          }
++        };
++      },
++    });
++    const request = vi
++      .spyOn(globalThis, "fetch")
++      .mockResolvedValue(new Response(body));
++    let completed = false;
++    try {
++      const result = Promise.resolve(setAuthToken("new-token")).then(() => {
++        completed = true;
++      });
++      await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
++      await new Promise((resolve) => setTimeout(resolve, 0));
++      expect(completed).toBe(false);
++      closeBody();
++      await result;
++    } finally {
++      closeBody();
++      request.mockRestore();
++      setViteBase("");
++    }
 diff --git a/console/src/api/config.ts b/console/src/api/config.ts
 index e2f4b63..d52aa53 100755
 --- a/console/src/api/config.ts
 +++ b/console/src/api/config.ts
-@@ -1,3 +1,5 @@
+@@ -0,0 +1,2 @@
 +import { getRuntimeBasePath } from "../utils/runtimeBasePath";
 +
- declare const VITE_API_BASE_URL: string;
- declare const TOKEN: string;
- 
-@@ -10,7 +12,7 @@ export function setRuntimeApiBaseUrl(url: string): void {
- }
- 
- export function getApiBaseUrl(): string {
+@@ -13 +15 @@
 -  return runtimeApiBaseUrl ?? VITE_API_BASE_URL ?? "";
 +  return runtimeApiBaseUrl ?? (VITE_API_BASE_URL || getRuntimeBasePath());
- }
- 
- let authCleanup: Promise<unknown> = Promise.resolve();
+@@ -27,3 +29,3 @@
+-function clearBrowserSessions(): void {
+-  void updateBrowserSession(() =>
+-    fetch(getApiUrl("/hub/pawapps/sessions"), {
++function clearBrowserSessions(): Promise<void> {
++  return updateBrowserSession(async () => {
++    const response = await fetch(getApiUrl("/hub/pawapps/sessions"), {
+@@ -32,2 +34,3 @@
+-    }),
+-  ).catch(() => undefined);
++    });
++    await response.arrayBuffer();
++  }).catch(() => undefined);
+@@ -59,5 +62,4 @@
+-/**
+- * Store the auth token in localStorage after login.
+- */
+-export function setAuthToken(token: string): void {
+-  if (getApiToken() !== token) clearBrowserSessions();
++/** Store the auth token and wait for any required PawApps session cleanup. */
++export function setAuthToken(token: string): Promise<void> {
++  const cleanup =
++    getApiToken() !== token ? clearBrowserSessions() : Promise.resolve();
+@@ -65,0 +68 @@
++  return cleanup;
+@@ -73 +76 @@
+-  clearBrowserSessions();
++  void clearBrowserSessions();
 diff --git a/console/src/layouts/AppBrand.tsx b/console/src/layouts/AppBrand.tsx
 index c1bf0ed..6249d28 100755
 --- a/console/src/layouts/AppBrand.tsx
@@ -513,31 +575,68 @@ index f9a3172..5874a33 100755
          >
            <House size={17} />
            {t("hub.actions.backToQwenPaw")}
+--- a/console/src/pages/Login/index.test.tsx
++++ b/console/src/pages/Login/index.test.tsx
+@@ -126,0 +127,40 @@
++  it("waits for PawApps session cleanup before navigating after login", async () => {
++    vi.mocked(authApi.getStatus).mockResolvedValue({
++      enabled: true,
++      has_users: true,
++    });
++    vi.mocked(authApi.login).mockResolvedValue({
++      token: "new-token",
++      username: "ray",
++    });
++    localStorage.setItem("qwenpaw_auth_token", "old-token");
++    let releaseCleanup!: (response: Response) => void;
++    const cleanup = new Promise<Response>((resolve) => {
++      releaseCleanup = resolve;
++    });
++    const request = vi.spyOn(globalThis, "fetch").mockReturnValue(cleanup);
++
++    try {
++      render(<LoginPage />);
++      fireEvent.change(
++        screen.getByPlaceholderText("login.usernamePlaceholder"),
++        { target: { value: "ray" } },
++      );
++      fireEvent.change(
++        screen.getByPlaceholderText("login.passwordPlaceholder"),
++        { target: { value: "password" } },
++      );
++      fireEvent.click(screen.getByRole("button", { name: "login.submit" }));
++
++      await waitFor(() => expect(request).toHaveBeenCalledOnce());
++      expect(navigate).not.toHaveBeenCalled();
++      releaseCleanup(new Response(null, { status: 204 }));
++      await waitFor(() =>
++        expect(navigate).toHaveBeenCalledWith("/chat", { replace: true }),
++      );
++    } finally {
++      releaseCleanup(new Response(null, { status: 204 }));
++      request.mockRestore();
++    }
++  });
++
 diff --git a/console/src/pages/Login/index.tsx b/console/src/pages/Login/index.tsx
 index 92d44a9..f36ced8 100755
 --- a/console/src/pages/Login/index.tsx
 +++ b/console/src/pages/Login/index.tsx
-@@ -15,6 +15,7 @@ import { authApi } from "../../api/modules/auth";
- import { setAuthToken } from "../../api/config";
- import { useTheme } from "../../contexts/ThemeContext";
- import { getPostLoginHref } from "../../utils/navigationMode";
+@@ -17,0 +18 @@
 +import { getConsoleAssetUrl } from "../../utils/runtimeBasePath";
- import styles from "./index.module.less";
- 
- export default function LoginPage() {
-@@ -191,9 +192,9 @@ export default function LoginPage() {
-       >
-         <div style={{ textAlign: "center", marginBottom: 32 }}>
-           <img
+@@ -91 +92 @@
+-          setAuthToken(res.token);
++          await setAuthToken(res.token);
+@@ -98 +99 @@
+-          setAuthToken(res.token);
++          await setAuthToken(res.token);
+@@ -194,3 +195,3 @@
 -            src={`${import.meta.env.BASE_URL}${
 -              isDark ? "logo-dark.svg" : "logo-light.svg"
 -            }`}
 +            src={getConsoleAssetUrl(
 +              isDark ? "logo-dark.svg" : "logo-light.svg",
 +            )}
-             alt="QwenPaw"
-             style={{ height: 48, marginBottom: 12 }}
-           />
 diff --git a/console/src/utils/chunkServerReadiness.ts b/console/src/utils/chunkServerReadiness.ts
 index 2456e00..dbf01d3 100755
 --- a/console/src/utils/chunkServerReadiness.ts
@@ -731,48 +830,55 @@ diff --git a/console/vite.config.test.ts b/console/vite.config.test.ts
 index e7630b5..6291aaa 100755
 --- a/console/vite.config.test.ts
 +++ b/console/vite.config.test.ts
-@@ -20,9 +20,13 @@ function loadDeploymentConfig(basename: string | undefined) {
-        const { config } = await loadConfigFromFile({
-          command: "build", mode: "production",
-        });
-+       const renderBuiltUrl = config.experimental?.renderBuiltUrl;
-        process.stdout.write(JSON.stringify({
-          base: config.base ?? "/",
-          apiBase: config.define.VITE_API_BASE_URL,
-+         assetBase: config.define["import.meta.env.BASE_URL"],
-+         jsAsset: renderBuiltUrl?.("logo-light.svg", { hostType: "js" }),
-+         htmlEntry: renderBuiltUrl?.("assets/index.js", { hostType: "html" }),
-        }));`,
-     ],
-     {
-@@ -30,15 +34,24 @@ function loadDeploymentConfig(basename: string | undefined) {
-       encoding: "utf8",
-     },
-   );
+@@ -1,0 +2 @@
++import { readFileSync } from "node:fs";
+@@ -4 +5,4 @@
+-function loadDeploymentConfig(basename: string | undefined) {
++function loadDeploymentConfig(
++  basename: string | undefined,
++  mode = "production",
++) {
+@@ -21 +25 @@
+-         command: "build", mode: "production",
++         command: "build", mode: ${JSON.stringify(mode)},
+@@ -25,0 +30,2 @@
++         assetBaseOverride: config.define["import.meta.env.BASE_URL"],
++         assetUrlOverride: Boolean(config.experimental?.renderBuiltUrl),
+@@ -33 +39,6 @@
 -  return JSON.parse(output) as { base: string; apiBase: string };
 +  return JSON.parse(output) as {
 +    base: string;
 +    apiBase: string;
-+    jsAsset?: { runtime: string };
-+    htmlEntry?: { relative: boolean };
-+    assetBase?: string;
++    assetBaseOverride?: string;
++    assetUrlOverride: boolean;
 +  };
- }
- 
- describe("console deployment configuration", () => {
-   it.each([undefined, "", " "])(
+@@ -38 +49 @@
 -    "keeps assets at the root when the basename is %j",
-+    "uses relative entry assets when the basename is %j",
-     (basename) => {
-       const config = loadDeploymentConfig(basename);
++    "uses the post1 runtime asset prefix when the basename is %j",
+@@ -41 +52,3 @@
 -      expect(config.base).toBe("/");
 +      expect(config.base).toBe("./");
-+      expect(config.jsAsset?.runtime).toContain("__qpBase");
-+      expect(config.assetBase).toContain("__qpBase");
-+      expect(config.htmlEntry).toEqual({ relative: true });
-     },
-   );
- 
++      expect(config.assetUrlOverride).toBe(true);
++      expect(config.assetBaseOverride).toBe("window.__qpBaseUrl");
+@@ -44,0 +58,7 @@
++  it("keeps the post1 backend's document-base and runtime prefix tokens", () => {
++    const html = readFileSync("index.html", "utf8");
++    expect(html).toContain('<base href="/" />');
++    expect(html).toContain('window.__qpBase = "";');
++    expect(html).toContain('window.__qpBaseUrl = window.__qpBase + "/";');
++  });
++
+@@ -54,0 +75,10 @@
++    expect(config.assetUrlOverride).toBe(false);
++    expect(config.assetBaseOverride).toBe(JSON.stringify(base));
++  });
++
++  it("keeps the Tauri asset base at the root regardless of the web basename", () => {
++    const config = loadDeploymentConfig("/qwenpaw", "tauri");
++    expect(config.base).toBe("/");
++    expect(config.apiBase).toBe('""');
++    expect(config.assetUrlOverride).toBe(false);
++    expect(config.assetBaseOverride).toBe('"/"');
 diff --git a/console/vite.config.ts b/console/vite.config.ts
 index db9a3db..df90cb4 100755
 --- a/console/vite.config.ts
@@ -2579,53 +2685,6 @@ index c1ff6182..1eb4d41c 100644
        document.body.innerHTML =
          '<div id="root"><div class="qwenpaw-boot"><div class="qwenpaw-boot__content">Loading</div></div></div>';
        entry = document.createElement("script");
---- a/console/src/api/config.test.ts
-+++ b/console/src/api/config.test.ts
-@@ -1,4 +1,4 @@
--import { describe, it, expect, beforeEach, vi } from "vitest";
-+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
- import {
-   getApiUrl,
-   getApiToken,
-@@ -7,18 +7,18 @@
-   updateBrowserSession,
- } from "./config";
- 
--// VITE_API_BASE_URL / TOKEN are declared globals in config.ts — set via globalThis
--const setViteBase = (v: string) => {
--  (globalThis as any).VITE_API_BASE_URL = v;
--};
--const setToken = (v: string) => {
--  (globalThis as any).TOKEN = v;
--};
-+const setViteBase = (v: string) => vi.stubGlobal("VITE_API_BASE_URL", v);
-+const setToken = (v: string) => vi.stubGlobal("TOKEN", v);
-+
-+afterEach(() => vi.unstubAllGlobals());
- 
- describe("getApiUrl", () => {
--  beforeEach(() => {
-+  let baseElement: HTMLBaseElement | undefined;
-+
-+  beforeEach(() => setViteBase(""));
-+  afterEach(() => {
-+    baseElement?.remove();
-     setViteBase("");
--    delete window.__qpBase;
-   });
- 
-   it("prepends /api prefix when base is empty", () => {
-@@ -46,7 +46,9 @@
-   });
- 
-   it("uses the server-injected prefix for same-origin API requests", () => {
--    window.__qpBase = "/app/qwenpaw/web";
-+    baseElement = document.createElement("base");
-+    baseElement.href = "/app/qwenpaw/web/";
-+    document.head.append(baseElement);
-     expect(getApiUrl("/models")).toBe("/app/qwenpaw/web/api/models");
-     setViteBase("http://localhost:8088");
-     expect(getApiUrl("/models")).toBe("http://localhost:8088/api/models");
 --- a/console/src/layouts/LocalAvatarPicker.test.tsx
 +++ b/console/src/layouts/LocalAvatarPicker.test.tsx
 @@ -5,8 +5,14 @@
@@ -2904,92 +2963,6 @@ index c1ff6182..1eb4d41c 100644
  }
  
  export function getConsoleAssetUrl(filename: string): string {
---- a/console/vite.config.test.ts
-+++ b/console/vite.config.test.ts
-@@ -1,7 +1,11 @@
- import { execFileSync } from "node:child_process";
-+import { readFileSync } from "node:fs";
- import { describe, expect, it } from "vitest";
- 
--function loadDeploymentConfig(basename: string | undefined) {
-+function loadDeploymentConfig(
-+  basename: string | undefined,
-+  mode = "production",
-+) {
-   const env: NodeJS.ProcessEnv = {
-     ...process.env,
-     BASE_URL: "https://unrelated.example.com",
-@@ -18,15 +22,13 @@
-       "--eval",
-       `import { loadConfigFromFile } from "vite";
-        const { config } = await loadConfigFromFile({
--         command: "build", mode: "production",
-+         command: "build", mode: ${JSON.stringify(mode)},
-        });
--       const renderBuiltUrl = config.experimental?.renderBuiltUrl;
-        process.stdout.write(JSON.stringify({
-          base: config.base ?? "/",
-          apiBase: config.define.VITE_API_BASE_URL,
--         assetBase: config.define["import.meta.env.BASE_URL"],
--         jsAsset: renderBuiltUrl?.("logo-light.svg", { hostType: "js" }),
--         htmlEntry: renderBuiltUrl?.("assets/index.js", { hostType: "html" }),
-+         assetBaseOverride: config.define["import.meta.env.BASE_URL"],
-+         assetUrlOverride: Boolean(config.experimental?.renderBuiltUrl),
-        }));`,
-     ],
-     {
-@@ -37,24 +39,28 @@
-   return JSON.parse(output) as {
-     base: string;
-     apiBase: string;
--    jsAsset?: { runtime: string };
--    htmlEntry?: { relative: boolean };
--    assetBase?: string;
-+    assetBaseOverride?: string;
-+    assetUrlOverride: boolean;
-   };
- }
- 
- describe("console deployment configuration", () => {
-   it.each([undefined, "", " "])(
--    "uses relative entry assets when the basename is %j",
-+    "uses Vite's standard relative asset handling when the basename is %j",
-     (basename) => {
-       const config = loadDeploymentConfig(basename);
-       expect(config.base).toBe("./");
--      expect(config.jsAsset?.runtime).toContain("__qpBase");
--      expect(config.assetBase).toContain("__qpBase");
--      expect(config.htmlEntry).toEqual({ relative: true });
-+      expect(config.assetUrlOverride).toBe(false);
-+      expect(config.assetBaseOverride).toBeUndefined();
-     },
-   );
- 
-+  it("keeps the backend's document-base token without a base-setting script", () => {
-+    const html = readFileSync("index.html", "utf8");
-+    expect(html).toContain('<base href="/" />');
-+    expect(html).not.toContain("__qpBase");
-+  });
-+
-   it.each([
-     ["/qwenpaw", "/qwenpaw/"],
-     ["/qwenpaw/", "/qwenpaw/"],
-@@ -65,5 +71,15 @@
-     const config = loadDeploymentConfig(basename);
-     expect(config.base).toBe(base);
-     expect(config.apiBase).toBe('"/backend"');
-+    expect(config.assetUrlOverride).toBe(false);
-+    expect(config.assetBaseOverride).toBeUndefined();
-+  });
-+
-+  it("keeps the Tauri asset base at the root regardless of the web basename", () => {
-+    const config = loadDeploymentConfig("/qwenpaw", "tauri");
-+    expect(config.base).toBe("/");
-+    expect(config.apiBase).toBe('""');
-+    expect(config.assetUrlOverride).toBe(false);
-+    expect(config.assetBaseOverride).toBeUndefined();
-   });
- });
 --- a/console/vite.config.ts
 +++ b/console/vite.config.ts
 @@ -40,25 +40,7 @@
