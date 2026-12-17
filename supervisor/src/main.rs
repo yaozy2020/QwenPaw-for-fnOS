@@ -208,11 +208,10 @@ fn serve() {
                     return Ok(0);
                 }
                 let pid = kernel.spawn()?;
-                if kernel.wait_healthy(Duration::from_secs(10)) {
-                    Ok(pid)
-                } else {
-                    Err("原内核恢复后健康检查未通过".into())
-                }
+                kernel
+                    .wait_healthy(Duration::from_secs(10))
+                    .map(|()| pid)
+                    .map_err(|error| format!("原内核恢复后健康检查未通过: {error}"))
             })
         },
     )

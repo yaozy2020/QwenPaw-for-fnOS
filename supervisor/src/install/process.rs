@@ -27,19 +27,82 @@ pub(super) fn wait_for_version(port: u16, target_version: &str, attempts: usize)
     wait_for_version_cancellable(port, target_version, attempts, &|| false)
 }
 
+#[derive(Debug)]
+struct HealthCheckError {
+    reason: &'static str,
+    cancelled: bool,
+    endpoint: String,
+    attempts: usize,
+    elapsed: Duration,
+    last_failure: String,
+}
+
+impl std::fmt::Display for HealthCheckError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}；检查地址 {}；已尝试 {} 轮，耗时 {:.1} 秒；最后失败：{}",
+            self.reason,
+            self.endpoint,
+            self.attempts,
+            self.elapsed.as_secs_f64(),
+            self.last_failure
+        )
+    }
+}
+
+fn health_check_error(
+    reason: &'static str,
+    cancelled: bool,
+    endpoint: &str,
+    attempts: usize,
+    started: std::time::Instant,
+    last_failure: String,
+) -> HealthCheckError {
+    HealthCheckError {
+        reason,
+        cancelled,
+        endpoint: endpoint.to_string(),
+        attempts,
+        elapsed: started.elapsed(),
+        last_failure,
+    }
+}
+
+fn diagnostic_text(raw: &str) -> String {
+    raw.chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .take(160)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
 pub(crate) fn wait_for_version_deadline_at(
     port: u16,
     target_version: &str,
     deadline: std::time::Instant,
     base_path: &str,
-) -> bool {
-    wait_for_version_cancellable_at(
+) -> Result<(), String> {
+    probe_version(
         port,
         target_version,
         usize::MAX,
         &move || std::time::Instant::now() >= deadline,
         base_path,
     )
+    .map_err(|mut error| {
+        if error.cancelled {
+            error.reason = "健康检查已超过截止时间";
+        }
+        error.to_string()
+    })
 }
 
 #[cfg(test)]
@@ -49,7 +112,7 @@ pub(crate) fn wait_for_version_cancellable(
     attempts: usize,
     cancelled: &dyn Fn() -> bool,
 ) -> bool {
-    wait_for_version_cancellable_at(port, target_version, attempts, cancelled, "")
+    wait_for_version_cancellable_at(port, target_version, attempts, cancelled, "").is_ok()
 }
 
 pub(crate) fn wait_for_version_cancellable_at(
@@ -58,39 +121,82 @@ pub(crate) fn wait_for_version_cancellable_at(
     attempts: usize,
     cancelled: &dyn Fn() -> bool,
     base_path: &str,
-) -> bool {
+) -> Result<(), String> {
+    probe_version(port, target_version, attempts, cancelled, base_path)
+        .map_err(|error| error.to_string())
+}
+
+fn probe_version(
+    port: u16,
+    target_version: &str,
+    attempts: usize,
+    cancelled: &dyn Fn() -> bool,
+    base_path: &str,
+) -> Result<(), HealthCheckError> {
     use std::io::{Read, Write};
+    let endpoint = format!("http://127.0.0.1:{port}{base_path}/api/version");
+    let started = std::time::Instant::now();
+    let mut attempted = 0;
+    let mut last_failure = "尚未发起版本请求".to_string();
     for _ in 0..attempts {
         for _ in 0..10 {
             if cancelled() {
-                return false;
+                return Err(health_check_error(
+                    "健康检查已取消",
+                    true,
+                    &endpoint,
+                    attempted,
+                    started,
+                    last_failure,
+                ));
             }
             std::thread::sleep(Duration::from_millis(50));
         }
         if cancelled() {
-            return false;
+            return Err(health_check_error(
+                "健康检查已取消",
+                true,
+                &endpoint,
+                attempted,
+                started,
+                last_failure,
+            ));
         }
-        let Ok(mut stream) = std::net::TcpStream::connect_timeout(
+        attempted += 1;
+        let mut stream = match std::net::TcpStream::connect_timeout(
             &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
             Duration::from_millis(500),
-        ) else {
-            continue;
+        ) {
+            Ok(stream) => stream,
+            Err(error) => {
+                last_failure = format!("连接内核失败: {error}");
+                continue;
+            }
         };
         let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
         let _ = stream.set_write_timeout(Some(Duration::from_millis(100)));
         let request = format!(
             "GET {base_path}/api/version HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
         );
-        if stream.write_all(request.as_bytes()).is_err() {
+        if let Err(error) = stream.write_all(request.as_bytes()) {
+            last_failure = format!("发送版本请求失败: {error}");
             continue;
         }
         let deadline = std::time::Instant::now() + Duration::from_millis(500);
         let mut buf = Vec::new();
         let mut chunk = [0; 4096];
         let mut complete = false;
+        let mut read_error = None;
         while std::time::Instant::now() < deadline && buf.len() <= 64 * 1024 {
             if cancelled() {
-                return false;
+                return Err(health_check_error(
+                    "健康检查已取消",
+                    true,
+                    &endpoint,
+                    attempted,
+                    started,
+                    last_failure,
+                ));
             }
             match stream.read(&mut chunk) {
                 Ok(0) => {
@@ -98,33 +204,82 @@ pub(crate) fn wait_for_version_cancellable_at(
                     break;
                 }
                 Ok(n) => buf.extend_from_slice(&chunk[..n]),
-                Err(e)
+                Err(error)
                     if matches!(
-                        e.kind(),
+                        error.kind(),
                         std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                     ) => {}
-                Err(_) => break,
+                Err(error) => {
+                    read_error = Some(error);
+                    break;
+                }
             }
         }
-        if !complete || cancelled() {
+        if cancelled() {
+            return Err(health_check_error(
+                "健康检查已取消",
+                true,
+                &endpoint,
+                attempted,
+                started,
+                last_failure,
+            ));
+        }
+        if buf.len() > 64 * 1024 {
+            last_failure = "版本响应超过 64 KiB 上限".into();
+            continue;
+        }
+        if let Some(error) = read_error {
+            last_failure = format!("读取版本响应失败: {error}");
+            continue;
+        }
+        if !complete {
+            last_failure = "版本响应在 500 ms 内未完整返回".into();
             continue;
         }
         let response = String::from_utf8_lossy(&buf);
         if !response.starts_with("HTTP/1.1 200") && !response.starts_with("HTTP/1.0 200") {
+            let status_line = response.split("\r\n").next().unwrap_or("空响应");
+            let status = status_line.split_whitespace().nth(1).unwrap_or("未知");
+            last_failure = format!(
+                "内核返回 HTTP {}，状态行: {}",
+                diagnostic_text(status),
+                diagnostic_text(status_line)
+            );
             continue;
         }
         let Some(body_idx) = response.find("\r\n\r\n") else {
+            last_failure = "版本响应缺少 HTTP 头结束标记".into();
             continue;
         };
-        let Ok(payload) = serde_json::from_str::<serde_json::Value>(&response[body_idx + 4..])
-        else {
+        let payload = match serde_json::from_str::<serde_json::Value>(&response[body_idx + 4..]) {
+            Ok(payload) => payload,
+            Err(error) => {
+                last_failure = format!("版本响应 JSON 无效: {error}");
+                continue;
+            }
+        };
+        let Some(actual_version) = payload.get("version").and_then(|value| value.as_str()) else {
+            last_failure = "版本响应缺少字符串字段 version".into();
             continue;
         };
-        if payload.get("version").and_then(|v| v.as_str()) == Some(target_version) {
-            return true;
+        if actual_version == target_version {
+            return Ok(());
         }
+        last_failure = format!(
+            "内核版本不一致：期望 {}，实际 {}",
+            diagnostic_text(target_version),
+            diagnostic_text(actual_version)
+        );
     }
-    false
+    Err(health_check_error(
+        "健康检查未通过",
+        false,
+        &endpoint,
+        attempted,
+        started,
+        last_failure,
+    ))
 }
 
 type PipeReader = std::thread::JoinHandle<Vec<u8>>;

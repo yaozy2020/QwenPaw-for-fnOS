@@ -730,18 +730,23 @@ impl KernelManager {
     /// "进程已创建"不等于"服务成功" —— 改端口/重置认证的成功判定以此为准,
     /// 失败路径据此回滚(超时视为失败,由调用方处理)。
     /// 阻塞式:调用方(axum 处理器)须经 spawn_blocking 包裹。
-    pub fn wait_healthy(&self, timeout: Duration) -> bool {
+    pub fn wait_healthy(&self, timeout: Duration) -> Result<(), String> {
         let deadline = Instant::now() + timeout;
         let pid = self.state.lock().unwrap_or_else(|e| e.into_inner()).tracked;
         let expected_version =
             self.kernel_version_with_timeout(deadline.saturating_duration_since(Instant::now()));
         let remaining = deadline.saturating_duration_since(Instant::now());
-        if pid <= 0
-            || !procfs::process_alive(pid)
-            || expected_version.is_empty()
-            || remaining.is_zero()
-        {
-            return false;
+        if pid <= 0 {
+            return Err("内核进程未登记".into());
+        }
+        if !procfs::process_alive(pid) {
+            return Err(format!("内核进程 {pid} 已退出"));
+        }
+        if expected_version.is_empty() {
+            return Err("无法读取内核版本元数据或读取超时".into());
+        }
+        if remaining.is_zero() {
+            return Err("读取内核版本元数据后，健康检查期限已耗尽".into());
         }
         let base_path = self.base_path();
         crate::install::wait_for_version_deadline_at(

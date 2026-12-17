@@ -575,17 +575,18 @@ impl InstallState {
                     this.check_cancelled()?;
                     (on_success)().map_err(|e| format!("内核启动失败 (spawn_failed): {e}"))?;
                     let health_base_path = crate::runtime::web_base_path(Path::new(&venv_dir));
-                    if !process::wait_for_version_cancellable_at(
+                    let health = process::wait_for_version_cancellable_at(
                         kernel_port(),
                         &actual,
                         30,
                         &|| this.cancelled(),
                         health_base_path,
-                    ) {
-                        this.check_cancelled()?;
-                        return Err(
-                            "内核包已安装，但在宽限期内启动健康检查超时 (health_timeout)".into(),
-                        );
+                    );
+                    this.check_cancelled()?;
+                    if let Err(error) = health {
+                        return Err(format!(
+                            "内核包已安装，但在宽限期内启动健康检查超时 (health_timeout): {error}"
+                        ));
                     }
                     this.check_cancelled()?;
                     transaction.record.resolved_version = Some(actual.clone());

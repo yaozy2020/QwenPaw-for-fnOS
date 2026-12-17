@@ -304,7 +304,7 @@ time.sleep(3600)
 "#,
         );
         let before = state.kernel.spawn().unwrap();
-        assert!(state.kernel.wait_healthy(Duration::from_secs(3)));
+        assert!(state.kernel.wait_healthy(Duration::from_secs(3)).is_ok());
         // Match the HTTP/SSE handlers: snapshot I/O runs outside async workers.
         let snapshot_state = state.clone();
         let snapshot = tokio::task::spawn_blocking(move || render_snapshot(&snapshot_state))

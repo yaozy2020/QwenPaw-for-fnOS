@@ -1328,7 +1328,8 @@ touch "$QWENPAW_WORKING_DIR/config.json"
         assert!(
             tokio::task::spawn_blocking(move || kernel.wait_healthy(Duration::from_secs(3)))
                 .await
-                .unwrap(),
+                .unwrap()
+                .is_ok(),
             "kernel fixture must be healthy before exercising snapshot publication"
         );
         fs::write(

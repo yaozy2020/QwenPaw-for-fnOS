@@ -251,15 +251,15 @@ impl ManagementCore {
             .await
             .map_err(|error| format!("启动内核任务失败: {error}"))??;
         let kernel = Arc::clone(&self.kernel);
-        let healthy =
+        let health =
             tokio::task::spawn_blocking(move || kernel.wait_healthy(Duration::from_secs(10)))
                 .await
                 .map_err(|error| format!("内核健康检查任务失败: {error}"))?;
-        if healthy {
-            Ok(())
-        } else {
+        if let Err(error) = health {
             self.kernel.stop().await;
-            Err("内核启动后健康检查未通过".into())
+            Err(format!("内核启动后健康检查未通过: {error}"))
+        } else {
+            Ok(())
         }
     }
 

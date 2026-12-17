@@ -449,7 +449,8 @@ mod tests {
                 move || kernel.wait_healthy(Duration::from_secs(3))
             })
             .await
-            .unwrap(),
+            .unwrap()
+            .is_ok(),
             "kernel fixture must be healthy before settings mutation"
         );
         assert!(state.kernel.status_now().running);

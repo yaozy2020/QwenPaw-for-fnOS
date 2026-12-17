@@ -386,14 +386,13 @@ fn verify_upgraded_kernel(
             return Err("运行环境版本与版本钉不一致，已暂停自动重装".into());
         }
     }
-    if !crate::install::wait_for_version_deadline_at(
+    crate::install::wait_for_version_deadline_at(
         port,
         expected,
         Instant::now() + Duration::from_secs(45),
         crate::runtime::web_base_path(Path::new(&cfg.kernel_venv)),
-    ) {
-        return Err("升级后内核版本检查未通过，请检查运行日志与可用内存".into());
-    }
+    )
+    .map_err(|error| format!("升级后内核版本检查未通过: {error}"))?;
     let final_health = control::upgrade_health(socket)?;
     let current = &final_health["runtime"];
     if current["running"] != true

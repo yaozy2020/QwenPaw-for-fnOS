@@ -61,11 +61,9 @@ async fn spawn_healthy(core: &ManagementCore) -> Result<(), String> {
     let kernel = Arc::clone(&core.kernel);
     tokio::task::spawn_blocking(move || {
         kernel.spawn()?;
-        if kernel.wait_healthy(Duration::from_secs(10)) {
-            Ok(())
-        } else {
-            Err("内核健康检查未通过".into())
-        }
+        kernel
+            .wait_healthy(Duration::from_secs(10))
+            .map_err(|error| format!("内核健康检查未通过: {error}"))
     })
     .await
     .map_err(|error| error.to_string())?
@@ -362,7 +360,7 @@ mod tests {
         let (root, core, _server) = fixture("unchanged", false);
         let _kernel = crate::api::test_support::KernelGuard(Arc::clone(&core.kernel));
         let before = core.kernel.spawn().unwrap();
-        assert!(core.kernel.wait_healthy(Duration::from_secs(3)));
+        assert!(core.kernel.wait_healthy(Duration::from_secs(3)).is_ok());
         let outcome = apply(
             &core,
             SettingsPatch {

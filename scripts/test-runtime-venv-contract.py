@@ -1155,10 +1155,14 @@ def run_contract(root):
 
         submit_install(base, "3.0.0", index_url)
         rolled_back = wait_install_terminal(base, supervisor, supervisor_log_path)
+        rollback_error = str(rolled_back.get("error", ""))
         check(
             rolled_back.get("phase") == "failed"
-            and "health_timeout" in str(rolled_back.get("error", "")),
-            f"3.0.0 startup failure triggers health-timeout rollback (phase={rolled_back.get('phase')}; error={rolled_back.get('error')!r})",
+            and all(
+                detail in rollback_error
+                for detail in ("health_timeout", "连接内核失败", "检查地址", "已尝试 30 轮")
+            ),
+            f"3.0.0 startup failure triggers health-timeout rollback with explicit diagnostics (phase={rolled_back.get('phase')}; error={rolled_back.get('error')!r})",
         )
         check_generation(paths, supervisor_env, root, "2.0.0", kernel_port, probe_wheel, base, "generation 2 after rollback from generation 3")
         check_init_count(working_dir, 1, "after rollback from 3.0.0")

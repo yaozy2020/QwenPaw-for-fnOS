@@ -3728,7 +3728,7 @@ fn kernel_health_requires_a_successful_version_response_for_the_installed_versio
             String::from_utf8_lossy(&request[..length]).into_owned()
         });
         let healthy = if expected {
-            state.kernel.wait_healthy(Duration::from_secs(2))
+            state.kernel.wait_healthy(Duration::from_secs(2)).is_ok()
         } else {
             crate::install::wait_for_version_cancellable(state.kernel.port(), "2.3.0", 1, &|| false)
         };
@@ -3796,7 +3796,7 @@ fn kernel_health_rejects_a_version_response_after_its_deadline() {
         "unrelated listener was not probed"
     );
     assert!(
-        !healthy,
+        healthy.is_err(),
         "a matching version after the deadline must not report healthy"
     );
 }
@@ -3817,7 +3817,7 @@ fn kernel_health_rejects_a_probe_that_finishes_after_the_deadline() {
     let started = Instant::now();
     let healthy = state.kernel.wait_healthy(Duration::from_millis(250));
     assert!(
-        !healthy,
+        healthy.is_err(),
         "a version probe after the deadline returned healthy after {:?}",
         started.elapsed()
     );
@@ -3844,7 +3844,7 @@ fn kernel_health_rejects_success_after_slow_metadata_exceeds_timeout() {
     let started = Instant::now();
     let healthy = state.kernel.wait_healthy(Duration::from_secs(2));
     assert!(
-        !healthy,
+        healthy.is_err(),
         "metadata exceeded the timeout but health succeeded after {:?}",
         started.elapsed()
     );
@@ -3867,7 +3867,7 @@ fn kernel_health_does_not_wait_for_metadata_long_after_the_deadline() {
     let started = Instant::now();
     let healthy = state.kernel.wait_healthy(Duration::from_millis(250));
     let elapsed = started.elapsed();
-    assert!(!healthy, "slow metadata must not report healthy");
+    assert!(healthy.is_err(), "slow metadata must not report healthy");
     assert!(
         elapsed < Duration::from_secs(2),
         "250ms health deadline took {elapsed:?} while reading metadata"
@@ -3925,7 +3925,7 @@ fn kernel_health_accepts_service_ready_within_the_supplied_timeout() {
     server.join().unwrap();
     assert!(eventually_ready, "the fixture never became healthy");
     assert!(
-        healthy,
+        healthy.is_ok(),
         "health returned after {health_elapsed:?}, before the service became ready within the 10 second timeout"
     );
 }

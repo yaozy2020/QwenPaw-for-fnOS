@@ -228,6 +228,64 @@ mod tests {
         server.join().unwrap();
     }
 
+    fn health_response_error(response: &'static str) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 1024];
+            let _ = stream.read(&mut request);
+            stream.write_all(response.as_bytes()).unwrap();
+        });
+        let error = wait_for_version_cancellable_at(port, "2.3.0", 1, &|| false, "")
+            .unwrap_err();
+        server.join().unwrap();
+        error
+    }
+
+    #[test]
+    fn health_check_reports_connection_failure_with_endpoint_and_attempts() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        let error = wait_for_version_cancellable_at(port, "2.3.0", 1, &|| false, "")
+            .unwrap_err();
+        assert!(error.contains("连接"), "{error}");
+        assert!(error.contains(&format!("127.0.0.1:{port}")), "{error}");
+        assert!(error.contains("已尝试 1 轮"), "{error}");
+        assert!(error.contains("耗时"), "{error}");
+    }
+
+    #[test]
+    fn health_check_distinguishes_response_failures_without_leaking_the_body() {
+        let cases = [
+            (
+                "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\nsecret-body",
+                "HTTP 503",
+            ),
+            (
+                "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nsecret-body",
+                "JSON 无效",
+            ),
+            (
+                "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"other\":\"secret-body\"}",
+                "缺少字符串字段 version",
+            ),
+            (
+                "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"version\":\"9.9.9\"}",
+                "版本不一致",
+            ),
+        ];
+        for (response, expected) in cases {
+            let error = health_response_error(response);
+            assert!(error.contains(expected), "expected {expected:?}: {error}");
+            assert!(error.contains("已尝试 1 轮"), "{error}");
+            assert!(!error.contains("secret-body"), "response body leaked: {error}");
+        }
+    }
+
     #[test]
     fn health_check_can_use_the_native_base_path() {
         use std::io::{Read, Write};
@@ -257,7 +315,8 @@ mod tests {
             1,
             &|| false,
             "/app/qwenpaw/web",
-        ));
+        )
+        .is_ok());
         server.join().unwrap();
         assert!(request_rx
             .recv()
