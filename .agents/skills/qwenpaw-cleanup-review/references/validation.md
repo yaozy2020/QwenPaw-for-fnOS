@@ -18,6 +18,7 @@ export QWENPAW_UI_ARTIFACT_DIR="$review_dir/screenshots"
 
 - 确认 Cargo、rustup、npm、Playwright 和 Python 的可写目录均已隔离。不要在提交中包含下载的工具、截图和产物。
 - 浏览器可执行文件按 `PLAYWRIGHT_CHROMIUM_EXECUTABLE` → 项目内 `build/playwright-browsers/` → 系统 `/usr/bin/chromium` 的顺序解析（`web/local-paths.mjs`）。项目内那份与 CI 的 `PLAYWRIGHT_BROWSERS_PATH` 同一路径，用 `npx playwright install chromium` 装到 `build/` 即可，不要装进 `HOME` 下的缓存：小容量 tmpfs 会被 Chromium 的 crashpad 写满并导致 `browser.newContext` 报 `Target page, context or browser has been closed`。
+- npm 缓存同样可能落在 `HOME` 下。本机的 `HOME` 指向 tmpfs 时，`npm install` 会把 `_cacache` 写进小容量 tmpfs 并把它占满；需要时用 `npm_config_cache="$PWD/build/cache/npm"` 把缓存指到持久盘。
 - 临时路径不会隔离进程。需要发信号、改属主、处理 TRIM 数据或模拟 UID 的测试，使用独立 PID、挂载和网络环境。不得对真实服务、用户数据或真实凭据做实验。容器内采用短 UDS 路径，给测试进程有效的非零 session。普通服务用非 root 身份，特权测试按现有脚本要求单独运行。
 - `scripts/run-console-static-tests.py` 拒绝把临时环境建在它的源码根内。可把源码只读挂载到容器，提供独立的临时文件系统和离线 wheel 目录。不要在宿主机上任其回退到工作区外。
 
