@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { defineConfig } from "@playwright/test";
+import { resolveChromiumExecutable } from "./local-paths.mjs";
 
 const browserEngine = process.env.QWENPAW_BROWSER_ENGINE || "chromium";
 if (browserEngine !== "chromium" && browserEngine !== "webkit") {
@@ -9,7 +10,7 @@ const port = Number(process.env.QWENPAW_BROWSER_PORT || 4176);
 const secureWebKitGateway = browserEngine === "webkit";
 const baseURL = `${secureWebKitGateway ? "https" : "http"}://127.0.0.1:${port}/app/qwenpaw/`;
 const localChromium = browserEngine === "chromium"
-  ? process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || (process.env.CI ? undefined : "/usr/bin/chromium")
+  ? (process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || resolveChromiumExecutable() || (process.env.CI ? undefined : "/usr/bin/chromium"))
   : undefined;
 const localWebKit = browserEngine === "webkit"
   ? process.env.PLAYWRIGHT_WEBKIT_EXECUTABLE

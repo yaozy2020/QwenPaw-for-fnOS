@@ -5,6 +5,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { buildPanel } from "../build-panel.mjs";
 import { chromium, expect } from "@playwright/test";
+import { resolveChromiumExecutable, projectBuildRoot } from "../local-paths.mjs";
 
 async function pickVersion(page, version) {
   await page.locator('#targetVersion').click();
@@ -18,9 +19,8 @@ async function openLogTools(page) {
 
 const prefix = "/app/qwenpaw/";
 const origin = "http://qwenpaw.test";
-const chromiumExecutable = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE
-  || (existsSync("/usr/bin/chromium") ? "/usr/bin/chromium" : chromium.executablePath());
-const browserUnavailable = existsSync(chromiumExecutable)
+const chromiumExecutable = resolveChromiumExecutable();
+const browserUnavailable = chromiumExecutable && existsSync(chromiumExecutable)
   ? null
   : "Playwright Chromium is not installed; run the frontend browser tests in an environment with Chromium";
 if (browserUnavailable && (process.env.STRICT_CI === "1" || process.env.CI || process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE)) {
@@ -31,7 +31,7 @@ let browser;
 const screenshotDirectory = process.env.QWENPAW_UI_ARTIFACT_DIR
   || (process.platform === "win32"
     ? "C:/Users/Docker/AppData/Local/QwenPawDevTools/perf13-ui"
-    : "/tmp/qwenpaw-perf13-ui");
+    : join(projectBuildRoot, "validation", "screenshots"));
 
 const browserTest = (name, fn) => browserUnavailable
   ? test(name, { skip: browserUnavailable }, fn)
@@ -66,6 +66,12 @@ async function fixture(t, options = {}) {
   await context.addCookies([{ name: "qwenpaw_csrf", value: "test-token", url: origin }]);
   const page = await context.newPage();
   page.setDefaultTimeout(6000);
+  // 布局断言按风格分别验证；未指定时保持默认的 Miuix。
+  if (options.uiStyle) {
+    await page.addInitScript((style) => {
+      localStorage.setItem('qwenpaw_ui_style_v1', style);
+    }, options.uiStyle);
+  }
   if (options.initScript) await page.addInitScript(options.initScript, options.initScriptArgs);
   await page.route("**/*", async route => {
     const req = route.request();
@@ -492,7 +498,7 @@ browserTest("a failed refresh keeps the last version list visible without permit
 
 browserTest("DSH overview keeps service and deployment cards together in four existing sections", async t => {
   for (const width of [390, 1440]) {
-    const { page, state } = await fixture(t, { viewport: {width, height: 844}, status: runningStatus });
+    const { page, state } = await fixture(t, { viewport: {width, height: 844}, status: runningStatus, uiStyle: 'fnos' });
     await page.goto(origin + prefix);
     const nav = page.getByRole("navigation", {name: "控制台分区"});
     await expect(nav.getByRole("link")).toHaveText(["概览", "配置", "授权与备份", "日志"]);
@@ -648,7 +654,7 @@ async function assertInstallLogContrast(terminal) {
 }
 
 for (const theme of ['light', 'dark']) {
-  for (const uiStyle of ['default', 'miuix']) {
+  for (const uiStyle of ['fnos', 'miuix']) {
     browserTest(`install log contrast stays readable in ${theme} ${uiStyle}`, async t => {
       const { page, state } = await fixture(t, {
         installLogs: [],
@@ -848,6 +854,7 @@ browserTest("mobile log terminal fills the page and preserves manual scrolling",
   const { page, state } = await fixture(t, {
     viewport: { width: 390, height: 844 },
     logs: Array.from({ length: 160 }, (_, index) => `日志 ${index + 1}`),
+    uiStyle: 'fnos',
   });
   await page.goto(origin + prefix);
   await page.locator('#mobileSectionNav [data-section="logs"]').click();
@@ -1179,13 +1186,13 @@ browserTest("theme: changing or clearing the preference in another tab updates t
   assert.equal(await page.evaluate(() => localStorage.getItem('qwenpaw_theme_v2')), null);
 });
 
-browserTest("theme: uiStyle switches between default and Miuix across light/dark and syncs across tabs", async t => {
-  const { page } = await fixture(t, { status: runningStatus });
+browserTest("theme: uiStyle switches between fnOS native and Miuix across light/dark and syncs across tabs", async t => {
+  const { page } = await fixture(t, { status: runningStatus, uiStyle: 'fnos' });
   await page.emulateMedia({ colorScheme: 'light' });
   await page.goto(origin + prefix + '#configuration');
-  await expect(page.locator('html')).toHaveAttribute('data-ui-style', 'default');
+  await expect(page.locator('html')).toHaveAttribute('data-ui-style', 'fnos');
   await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#f6f7f9');
-  await expect(page.locator('#uiStyleGroup [data-ui-style-option="default"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#uiStyleGroup [data-ui-style-option="fnos"]')).toHaveAttribute('aria-pressed', 'true');
 
   await page.locator('#uiStyleGroup [data-ui-style-option="miuix"]').click();
   await expect(page.locator('html')).toHaveAttribute('data-ui-style', 'miuix');
@@ -1202,8 +1209,10 @@ browserTest("theme: uiStyle switches between default and Miuix across light/dark
   await other.route(origin + prefix, route => route.fulfill({ contentType: 'text/html', body: '<title>Sync</title>' }));
   await other.goto(origin + prefix);
   await other.evaluate(() => localStorage.removeItem('qwenpaw_ui_style_v1'));
-  await expect(page.locator('html')).toHaveAttribute('data-ui-style', 'default');
-  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#141518');
+  // 删掉存储键后回落到默认风格，共享层收敛后默认是 Miuix。
+  // 此时页面已切到深色，Miuix 深色的主题色是 #131315。
+  await expect(page.locator('html')).toHaveAttribute('data-ui-style', 'miuix');
+  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#131315');
 });
 
 browserTest("i18n: follows browser English locale, toggles languages live, and syncs across tabs", async t => {
@@ -1697,7 +1706,7 @@ browserTest("manual refresh exposes busy state until status finishes without loa
 });
 
 browserTest("mobile overview drops the duplicated shortcut entries without horizontal overflow", async t => {
-  const { page } = await fixture(t, { viewport: { width: 390, height: 844 } });
+  const { page } = await fixture(t, { viewport: { width: 390, height: 844 }, uiStyle: 'fnos' });
   await page.goto(origin + prefix);
   await expect(page.locator(".overview-shortcuts")).toHaveCount(0);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
@@ -1710,7 +1719,7 @@ browserTest("mobile overview drops the duplicated shortcut entries without horiz
 });
 
 browserTest("mobile navigation stays fixed above the safe-area bottom without covering content", async t => {
-  const { page } = await fixture(t, { viewport: { width: 390, height: 844 } });
+  const { page } = await fixture(t, { viewport: { width: 390, height: 844 }, uiStyle: 'fnos' });
   await page.goto(origin + prefix);
   const nav = page.locator("#mobileSectionNav");
   await expect(nav).toBeVisible();
