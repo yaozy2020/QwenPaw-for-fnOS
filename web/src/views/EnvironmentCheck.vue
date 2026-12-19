@@ -60,7 +60,7 @@ function onToggle(event: Event) {
 </template>
 
 <style scoped>
-.environment { min-width: 0; font-size: var(--fs-sm); }
+.environment { min-width: 0; font-size: var(--fs-footnote1); }
 summary { cursor: pointer; color: var(--text-sub); font-weight: 600; padding-block: 4px; }
 summary::marker { color: var(--text-muted); }
 .env-body { display: grid; gap: var(--sp-2); padding-top: var(--sp-2); }
@@ -69,8 +69,8 @@ summary::marker { color: var(--text-muted); }
 dl, dd { margin: 0; }
 .env-row { display: grid; grid-template-columns: 1.5fr 1fr 1fr; align-items: center; gap: var(--sp-2); padding-block: 8px; border-top: 1px solid var(--divider); overflow-wrap: anywhere; }
 dt { font-weight: 600; }
-small { display: inline-block; font: var(--fs-xs) var(--mono); color: var(--text-muted); }
-dd { color: var(--text-muted); font-size: var(--fs-xs); }
+small { display: inline-block; font: var(--fs-caption) var(--mono); color: var(--text-muted); }
+dd { color: var(--text-muted); font-size: var(--fs-caption); }
 dd:last-child { text-align: end; }
 .available { color: var(--success); }
 </style>
