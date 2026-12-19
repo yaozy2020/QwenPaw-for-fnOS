@@ -19,8 +19,8 @@ const themeOptions: readonly { value: ThemeMode; labelKey: MessageKey }[] = [
 ];
 
 const uiStyleOptions: readonly { value: UiStyle; labelKey: MessageKey }[] = [
-  { value: 'default', labelKey: 'config.uiStyleDefault' },
   { value: 'miuix', labelKey: 'config.uiStyleMiuix' },
+  { value: 'fnos', labelKey: 'config.uiStyleFnos' },
 ];
 
 const props = defineProps<{ state: SettingsState; service: Pick<StatusView, 'servicePort' | 'reachable' | 'auth'> }>();

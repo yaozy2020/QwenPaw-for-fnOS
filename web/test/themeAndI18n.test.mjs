@@ -44,8 +44,8 @@ test("theme: default mode is system and resolves against OS prefers-color-scheme
   assert.equal(resolveTheme("system", true), "dark");
   assert.equal(resolveTheme("light", true), "light");
   assert.equal(resolveTheme("dark", false), "dark");
-  assert.equal(themeColorFor("light"), "#f6f7f9");
-  assert.equal(themeColorFor("dark"), "#141518");
+  assert.equal(themeColorFor("light"), "#f4f3f0");
+  assert.equal(themeColorFor("dark"), "#131315");
 });
 
 test("theme: header toggle flips directly between light and dark without cycling system", () => {
@@ -79,28 +79,35 @@ test("theme: writeThemeMode persists manual choices and clears storage for syste
   assert.doesNotThrow(() => writeThemeMode("dark", blocked));
 });
 
-test("theme: uiStyle defaults to default, persists miuix, and resolves Miuix theme-color", () => {
+test("theme: uiStyle defaults to Miuix, persists both styles, and resolves Miuix theme-color", () => {
   const storage = memoryStorage();
-  assert.equal(readUiStyle(storage), "default");
+  assert.equal(readUiStyle(storage), "miuix");
   assert.equal(parseUiStyle("miuix"), "miuix");
-  assert.equal(parseUiStyle("unknown"), "default");
+  assert.equal(parseUiStyle("fnos"), "fnos");
+  assert.equal(parseUiStyle("unknown"), "miuix");
+  // 旧版本的 default 代表飞牛原生；枚举语义由共享层定义，
+  // 存量偏好由 readUiStyle 在读取时迁移。
+  assert.equal(parseUiStyle("default"), "miuix");
+  assert.equal(readUiStyle({ getItem: () => "default" }), "fnos");
   assert.equal(themeColorFor("light", "miuix"), "#f4f3f0");
   assert.equal(themeColorFor("dark", "miuix"), "#131315");
+  assert.equal(themeColorFor("light", "fnos"), "#f6f7f9");
+  assert.equal(themeColorFor("dark", "fnos"), "#141518");
 
   writeUiStyle("miuix", storage);
   assert.equal(storage.getItem(UI_STYLE_STORAGE_KEY), "miuix");
   assert.equal(readUiStyle(storage), "miuix");
 
-  writeUiStyle("default", storage);
-  assert.equal(storage.getItem(UI_STYLE_STORAGE_KEY), null);
-  assert.equal(readUiStyle(storage), "default");
+  writeUiStyle("fnos", storage);
+  assert.equal(storage.getItem(UI_STYLE_STORAGE_KEY), "fnos");
+  assert.equal(readUiStyle(storage), "fnos");
 
   const blocked = {
     getItem() { throw new Error("blocked"); },
     setItem() { throw new Error("blocked"); },
     removeItem() { throw new Error("blocked"); },
   };
-  assert.equal(readUiStyle(blocked), "default");
+  assert.equal(readUiStyle(blocked), "miuix");
   assert.doesNotThrow(() => writeUiStyle("miuix", blocked));
 });
 

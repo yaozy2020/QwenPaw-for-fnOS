@@ -1,61 +1,53 @@
-import { ref } from "vue";
+import {
+  createI18n,
+  detectBrowserLocale as sharedDetectBrowserLocale,
+  formatMessage,
+  normalizeLocale as sharedNormalizeLocale,
+  readLocaleMode as sharedReadLocaleMode,
+  readStoredLocale as sharedReadStoredLocale,
+  resolveInitialLocale as sharedResolveInitialLocale,
+  writeStoredLocale as sharedWriteStoredLocale,
+  type Locale,
+  type LocaleMode,
+} from "fnos-console-ui/i18n";
 
-export type Locale = "zh-CN" | "en";
-export type LocaleMode = "system" | Locale;
-
-export const LOCALE_STORAGE_KEY = "qwenpaw_locale_v1";
-
+/**
+ * 管理页多语言。
+ *
+ * 词典由本项目维护，语言检测、存储、插值与回退规则由 fnos-console-ui/i18n 承担。
+ * 存储键沿用本项目命名空间，不与其他应用共用。
+ */
 import { zhCN, type MessageKey } from "./locales/zh-CN.ts";
 import { en } from "./locales/en.ts";
 
+export type { Locale, LocaleMode };
 export type { MessageKey };
 
-const dictionaries: Record<Locale, Record<MessageKey, string>> = {
-  "zh-CN": zhCN,
-  en,
-};
-
+// 共享层的存储函数带 key 参数，本项目的键是固定的，这里包一层保持原签名。
 export function normalizeLocale(value: unknown): Locale | null {
-  if (typeof value !== "string") return null;
-  const lower = value.trim().toLowerCase();
-  if (!lower) return null;
-  if (lower.startsWith("zh")) return "zh-CN";
-  if (lower.startsWith("en")) return "en";
-  return null;
+  return sharedNormalizeLocale(value);
 }
 
-export function detectBrowserLocale(languages?: readonly string[] | null, language?: string | null): Locale {
-  const candidates: string[] = [];
-  if (languages) {
-    for (const item of languages) candidates.push(item);
-  }
-  if (language) candidates.push(language);
-  for (const item of candidates) {
-    const matched = normalizeLocale(item);
-    if (matched) return matched;
-  }
-  return "zh-CN";
+export function detectBrowserLocale(
+  languages?: readonly string[] | null,
+  language?: string | null,
+): Locale {
+  return sharedDetectBrowserLocale(languages, language);
 }
 
 export function readStoredLocale(storage?: Pick<Storage, "getItem"> | null): Locale | null {
-  try {
-    return normalizeLocale(storage?.getItem(LOCALE_STORAGE_KEY) ?? null);
-  } catch {
-    return null;
-  }
+  return sharedReadStoredLocale(storage, LOCALE_STORAGE_KEY);
 }
 
-export function writeStoredLocale(locale: Locale | null, storage?: Pick<Storage, "setItem" | "removeItem"> | null): void {
-  try {
-    if (locale === null) storage?.removeItem(LOCALE_STORAGE_KEY);
-    else storage?.setItem(LOCALE_STORAGE_KEY, locale);
-  } catch {
-    /* Storage may be blocked; keep the choice in memory for this page. */
-  }
+export function writeStoredLocale(
+  locale: Locale | null,
+  storage?: Pick<Storage, "setItem" | "removeItem"> | null,
+): void {
+  sharedWriteStoredLocale(locale, storage, LOCALE_STORAGE_KEY);
 }
 
 export function readLocaleMode(storage?: Pick<Storage, "getItem"> | null): LocaleMode {
-  return readStoredLocale(storage) ?? "system";
+  return sharedReadLocaleMode(storage, LOCALE_STORAGE_KEY);
 }
 
 export function resolveInitialLocale(
@@ -63,82 +55,12 @@ export function resolveInitialLocale(
   languages?: readonly string[] | null,
   language?: string | null,
 ): Locale {
-  return readStoredLocale(storage) ?? detectBrowserLocale(languages, language);
+  return sharedResolveInitialLocale(storage, languages, language, LOCALE_STORAGE_KEY);
 }
 
-export function formatMessage(template: string, params?: Record<string, string | number>): string {
-  if (!params) return template;
-  return template.replace(/\{(\w+)\}/g, (match, name: string) =>
-    Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : match,
-  );
-}
+export { formatMessage };
 
-function safeLocaleStorage(): Storage | null {
-  if (typeof window === "undefined") return null;
-  try { return window.localStorage; } catch { return null; }
-}
-
-function browserDetectedLocale(): Locale {
-  return detectBrowserLocale(
-    typeof navigator !== "undefined" ? navigator.languages : null,
-    typeof navigator !== "undefined" ? navigator.language : null,
-  );
-}
-
-function initialLocaleState(): { mode: LocaleMode; locale: Locale } {
-  if (typeof window === "undefined") return { mode: "system", locale: "zh-CN" };
-  const stored = readStoredLocale(safeLocaleStorage());
-  return stored ? { mode: stored, locale: stored } : { mode: "system", locale: browserDetectedLocale() };
-}
-
-const initial = initialLocaleState();
-export const localeMode = ref<LocaleMode>(initial.mode);
-export const currentLocale = ref<Locale>(initial.locale);
-
-export function syncDocumentLocale(locale: Locale = currentLocale.value, mode: LocaleMode = localeMode.value): void {
-  if (typeof document === "undefined") return;
-  document.documentElement.lang = locale;
-  document.documentElement.dataset.localeMode = mode;
-}
-
-export function setLocaleMode(mode: LocaleMode, persist = true): Locale {
-  localeMode.value = mode;
-  const resolved: Locale = mode === "system" ? browserDetectedLocale() : mode;
-  currentLocale.value = resolved;
-  if (persist) {
-    writeStoredLocale(mode === "system" ? null : mode, safeLocaleStorage());
-  }
-  syncDocumentLocale(resolved, mode);
-  return resolved;
-}
-
-export function toggleLocale(): Locale {
-  const next: Locale = currentLocale.value === "zh-CN" ? "en" : "zh-CN";
-  return setLocaleMode(next, true);
-}
-
-export function syncLocaleFromStorage(): void {
-  if (typeof window === "undefined") return;
-  const stored = readStoredLocale(safeLocaleStorage());
-  localeMode.value = stored ?? "system";
-  currentLocale.value = stored ?? browserDetectedLocale();
-  syncDocumentLocale(currentLocale.value, localeMode.value);
-}
-
-export function syncLocaleFromSystem(): void {
-  if (localeMode.value !== "system") return;
-  currentLocale.value = browserDetectedLocale();
-  syncDocumentLocale(currentLocale.value, localeMode.value);
-}
-
-export function t(key: MessageKey, params?: Record<string, string | number>): string {
-  const dict = dictionaries[currentLocale.value] ?? zhCN;
-  return formatMessage(dict[key] ?? zhCN[key], params);
-}
-
-export function tFor(locale: Locale, key: MessageKey, params?: Record<string, string | number>): string {
-  return formatMessage(dictionaries[locale][key], params);
-}
+export const LOCALE_STORAGE_KEY = "qwenpaw_locale_v1";
 
 const backendCodeKeys: Readonly<Record<string, MessageKey>> = {
   operation_in_progress: "backend.operation_in_progress",
@@ -166,9 +88,33 @@ const backendCodeKeys: Readonly<Record<string, MessageKey>> = {
   native_auth_adopted_restart_required: "backend.native_auth_adopted_restart_required",
 };
 
+const i18n = createI18n({
+  storageKey: LOCALE_STORAGE_KEY,
+  dictionaries: { "zh-CN": zhCN, en },
+  backendCodes: backendCodeKeys,
+});
+
+export const {
+  localeMode,
+  currentLocale,
+  setLocaleMode,
+  toggleLocale,
+  syncLocaleFromStorage,
+  syncLocaleFromSystem,
+  syncDocumentLocale,
+} = i18n;
+
+/** 翻译当前语言。键不存在时回退到中文，完全不存在时返回键本身。 */
+export function t(key: MessageKey, params?: Record<string, string | number>): string {
+  return i18n.t(key, params);
+}
+
+/** 翻译指定语言。用于后端消息等不需要跟随当前语言的场景。 */
+export function tFor(locale: Locale, key: MessageKey, params?: Record<string, string | number>): string {
+  return i18n.tFor(locale, key, params);
+}
+
+/** 把后端返回的错误码映射到本地文案。 */
 export function localizeBackendMessage(code: unknown, fallback?: string, locale: Locale = currentLocale.value): string {
-  if (typeof code === "string" && Object.prototype.hasOwnProperty.call(backendCodeKeys, code)) {
-    return tFor(locale, backendCodeKeys[code]);
-  }
-  return fallback || "";
+  return i18n.localizeBackendMessage(code, fallback, locale);
 }

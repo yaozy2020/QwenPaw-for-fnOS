@@ -178,6 +178,7 @@ export const en: Record<MessageKey, string> = {
   "config.uiStyle": "UI Style",
   "config.uiStyleDefault": "Default",
   "config.uiStyleMiuix": "Miuix",
+  "config.uiStyleFnos": "fnOS Native",
   "config.servicePort": "Kernel Loopback Port",
   "config.changePort": "Change Port",
   "config.portNotSyncedTitle": "Status not synced yet; refresh first",

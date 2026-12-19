@@ -176,6 +176,7 @@ export const zhCN = {
   "config.uiStyle": "界面风格",
   "config.uiStyleDefault": "默认",
   "config.uiStyleMiuix": "Miuix",
+  "config.uiStyleFnos": "飞牛原生",
   "config.servicePort": "内核回环端口",
   "config.changePort": "修改端口",
   "config.portNotSyncedTitle": "服务状态尚未同步，请先刷新",
