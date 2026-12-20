@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createPollingLifecycle } from "../src/pollingLifecycle.ts";
+import { createPollingLifecycle } from "fnos-console-ui/polling";
 import { createLogPanel } from "../src/logPanel.ts";
 
 function fakeHost() {
