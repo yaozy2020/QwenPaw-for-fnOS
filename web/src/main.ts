@@ -1,5 +1,11 @@
-import "./style.css";
-import "./styles/miuix.css";
+// 样式分三层：共享层骨架与两套风格层、消费方主题配色、消费方本地差异。
+// 顺序不能改：base.css 提供几何 token 与中性结构，两套风格层在其上覆盖；
+// 本地层必须排在共享层之后，靠"后者胜出"守住原有层叠结果。
+import "fnos-console-ui/css/base.css";
+import "fnos-console-ui/css/fnos.css";
+import "fnos-console-ui/css/miuix.css";
+import "./styles/theme.css";
+import "./styles/local.css";
 import { createApp, reactive, watch } from "vue";
 import App from "./App.vue";
 import { panelKey } from "./panelContext";

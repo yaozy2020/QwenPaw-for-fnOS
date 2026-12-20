@@ -1,0 +1,542 @@
+/* 本地层：只放本项目独有的结构差异。
+共享层已提供等价结果的声明在抽取时删除；颜色一律来自主题层的 var(--*)。 */
+.btn {
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation
+}
+header {
+    padding: 6px 2px
+}
+.brand-info h1 {
+    font-size: var(--fs-title2);
+    font-weight: 700
+}
+html[data-theme="light"]:not([data-ui-style="miuix"]) :is(.brand-icon, .rail-brand-icon) {
+    color: #fff
+}
+.section-nav {
+    gap: 6px;
+    padding: 12px;
+    border-radius: var(--r-md)
+}
+.section-nav a {
+    gap: 12px;
+    min-height: 44px;
+    padding: 0 14px
+}
+.section-nav a svg {
+    width: 19px;
+    height: 19px
+}
+@media (min-width: 769px) {
+    .rail-brand-icon {
+        width: 36px;
+        height: 36px
+    }
+    .rail-brand-name {
+        font-size: var(--fs-title3);
+        letter-spacing: -0.03em
+    }
+    .header-actions .btn-outline,.header-actions #taskCenterButton {
+        min-height: 36px
+    }
+    .header-actions #btnWebConsole {
+        min-height: 36px;
+        padding: 0 16px
+    }
+    .btn-sm {
+        min-height: 30px;
+        padding: 0 12px;
+        border-radius: var(--r-xs)
+    }
+    .btn-xs {
+        min-height: 28px;
+        padding: 0 10px;
+        border-radius: var(--r-xs)
+    }
+}
+.btn-danger {
+    border-color: var(--danger-border);
+    box-shadow: none
+}
+.btn-danger:hover:not(:disabled) {
+    color: #fff
+}
+.btn-sm {
+    min-height: 32px;
+    padding: 0 13px;
+    font-size: var(--fs-footnote1)
+}
+.btn-xs {
+    gap: var(--sp-1);
+    font-size: var(--fs-footnote1)
+}
+.card {
+    border-radius: var(--r-md);
+    padding: var(--sp-5)
+}
+.title-meta {
+    font-family: var(--mono);
+    font-size: var(--fs-caption);
+    font-weight: 400;
+    color: var(--text-muted)
+}
+#configurationFields {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--sp-5)
+}
+@media (min-width: 1150px) {
+    .settings-group .btn-block {
+        width: auto
+    }
+}
+.version-link {
+    min-height: 44px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    text-decoration: underline;
+    text-underline-offset: 4px;
+    cursor: pointer
+}
+.status-summary {
+    gap: 6px;
+    overflow-wrap: anywhere
+}
+.status-head[data-state="degraded"] {
+    color: var(--warning)
+}
+.status-dot {
+    width: 9px;
+    height: 9px;
+    margin-left: 5px
+}
+.stat-value {
+    font-size: var(--fs-title2)
+}
+.stat-label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: var(--sp-2);
+    font-size: var(--fs-footnote1);
+    color: var(--text-sub)
+}
+.card-meta {
+    overflow-wrap: anywhere
+}
+.overview-tools {
+    gap: var(--sp-1);
+    min-width: 0
+}
+.field-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--sp-1)
+}
+.terminal-header {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: var(--sp-3)
+}
+.modal-overlay {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: var(--overlay);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    padding: var(--sp-5);
+    padding-top: calc(40px + env(safe-area-inset-top, 0px));
+    z-index: 99999;
+    opacity: 0;
+    pointer-events: none;
+    visibility: hidden;
+    overflow-y: auto;
+    transition: opacity var(--dur-med) var(--ease-out), visibility var(--dur-med) var(--ease-out)
+}
+.modal-overlay.active {
+    opacity: 1;
+    pointer-events: auto;
+    visibility: visible;
+    transition-property: opacity
+}
+.modal-box {
+    background: var(--card-bg);
+    border: 1px solid var(--card-border);
+    border-radius: var(--r-lg);
+    width: 100%;
+    max-width: 440px;
+    padding: var(--sp-6);
+    box-shadow: var(--shadow-modal);
+    margin-top: var(--sp-5);
+    transform: translateY(-10px);
+    transition: transform var(--dur-med) var(--ease-out);
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-4)
+}
+.modal-overlay.active .modal-box {
+    transform: translateY(0)
+}
+.about-dialog {
+    width: min(640px, calc(100vw - 32px));
+    max-height: calc(100vh - 48px);
+    margin: auto;
+    padding: var(--sp-6);
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+    border: 1px solid var(--card-border);
+    border-radius: var(--r-lg);
+    background: var(--card-bg);
+    color: var(--text-main);
+    box-shadow: var(--shadow-modal)
+}
+.about-dialog::backdrop {
+    background: var(--overlay);
+    overscroll-behavior: contain
+}
+.reset-password-dialog {
+    max-width: 440px
+}
+.reset-password-dialog form {
+    display: grid;
+    gap: var(--sp-4);
+    text-align: start
+}
+.reset-password-dialog::backdrop {
+    overflow: hidden
+}
+.about-close-btn {
+    flex-shrink: 0;
+    min-width: 34px;
+    min-height: 34px;
+    padding: 0;
+    justify-content: center
+}
+.about-actions {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: var(--sp-4)
+}
+#upgradeModal .modal-box {
+    max-width: 680px;
+    width: 95%;
+    padding: var(--sp-5)
+}
+.upgrade-terminal-body {
+    --log-info: var(--terminal-text);
+    --log-warn: #e8b339;
+    --log-error: #ff7875;
+    --log-success: #6abe39;
+    color-scheme: dark
+}
+@media (max-width: 768px) {
+    .rail-brand {
+        display: none
+    }
+    .icon-button {
+        border-color: transparent;
+        background: transparent;
+        color: var(--text-muted);
+        box-shadow: none
+    }
+    .stat {
+        padding: 12px
+    }
+    .stat-value {
+        font-size: var(--fs-title3)
+    }
+    .card {
+        box-shadow: 0 1px 2px rgba(20, 20, 19, 0.03)
+    }
+    .card .btn-danger-ghost {
+        background: transparent;
+        border-color: var(--danger-border);
+        border-radius: var(--r-sm)
+    }
+    .card .btn-primary {
+        border-radius: var(--r-sm)
+    }
+    .card .btn-xs {
+        border-radius: var(--r-sm)
+    }
+    #configurationFields .btn-xs,#version .card-title button {
+        min-height: 44px
+    }
+    .card .icon-button {
+        border-color: transparent;
+        background: transparent;
+        border-radius: var(--r-sm)
+    }
+    .modal-box,.about-dialog {
+        border-radius: var(--r-lg)
+    }
+    .overview-installer {
+        grid-template-columns: minmax(0, 1fr)
+    }
+    .about-dialog {
+        padding: 18px
+    }
+    .card-actions .btn {
+        flex: 1 1 auto
+    }
+    .terminal-header {
+        flex-direction: row;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px 8px
+    }
+    .terminal-header .card-title {
+        font-size: var(--fs-subtitle)
+    }
+    .terminal-header .card-title-left > svg {
+        width: 15px;
+        height: 15px
+    }
+    .modal-overlay {
+        padding: var(--sp-3);
+        padding-top: calc(24px + env(safe-area-inset-top, 0px))
+    }
+    .modal-box {
+        padding: 18px
+    }
+    #upgradeModal .modal-box {
+        width: 100%;
+        max-width: 100%
+    }
+    .btn {
+        min-height: 44px;
+        min-width: 44px
+    }
+    .terminal-controls .btn-sm {
+        min-height: 44px
+    }
+}
+.web-entry-overlay[hidden] {
+    display: none
+}
+.authorized-dir-actions .btn-xs {
+    min-height: 36px
+}
+dialog.modal-overlay {
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    border: 0;
+    color: inherit
+}
+dialog.modal-overlay:not([open]) {
+    display: none
+}
+dialog.modal-overlay::backdrop {
+    background: transparent
+}
+
+/* Miuix 风格下的本项目差异 */
+html[data-ui-style="miuix"] {
+    --r-md: 22px;
+    --r-lg: 26px;
+    --miuix-card-radius: var(--r-md);
+    --miuix-card-padding-block: 20px;
+    --miuix-card-padding-inline: 22px;
+    --miuix-nav-radius: var(--r-md);
+    --miuix-nav-inset: 10px
+}
+html[data-ui-style="miuix"][data-theme="light"] {
+    --bg: #f4f3f0;
+    --card-bg: #fcfbf9;
+    --sidebar-bg: rgba(252, 251, 249, 0.88);
+    --tabbar-bg: rgba(252, 251, 249, 0.88);
+    --card-border: rgba(38, 34, 30, 0.04);
+    --hairline: rgba(38, 34, 30, 0.06);
+    --control-shadow: none;
+    --card-hover: #eae7e1;
+    --nav-hover-bg: rgba(38, 34, 30, 0.04);
+    --brand-icon-bg: rgba(228, 123, 52, 0.11);
+    --brand-icon-border: transparent;
+    --text-main: rgba(38, 34, 30, 0.86);
+    --text-sub: rgba(38, 34, 30, 0.74);
+    --text-muted: rgba(38, 34, 30, 0.66);
+    --divider: rgba(38, 34, 30, 0.055);
+    --token-bg: #f0eee9;
+    --primary: #e47b34;
+    --on-primary: #291505;
+    --primary-hover: #d26b26;
+    --primary-text: #a14b12;
+    --primary-soft: rgba(228, 123, 52, 0.10);
+    --primary-border: rgba(228, 123, 52, 0.24);
+    --success: #207246;
+    --success-bg: rgba(58, 153, 96, 0.10);
+    --warning: #b88228;
+    --warning-bg: rgba(184, 130, 40, 0.10);
+    --warning-border: rgba(184, 130, 40, 0.20);
+    --danger: #c85a53;
+    --danger-text: #b44b45;
+    --danger-bg: rgba(200, 90, 83, 0.09);
+    --danger-border: rgba(200, 90, 83, 0.19);
+    --log-terminal-bg: #f6f5f2;
+    --log-terminal-border: rgba(38, 34, 30, 0.06);
+    --log-terminal-text: rgba(38, 34, 30, 0.72);
+    --log-info: rgba(38, 34, 30, 0.52);
+    --log-warn: #9c6d1d;
+    --log-error: #b44b45;
+    --log-success: #338754;
+    --scrollbar-thumb: rgba(38, 34, 30, 0.15);
+    --overlay: rgba(30, 27, 24, 0.24);
+    --toast-bg: rgba(252, 251, 249, 0.95);
+    --card-shadow: 0 2px 12px rgba(38, 34, 30, 0.03);
+    --shadow-pop: 0 12px 30px rgba(38, 34, 30, 0.08), 0 2px 6px rgba(38, 34, 30, 0.035);
+    --shadow-modal: 0 22px 56px rgba(38, 34, 30, 0.14)
+}
+html[data-ui-style="miuix"][data-theme="dark"] {
+    --bg: #131315;
+    --card-bg: #1e1e21;
+    --sidebar-bg: rgba(30, 30, 33, 0.88);
+    --tabbar-bg: rgba(32, 32, 36, 0.88);
+    --card-border: rgba(242, 239, 235, 0.05);
+    --hairline: rgba(242, 239, 235, 0.07);
+    --control-shadow: none;
+    --card-hover: #313136;
+    --nav-hover-bg: rgba(242, 239, 235, 0.055);
+    --brand-icon-bg: rgba(217, 132, 72, 0.15);
+    --brand-icon-border: transparent;
+    --text-main: rgba(242, 239, 235, 0.86);
+    --text-sub: rgba(242, 239, 235, 0.76);
+    --text-muted: rgba(242, 239, 235, 0.64);
+    --divider: rgba(242, 239, 235, 0.065);
+    --token-bg: #28282c;
+    --primary: #d98448;
+    --primary-hover: #e49156;
+    --primary-text: #e6a678;
+    --primary-soft: rgba(217, 132, 72, 0.14);
+    --primary-border: rgba(217, 132, 72, 0.28);
+    --success: #5cb37a;
+    --success-bg: rgba(92, 179, 122, 0.13);
+    --warning: #cfa452;
+    --warning-bg: rgba(207, 164, 82, 0.13);
+    --warning-border: rgba(207, 164, 82, 0.24);
+    --danger: #cc6661;
+    --danger-text: #de8a85;
+    --danger-bg: rgba(204, 102, 97, 0.13);
+    --danger-border: rgba(222, 138, 133, 0.24);
+    --terminal-bg: #17171a;
+    --terminal-border: rgba(242, 239, 235, 0.07);
+    --scrollbar-thumb: rgba(242, 239, 235, 0.18);
+    --overlay: rgba(0, 0, 0, 0.52);
+    --toast-bg: rgba(40, 40, 44, 0.94);
+    --card-shadow: none;
+    --shadow-pop: 0 12px 30px rgba(0, 0, 0, 0.44);
+    --shadow-modal: 0 22px 58px rgba(0, 0, 0, 0.56)
+}
+html[data-ui-style="miuix"] .section-nav {
+    border-radius: var(--miuix-nav-radius);
+    padding: 12px
+}
+html[data-ui-style="miuix"] .rail-brand {
+    border-bottom-color: var(--divider);
+    padding: 18px 0 16px
+}
+html[data-ui-style="miuix"] .section-nav a {
+    border-radius: 14px
+}
+html[data-ui-style="miuix"] .card {
+    border-radius: var(--miuix-card-radius);
+    padding: var(--miuix-card-padding-block) var(--miuix-card-padding-inline)
+}
+html[data-ui-style="miuix"] .card-title {
+    font-size: 17px;
+    font-weight: 600
+}
+html[data-ui-style="miuix"] .card-title-left > svg {
+    color: var(--text-sub)
+}
+html[data-ui-style="miuix"] .btn-secondary {
+    background: var(--token-bg);
+    border-color: transparent;
+    color: var(--text-main)
+}
+html[data-ui-style="miuix"] .btn-secondary:hover:not(:disabled) {
+    background: var(--card-hover);
+    border-color: transparent
+}
+html[data-ui-style="miuix"] .log-level-btn[aria-pressed="true"] {
+    background: var(--card-bg);
+    color: var(--text-main);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08)
+}
+html[data-ui-style="miuix"][data-theme="dark"] .log-level-btn[aria-pressed="true"] {
+    background: #3a3d44;
+    color: #ffffff;
+    box-shadow: none
+}
+html[data-ui-style="miuix"] .toggle-row input[type="checkbox"] {
+    background: rgba(0, 0, 0, 0.16)
+}
+html[data-ui-style="miuix"][data-theme="dark"] .toggle-row input[type="checkbox"] {
+    background: rgba(255, 255, 255, 0.18)
+}
+html[data-ui-style="miuix"] .toggle-row input[type="checkbox"]::after {
+    background: #ffffff;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18)
+}
+html[data-ui-style="miuix"] .modal-box {
+    border-color: transparent;
+    border-radius: var(--r-lg);
+    padding: 24px
+}
+html[data-ui-style="miuix"] .about-dialog {
+    border-color: transparent;
+    border-radius: var(--r-lg)
+}
+html[data-ui-style="miuix"] .about-close-btn {
+    border-radius: var(--r-full)
+}
+@media (max-width: 768px) {
+    html[data-ui-style="miuix"] {
+        --miuix-card-radius: 20px;
+        --miuix-card-padding-block: 16px;
+        --miuix-card-padding-inline: 16px;
+        --miuix-nav-radius: var(--r-full)
+    }
+    html[data-ui-style="miuix"] .header-actions > button,html[data-ui-style="miuix"] .header-actions > a {
+        min-height: 44px
+    }
+    html[data-ui-style="miuix"] .section-nav {
+        left: max(var(--miuix-nav-inset), env(safe-area-inset-left, 0px));
+        right: max(var(--miuix-nav-inset), env(safe-area-inset-right, 0px));
+        bottom: calc(var(--miuix-nav-inset) + env(safe-area-inset-bottom, 0px));
+        padding: 4px 4px
+    }
+    html[data-ui-style="miuix"] .section-nav a {
+        min-height: 46px;
+        padding: 2px 2px;
+        border-radius: var(--miuix-nav-radius);
+        font-size: 11px
+    }
+    html[data-ui-style="miuix"] .section-nav a > span {
+        max-width: 100%;
+        overflow-wrap: break-word
+    }
+    html[data-ui-style="miuix"] .modal-overlay {
+        align-items: flex-end;
+        padding: 12px;
+        padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px))
+    }
+    html[data-ui-style="miuix"] .modal-box {
+        margin-top: 0;
+        border-radius: 26px
+    }
+}

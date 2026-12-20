@@ -1,0 +1,243 @@
+/* QwenPaw 控制台主题层。
+   颜色与品牌调色板全部在这里定义；共享层 css/*.css 只消费 var(--*)，不含颜色字面量。
+   每个 token 组合（深/浅 × Miuix/飞牛原生）都必须定义契约里的 required 项。 */
+
+/* 1. 飞牛原生风格 · 暗夜模式 */
+html[data-ui-style="fnos"][data-theme="dark"] {
+  --bg: #141518;
+  --card-bg: #1e2024;
+  --sidebar-bg: #1e2024;
+  --tabbar-bg: rgba(30, 32, 36, 0.96);
+  --card-border: rgba(255, 255, 255, 0.11);
+  --hairline: rgba(255, 255, 255, 0.10);
+  --card-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --control-shadow: 0 1px 2px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --card-hover: #2a2a2a;
+  --nav-hover-bg: rgba(255, 255, 255, 0.06);
+  --brand-icon-bg: linear-gradient(145deg, rgba(255, 157, 77, 0.24), rgba(255, 127, 22, 0.10));
+  --brand-icon-border: rgba(255, 157, 77, 0.36);
+  --text-main: rgba(255, 255, 255, 0.90);
+  --text-sub: rgba(255, 255, 255, 0.66);
+  --text-muted: #a3aab5;
+  --divider: rgba(255, 255, 255, 0.08);
+  --token-bg: #272a30;
+  --primary: #ff974c;
+  --on-primary: #281608;
+  --primary-hover: #ff7f16;
+  --primary-text: #ffb980;
+  --primary-soft: rgba(255, 157, 77, 0.16);
+  --primary-border: rgba(255, 157, 77, 0.40);
+  --success: #62dca6;
+  --success-bg: rgba(49, 191, 134, 0.14);
+  --warning: #e8b339;
+  --warning-bg: #2b2111;
+  --warning-border: #594214;
+  --danger: #dc4446;
+  --on-danger: #ffffff;
+  --danger-text: #ff7875;
+  --danger-bg: rgba(220, 68, 70, 0.16);
+  --danger-border: rgba(255, 120, 117, 0.28);
+  --terminal-bg: #141414;
+  --terminal-border: rgba(255, 255, 255, 0.10);
+  --terminal-text: rgba(255, 255, 255, 0.85);
+  --terminal-inset-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.45);
+  --scrollbar-thumb: rgba(255, 255, 255, 0.22);
+  --overlay: rgba(0, 0, 0, 0.62);
+  --toast-bg: rgba(36, 36, 36, 0.90);
+  --card-shadow: 0 2px 10px rgba(0, 0, 0, 0.24), 0 0.5px 1px rgba(0, 0, 0, 0.20);
+  --card-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.22);
+  --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.48);
+  --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.56);
+  --auth-frame-bg: #0f1013;
+  --icon-highlight: rgba(255, 157, 77, 0.16);
+  --log-info: #a6a6a6;
+  --log-warn: #e8b339;
+  --log-error: #ff7875;
+  --log-success: #6abe39;
+  --log-terminal-bg: #141414;
+  --log-terminal-border: rgba(255, 255, 255, 0.10);
+  --log-terminal-text: rgba(255, 255, 255, 0.85);
+  color-scheme: dark;
+}
+
+/* 2. 飞牛原生风格 · 白天模式 */
+html[data-ui-style="fnos"][data-theme="light"] {
+  --bg: #f6f7f9;
+  --card-bg: #fff;
+  --sidebar-bg: #fff;
+  --tabbar-bg: rgba(255, 255, 255, 0.97);
+  --card-border: #e2e5ea;
+  --hairline: #e6e8ec;
+  --card-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.72);
+  --control-shadow: 0 1px 1px rgba(20, 20, 19, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.70);
+  --card-hover: #f1f3f6;
+  --nav-hover-bg: #f6f7f9;
+  --brand-icon-bg: linear-gradient(145deg, #ff933c, #f46212);
+  --brand-icon-border: transparent;
+  --text-main: #202329;
+  --text-sub: #4e5663;
+  --text-muted: #646d79;
+  --divider: #e9ebee;
+  --token-bg: #f7f8fa;
+  --primary: #c44908;
+  --on-primary: #fff;
+  --primary-hover: #ac3a05;
+  --primary-text: #b94405;
+  --primary-soft: #fff0e5;
+  --primary-border: #ffb582;
+  --success: #13754d;
+  --success-bg: #e5f7ef;
+  --warning: #915908;
+  --warning-bg: rgba(250, 173, 20, 0.12);
+  --warning-border: rgba(212, 136, 6, 0.26);
+  --danger: #c53334;
+  --on-danger: #fff;
+  --danger-text: #bb3035;
+  --danger-bg: rgba(255, 77, 79, 0.09);
+  --danger-border: rgba(255, 77, 79, 0.22);
+  --terminal-bg: #1a1a1a;
+  --terminal-border: rgba(20, 20, 19, 0.14);
+  --terminal-text: #e6e4e0;
+  --terminal-inset-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35);
+  --scrollbar-thumb: rgba(20, 20, 19, 0.20);
+  --overlay: rgba(20, 20, 19, 0.36);
+  --toast-bg: rgba(250, 249, 246, 0.94);
+  --card-shadow: 0 2px 5px rgba(24, 34, 52, 0.035);
+  --card-shadow-sm: 0 1px 2px rgba(24, 34, 52, 0.05);
+  --shadow-pop: 0 10px 28px rgba(20, 20, 19, 0.12), 0 1px 3px rgba(20, 20, 19, 0.06);
+  --shadow-modal: 0 24px 64px rgba(20, 20, 19, 0.18);
+  --auth-frame-bg: #f1f2f4;
+  --icon-highlight: rgba(255, 147, 60, 0.14);
+  --log-info: #6e6353;
+  --log-warn: #ad6800;
+  --log-error: #cf1322;
+  --log-success: #389e0d;
+  --log-terminal-bg: #fcfbf8;
+  --log-terminal-border: rgba(20, 20, 19, 0.08);
+  --log-terminal-text: #5c5346;
+  color-scheme: light;
+}
+
+/* 3. Miuix 风格专属 token。
+   共享层 miuix.css 消费这些值表达分段控件与开关的观感；
+   飞牛原生风格不使用它们，但契约要求每个组合都定义。 */
+:root {
+  --miuix-segment-active-bg: var(--primary-soft);
+  --miuix-segment-active-fg: var(--primary-text);
+  --miuix-segment-active-shadow: var(--control-shadow);
+  --miuix-switch-knob: #ffffff;
+  --miuix-switch-knob-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
+  --miuix-switch-off: rgba(120, 120, 128, 0.32);
+}
+
+/* 4. Miuix 风格配色：柔和品牌橙、无描边大圆角卡片。
+   几何 token 由共享层 css/miuix.css 提供，这里只给颜色。 */
+html[data-ui-style="miuix"][data-theme="light"] {
+  --bg: #f4f3f0;
+  --card-bg: #fcfbf9;
+  --sidebar-bg: rgba(252, 251, 249, 0.88);
+  --tabbar-bg: rgba(252, 251, 249, 0.88);
+  --card-border: rgba(38, 34, 30, 0.04);
+  --hairline: rgba(38, 34, 30, 0.06);
+  --control-shadow: none;
+  --card-hover: #eae7e1;
+  --nav-hover-bg: rgba(38, 34, 30, 0.04);
+  --brand-icon-bg: rgba(228, 123, 52, 0.11);
+  --brand-icon-border: transparent;
+  --text-main: rgba(38, 34, 30, 0.86);
+  --text-sub: rgba(38, 34, 30, 0.74);
+  --text-muted: rgba(38, 34, 30, 0.66);
+  --divider: rgba(38, 34, 30, 0.055);
+  --token-bg: #f0eee9;
+  --primary: #e47b34;
+  --on-primary: #291505;
+  --primary-hover: #d26b26;
+  --primary-text: #a14b12;
+  --primary-soft: rgba(228, 123, 52, 0.10);
+  --primary-border: rgba(228, 123, 52, 0.24);
+  --success: #207246;
+  --success-bg: rgba(58, 153, 96, 0.10);
+  --warning: #b88228;
+  --warning-bg: rgba(184, 130, 40, 0.10);
+  --warning-border: rgba(184, 130, 40, 0.20);
+  --danger: #c85a53;
+  --on-danger: #ffffff;
+  --danger-text: #b44b45;
+  --danger-bg: rgba(200, 90, 83, 0.09);
+  --danger-border: rgba(200, 90, 83, 0.19);
+  --terminal-bg: #1a1a1a;
+  --terminal-border: rgba(20, 20, 19, 0.14);
+  --terminal-text: #e6e4e0;
+  --terminal-inset-shadow: inset 0 2px 10px rgba(0, 0, 0, 0.24);
+  --log-terminal-bg: #f6f5f2;
+  --log-terminal-border: rgba(38, 34, 30, 0.06);
+  --log-terminal-text: rgba(38, 34, 30, 0.72);
+  --log-info: rgba(38, 34, 30, 0.52);
+  --log-warn: #9c6d1d;
+  --log-error: #b44b45;
+  --log-success: #338754;
+  --scrollbar-thumb: rgba(38, 34, 30, 0.15);
+  --overlay: rgba(30, 27, 24, 0.24);
+  --toast-bg: rgba(252, 251, 249, 0.95);
+  --card-shadow: 0 2px 12px rgba(38, 34, 30, 0.03);
+  --card-shadow-sm: 0 1px 3px rgba(38, 34, 30, 0.04);
+  --shadow-pop: 0 12px 30px rgba(38, 34, 30, 0.08), 0 2px 6px rgba(38, 34, 30, 0.035);
+  --shadow-modal: 0 22px 56px rgba(38, 34, 30, 0.14);
+  --auth-frame-bg: #eeece8;
+  --icon-highlight: rgba(228, 123, 52, 0.12);
+}
+
+html[data-ui-style="miuix"][data-theme="dark"] {
+  --bg: #131315;
+  --card-bg: #1e1e21;
+  --sidebar-bg: rgba(30, 30, 33, 0.88);
+  --tabbar-bg: rgba(32, 32, 36, 0.88);
+  --card-border: rgba(242, 239, 235, 0.05);
+  --hairline: rgba(242, 239, 235, 0.07);
+  --control-shadow: none;
+  --card-hover: #313136;
+  --nav-hover-bg: rgba(242, 239, 235, 0.055);
+  --brand-icon-bg: rgba(217, 132, 72, 0.15);
+  --brand-icon-border: transparent;
+  --text-main: rgba(242, 239, 235, 0.86);
+  --text-sub: rgba(242, 239, 235, 0.76);
+  --text-muted: rgba(242, 239, 235, 0.64);
+  --divider: rgba(242, 239, 235, 0.065);
+  --token-bg: #28282c;
+  --primary: #d98448;
+  --on-primary: #ffffff;
+  --primary-hover: #e49156;
+  --primary-text: #e6a678;
+  --primary-soft: rgba(217, 132, 72, 0.14);
+  --primary-border: rgba(217, 132, 72, 0.28);
+  --success: #5cb37a;
+  --success-bg: rgba(92, 179, 122, 0.13);
+  --warning: #cfa452;
+  --warning-bg: rgba(207, 164, 82, 0.13);
+  --warning-border: rgba(207, 164, 82, 0.24);
+  --danger: #cc6661;
+  --on-danger: #ffffff;
+  --danger-text: #de8a85;
+  --danger-bg: rgba(204, 102, 97, 0.13);
+  --danger-border: rgba(222, 138, 133, 0.24);
+  --terminal-bg: #17171a;
+  --terminal-border: rgba(242, 239, 235, 0.07);
+  --terminal-text: rgba(255, 255, 255, 0.85);
+  --terminal-inset-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.45);
+  --scrollbar-thumb: rgba(242, 239, 235, 0.18);
+  --overlay: rgba(0, 0, 0, 0.52);
+  --toast-bg: rgba(40, 40, 44, 0.94);
+  --card-shadow: none;
+  --card-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.20);
+  --shadow-pop: 0 12px 30px rgba(0, 0, 0, 0.44);
+  --shadow-modal: 0 22px 58px rgba(0, 0, 0, 0.56);
+  --auth-frame-bg: #0f0f11;
+  --icon-highlight: rgba(217, 132, 72, 0.14);
+  --log-info: #a6a6a6;
+  --log-warn: #e8b339;
+  --log-error: #ff7875;
+  --log-success: #6abe39;
+  --log-terminal-bg: #17171a;
+  --log-terminal-border: rgba(242, 239, 235, 0.07);
+  --log-terminal-text: rgba(242, 239, 235, 0.85);
+}
