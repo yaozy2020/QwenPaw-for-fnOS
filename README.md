@@ -222,6 +222,24 @@ FPK_MODE=debug bash build.sh
 
 `manifest` 是 FPK 版本来源；Cargo 可保留 SemVer 预发布后缀，由版本脚本核对主干与锁文件。fnpack 从官方来源下载并校验固定摘要；当前已核验 1.3.4，新版本未录入摘要前拒绝执行，工具记录写在 `.fpk.fnpack.json`。
 
+### 控制台样式
+
+管理页样式分三层：`web/src/styles/theme.css` 是配色与组件几何 token，
+`web/src/styles/local.css` 是本项目独有的结构差异，骨架与两套风格层来自
+[`fnos-console-ui`](https://github.com/yaozy2020/fnos-console-ui)（依赖钉在 tarball 上）。
+
+- 加载顺序不能改：`共享层 → theme.css → local.css`。共享层收编了
+  `.card-title` / `.btn-sm` / `.btn-xs` 等双方共用的类，本地层必须排在共享层之后，
+  否则这些类的取值会被共享层盖掉。
+- 改样式后的验收标准是**计算样式对比为零差异**：12 个「风格 × 深浅主题 × 视口」
+  组合下逐元素比对全部计算样式与盒模型，改造前后必须 0 处差异。工具是共享层的
+  `tools/compare-computed-styles.mjs`，用法见它的 README。
+- 抽取本地层时，参照版本必须是**改造前钉住的那个共享层版本**，不能用最新版：
+  共享层后来新增的同名选择器在改造前并不存在，拿最新版做参照会把原本生效的
+  本地声明当成死规则删掉。
+- 共享层里的 `Mx*` 组件按第三版设计稿写成，与当前界面不同构，本项目不使用；
+  统一的是骨架类名与几何 token。
+
 ### 本机签名
 
 私钥 `developer.key` 保存在仓库外、仅当前用户可读写，**不得进入仓库、GitHub Secrets、Actions、Issue、聊天、截图或 FPK**。公钥证书可以公开；私钥泄露须注销重签。
