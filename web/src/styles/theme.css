@@ -132,6 +132,18 @@ html[data-ui-style="fnos"][data-theme="light"] {
 
 /* 4. Miuix 风格配色：柔和品牌橙、无描边大圆角卡片。
    几何 token 由共享层 css/miuix.css 提供，这里只给颜色。 */
+/* Miuix 风格的按钮尺寸档：本项目走紧凑尺寸档。
+   共享层的 Miuix 风格层也定义这些类，取值走 token 由这里决定。 */
+html[data-ui-style="miuix"][data-theme] {
+  --miuix-btn-sm-h: 34px;
+  --miuix-btn-sm-radius: 12px;
+  --miuix-btn-xs-h: 30px;
+  --miuix-btn-xs-pad: 12px;
+  --miuix-btn-xs-radius: var(--r-full);
+  --miuix-btn-block-h: 44px;
+  --miuix-btn-block-radius: 14px;
+}
+
 html[data-ui-style="miuix"][data-theme="light"] {
   --bg: #f4f3f0;
   --card-bg: #fcfbf9;

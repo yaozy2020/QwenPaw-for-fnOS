@@ -460,6 +460,21 @@ html[data-ui-style="miuix"] .card-title {
     font-size: 17px;
     font-weight: 600
 }
+/* Miuix 风格的按钮尺寸档：本项目走紧凑尺寸档。
+   共享层只给兜底值（:where() 降特异性），具体尺寸由应用层定义。 */
+html[data-ui-style="miuix"] .btn-sm {
+  min-height: 34px;
+  border-radius: 12px;
+}
+html[data-ui-style="miuix"] .btn-xs {
+  min-height: 30px;
+  padding: 0 12px;
+  border-radius: var(--r-full);
+}
+html[data-ui-style="miuix"] .btn-block {
+  min-height: 44px;
+  border-radius: 14px;
+}
 html[data-ui-style="miuix"] .card-title-left > svg {
     color: var(--text-sub)
 }
