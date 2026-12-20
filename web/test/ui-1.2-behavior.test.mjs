@@ -1636,6 +1636,17 @@ browserTest("uninstalled overview provides the first-run guide and homepage inst
   assert.equal(state.posts.filter(post => post.path === "kernel/install").length, 1);
 });
 
+browserTest("first-run guide matches the homepage install button instead of a second flow", async t => {
+  const { page } = await fixture(t, { viewport: { width: 390, height: 844 } });
+  await page.goto(origin + prefix);
+  await expect(page.locator("#overviewInstaller")).toBeVisible();
+  await expect(page.locator("#overviewInstallButton")).toHaveText("开始安装");
+  const steps = page.locator("#overviewGuide li");
+  await expect(steps).toHaveCount(3);
+  await expect(steps.first()).toContainText("开始安装");
+  await expect(steps.first()).not.toContainText("检查更新");
+});
+
 browserTest("running overview provides direct console access and hides installation actions", async t => {
   const { page } = await fixture(t, { status: {
     success: true, installed: true, running: true, pid: 421,

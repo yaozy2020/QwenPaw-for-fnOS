@@ -75,7 +75,7 @@ export const zhCN = {
   "overview.restartService": "重启服务",
   "overview.stopService": "停止服务",
   "overview.firstUse": "首次使用",
-  "overview.guideStep1": "在「部署版本」点击「检查更新」，选择目标版本并安装",
+  "overview.guideStep1": "确认目标版本后点击上方「开始安装」（默认推荐版本）",
   "overview.guideStep2": "等待下载依赖、安装内核与启动检查完成",
   "overview.guideStep3": "点击「进入 Web 对话」开始使用",
 

@@ -77,7 +77,7 @@ export const en: Record<MessageKey, string> = {
   "overview.restartService": "Restart",
   "overview.stopService": "Stop",
   "overview.firstUse": "Getting Started",
-  "overview.guideStep1": "Click Check Updates in Deployment, choose a target version, and install",
+  "overview.guideStep1": "Confirm the target version and click Install above (recommended by default)",
   "overview.guideStep2": "Wait for dependency download, kernel installation, and startup checks",
   "overview.guideStep3": "Click Open Web Chat to start using QwenPaw",
 
