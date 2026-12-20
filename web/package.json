@@ -21,7 +21,7 @@
   },
   "dependencies": {
     "@trimjs/web-app": "0.5.0",
-    "fnos-console-ui": "https://codeload.github.com/yaozy2020/fnos-console-ui/tar.gz/a7afa19",
+    "fnos-console-ui": "https://codeload.github.com/yaozy2020/fnos-console-ui/tar.gz/095bf38",
     "vue": "3.5.47",
     "vue-router": "5.4.0"
   }
