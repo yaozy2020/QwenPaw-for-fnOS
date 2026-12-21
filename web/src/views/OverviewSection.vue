@@ -56,7 +56,7 @@ async function refreshDashboard() {
         </div>
       </div>
       <div class="installer-actions">
-        <button type="button" class="btn-primary" id="overviewInstallButton" :disabled="!target || !status.reachable || !!status.recovery || panel.settings.mirror.saving" @click="panel.checkOrUpgrade()">{{ t('overview.startInstall') }}</button>
+        <a class="btn btn-outline" id="overviewGoInstall" href="#version">{{ t('overview.goInstall') }}</a>
       </div>
       <p class="card-note">{{ t('overview.changeTargetNote') }}</p>
     </div>

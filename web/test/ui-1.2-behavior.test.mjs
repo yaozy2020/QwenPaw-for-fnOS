@@ -446,13 +446,14 @@ browserTest("empty version responses never create selectable ghost cards or pin 
   await expect(page.locator("#btnUpgradeAction")).toBeEnabled();
 });
 
-browserTest("without a listed recommendation both install actions require an explicit pick", async t => {
+browserTest("without a listed recommendation the version management install requires an explicit pick", async t => {
   const { page, state } = await fixture(t, { viewport: desktop, versions: {
     success: true, latest_stable: "9.0.0", recommended_version: "8.0.0", versions: [{ version: "9.0.0", is_beta: false }],
   } });
   await page.goto(origin + prefix + "#version");
   await expect(page.locator("#versionSourceStatus")).toContainText("当前下载源未列出本安装包带有适配补丁的版本");
-  await expect(page.locator("#overviewInstallButton")).toBeDisabled();
+  // 安装动作只在常驻的版本管理卡里；初装引导不再自带安装按钮。
+  await expect(page.locator("#overviewInstallButton")).toHaveCount(0);
   await expect(page.locator("#btnUpgradeAction")).toBeDisabled();
   await pickVersion(page, "9.0.0");
   await page.locator("#btnUpgradeAction").click();
@@ -1612,15 +1613,15 @@ browserTest("brand title and header navigation remain readable at 200 percent te
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
 });
 
-browserTest("uninstalled overview provides the first-run guide and homepage installer", async t => {
+browserTest("uninstalled overview provides the first-run guide pointing to deployment install", async t => {
   const { page, state } = await fixture(t, { viewport: { width: 390, height: 844 } });
   await page.goto(origin + prefix);
   await expect(page.locator("#statusCardMount .status-description")).toHaveText("先安装 QwenPaw 内核，即可开始使用 AI 对话。");
   await expect(page.locator("#btnWebConsole")).toHaveAttribute("href", "#version");
-  await expect(page.locator("#webConsoleText")).toHaveText("安装并开始使用");
+  await expect(page.locator("#webConsoleText")).toHaveText("前往安装");
   await expect(page.locator("#webConsoleMobileText")).toHaveText("安装");
   await expect(page.locator("#webConsoleMobileText")).toBeVisible();
-  await expect(page.locator("#btnWebConsole")).toHaveAttribute("aria-label", "安装并开始使用");
+  await expect(page.locator("#btnWebConsole")).toHaveAttribute("aria-label", "前往安装");
   await expect(page.locator("#statusCheckedAt")).toContainText("最近同步");
   await expect(page.locator("#overviewAuth")).toHaveText("无法确认");
   await expect(page.locator(".stat-grid")).toBeHidden();
@@ -1630,21 +1631,30 @@ browserTest("uninstalled overview provides the first-run guide and homepage inst
   await expect(page.locator("#overviewInstaller")).toBeVisible();
   await expect(page.locator("#overviewInstallVersion")).toHaveText("v2.0.0 · 随包适配补丁");
   await expect(page.locator("#releaseNotesDialog")).toHaveCount(0);
-  await page.locator("#overviewInstallButton").click();
+  await expect(page.locator("#overviewInstallButton")).toHaveCount(0);
+  await expect(page.locator("#overviewGoInstall")).toBeVisible();
+  await expect(page.locator("#btnUpgradeAction")).toBeVisible();
+  await page.locator("#btnUpgradeAction").click();
   await page.locator("#modalConfirmBtn").click();
   await expect(page.locator("#upgradeModal")).toHaveClass(/active/);
   assert.equal(state.posts.filter(post => post.path === "kernel/install").length, 1);
 });
 
-browserTest("first-run guide matches the homepage install button instead of a second flow", async t => {
+browserTest("first-run guide describes the deployment install flow and stays out of version management", async t => {
   const { page } = await fixture(t, { viewport: { width: 390, height: 844 } });
   await page.goto(origin + prefix);
   await expect(page.locator("#overviewInstaller")).toBeVisible();
-  await expect(page.locator("#overviewInstallButton")).toHaveText("开始安装");
+  await expect(page.locator("#overviewInstallButton")).toHaveCount(0);
+  await expect(page.locator("#overviewGoInstall")).toHaveAttribute("href", "#version");
+  // 版本管理卡保持完整：选版本与安装按钮都在，首装不特殊处理。
+  await expect(page.locator("#btnUpgradeAction")).toBeVisible();
+  await expect(page.locator("#kernelInstallTip")).toContainText("安装内核");
   const steps = page.locator("#overviewGuide li");
   await expect(steps).toHaveCount(3);
-  await expect(steps.first()).toContainText("开始安装");
-  await expect(steps.first()).not.toContainText("检查更新");
+  await expect(steps.first()).toContainText("部署版本");
+  await expect(steps.nth(1)).toContainText("安装内核");
+  await page.locator("#overviewGoInstall").click();
+  await expect(page.locator("#version")).toBeFocused();
 });
 
 browserTest("running overview provides direct console access and hides installation actions", async t => {
