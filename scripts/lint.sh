@@ -48,6 +48,14 @@ else
     fail=1
 fi
 
+echo "  [gate] 端口监听地址检查（代码不自动监听 IPv6）..."
+if python3 "$ROOT/scripts/check-listen-addresses.py" --check; then
+    echo "  [  OK ] 端口监听地址检查通过"
+else
+    echo "  [FAIL] 端口监听地址检查失败"
+    fail=1
+fi
+
 shellcheck_hash_valid() {
     [ -f "$1" ] || return 1
     local actual
