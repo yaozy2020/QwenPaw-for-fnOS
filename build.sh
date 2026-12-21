@@ -121,11 +121,15 @@ fi
 if [ ! -x "$PROJ_DIR/web/node_modules/.bin/vite" ]; then
   echo "  vite 未安装,执行 npm ci ..."
   NPM_REGISTRY="${NPM_REGISTRY:-${NPM_CONFIG_REGISTRY:-https://registry.npmmirror.com}}"
+  npm_ci_log="$PACK_WORK/npm-ci.log"
+  npm_ci_rc=0
   (cd "$PROJ_DIR/web" && env PATH="$(dirname "$NODE_BIN"):$PATH" \
-    npm ci --registry="$NPM_REGISTRY" --no-audit --no-fund 2>&1 | tail -20) || {
-    echo -e "${RED}ERROR: npm ci 失败${NC}"
+    npm ci --registry="$NPM_REGISTRY" --no-audit --no-fund >"$npm_ci_log" 2>&1) || npm_ci_rc=$?
+  tail -20 "$npm_ci_log"
+  if [ "$npm_ci_rc" -ne 0 ]; then
+    echo -e "${RED}ERROR: npm ci 失败（退出码 ${npm_ci_rc}）${NC}"
     exit 1
-  }
+  fi
 fi
 GIT_SHA="$(git -C "$PROJ_DIR" rev-parse --short HEAD 2>/dev/null || echo "${SOURCE_COMMIT:-unknown}")"
 BUILD_ID="v${VERSION}+${GIT_SHA}"

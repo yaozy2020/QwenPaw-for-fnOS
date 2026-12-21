@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import vm from "node:vm";
 import {
   THEME_STORAGE_KEY,
   UI_STYLE_STORAGE_KEY,
@@ -109,6 +111,81 @@ test("theme: uiStyle defaults to Miuix, persists both styles, and resolves Miuix
   };
   assert.equal(readUiStyle(blocked), "miuix");
   assert.doesNotThrow(() => writeUiStyle("miuix", blocked));
+});
+
+function runHeadThemeScript(html, { storedTheme, storedStyle, systemDark }) {
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)?.[1];
+  assert.ok(script, "inline head script exists");
+  const attrs = {};
+  let metaColor = "";
+  const storage = memoryStorage({
+    ...(storedTheme === null ? {} : { [THEME_STORAGE_KEY]: storedTheme }),
+    ...(storedStyle === null ? {} : { [UI_STYLE_STORAGE_KEY]: storedStyle }),
+  });
+  const sandbox = {
+    localStorage: storage,
+    document: {
+      documentElement: { setAttribute: (key, value) => { attrs[key] = String(value); } },
+      querySelector: () => ({ setAttribute: (_, value) => { metaColor = String(value); } }),
+      title: "",
+    },
+    window: { matchMedia: () => ({ matches: systemDark }) },
+    navigator: { languages: ["zh-CN"], language: "zh-CN" },
+  };
+  vm.runInNewContext(script, sandbox);
+  return { attrs, metaColor, storage };
+}
+
+test("theme: pre-bundle index head script matches runtime theme and CSS-gated uiStyle tokens", async () => {
+  const html = await readFile(new URL("../src/index.html", import.meta.url), "utf8");
+  for (const storedStyle of [null, "miuix", "fnos", "default", "unknown"]) {
+    for (const storedTheme of [null, "light", "dark"]) {
+      for (const systemDark of [false, true]) {
+        const { attrs, metaColor, storage } = runHeadThemeScript(html, { storedTheme, storedStyle, systemDark });
+        const expectedStyle = readUiStyle(storage);
+        const expectedTheme = resolveTheme(readThemeMode(storage), systemDark);
+        assert.equal(attrs["data-ui-style"], expectedStyle, `storedStyle=${storedStyle}`);
+        assert.ok(attrs["data-ui-style"] === "miuix" || attrs["data-ui-style"] === "fnos");
+        assert.equal(attrs["data-theme"], expectedTheme);
+        assert.equal(metaColor, themeColorFor(expectedTheme, expectedStyle));
+      }
+    }
+  }
+});
+
+test("theme: pre-bundle auth-callback script matches runtime theme and style tokens", async () => {
+  const html = await readFile(new URL("../src/auth-callback.html", import.meta.url), "utf8");
+  const source = html.match(/<script>([\s\S]*?)<\/script>/)?.[1];
+  assert.ok(source);
+  for (const storedStyle of [null, "miuix", "fnos", "default", "unknown"]) {
+    for (const systemDark of [false, true]) {
+      const attrs = {};
+      let metaColor = "";
+      const storage = memoryStorage(storedStyle === null ? {} : { [UI_STYLE_STORAGE_KEY]: storedStyle });
+      const documentElement = { setAttribute: (key, value) => { attrs[key] = String(value); }, lang: "" };
+      const elements = Object.fromEntries(
+        ["title", "message", "path", "close"].map(id => [id, { textContent: "", hidden: true, addEventListener() {} }]),
+      );
+      const win = {
+        localStorage: storage,
+        location: { search: "?status=error&error=access_denied", origin: "https://nas.example" },
+        matchMedia: () => ({ matches: systemDark, addEventListener() {} }),
+        addEventListener() {},
+        navigator: { language: "zh-CN" },
+      };
+      const doc = {
+        documentElement,
+        querySelector: () => ({ setAttribute: (_, value) => { metaColor = String(value); } }),
+        getElementById: id => elements[id],
+        title: "",
+      };
+      new Function("window", "document", "location", source)(win, doc, win.location);
+      const expectedStyle = readUiStyle(storage);
+      assert.equal(attrs["data-ui-style"], expectedStyle, `storedStyle=${storedStyle}`);
+      assert.ok(attrs["data-ui-style"] === "miuix" || attrs["data-ui-style"] === "fnos");
+      assert.equal(metaColor, themeColorFor(attrs["data-theme"], attrs["data-ui-style"]));
+    }
+  }
 });
 
 test("i18n: locale detection, storage precedence, and interpolation", () => {

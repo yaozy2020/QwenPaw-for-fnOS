@@ -49,7 +49,7 @@ else
 fi
 
 echo "  [gate] 端口监听地址检查（代码不自动监听 IPv6）..."
-if python3 "$ROOT/scripts/check-listen-addresses.py" --check; then
+if python3 -B "$ROOT/scripts/check-listen-addresses.py" --check; then
     echo "  [  OK ] 端口监听地址检查通过"
 else
     echo "  [FAIL] 端口监听地址检查失败"
@@ -89,8 +89,8 @@ if [ -z "$SC_BIN" ]; then
     if ! shellcheck_hash_valid "$SC_BIN"; then
         echo "  [FAIL] shellcheck SHA256 校验失败，禁止进入门禁执行"
         SC_BIN=""
-    else
-        chmod +x "$SC_BIN"
+    elif [ ! -x "$SC_BIN" ]; then
+        chmod +x "$SC_BIN" || echo "  [WARN] 无法设置缓存 shellcheck 执行位"
     fi
 fi
 if [ -n "$SC_BIN" ] && [ -x "$SC_BIN" ]; then

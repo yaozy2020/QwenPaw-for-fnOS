@@ -52,12 +52,12 @@
   var media = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
   function applyTheme() {
     var themeMode = "system";
-    var uiStyle = "default";
+    var uiStyle = "miuix";
     try {
       var savedTheme = storage && typeof storage.getItem === "function" ? storage.getItem("qwenpaw_theme_v2") : null;
       if (savedTheme === "light" || savedTheme === "dark") themeMode = savedTheme;
       var savedStyle = storage && typeof storage.getItem === "function" ? storage.getItem("qwenpaw_ui_style_v1") : null;
-      if (savedStyle === "miuix") uiStyle = "miuix";
+      if (savedStyle === "fnos" || savedStyle === "default") uiStyle = "fnos";
     } catch (_) {}
     var resolvedTheme = themeMode === "system" ? (media && media.matches ? "dark" : "light") : themeMode;
     if (document.documentElement && typeof document.documentElement.setAttribute === "function") {
