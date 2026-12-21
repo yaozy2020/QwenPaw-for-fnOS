@@ -1,6 +1,6 @@
 # QwenPaw for fnOS
 
-[![Version](https://img.shields.io/badge/version-1.8.0-blue)](https://github.com/yaozy2020/QwenPaw-for-fnOS)
+[![Version](https://img.shields.io/badge/version-1.8.1-blue)](https://github.com/yaozy2020/QwenPaw-for-fnOS)
 [![License](https://img.shields.io/badge/license-Apache%202.0-green)](LICENSE)
 [![fnOS](https://img.shields.io/badge/fnOS-%E2%89%A5%201.2.1200-orange)](https://www.fnnas.com/)
 
@@ -78,6 +78,13 @@ WebSocket 代理当前返回 `501`；HTTP、原生鉴权与 SSE 按现有入口�
 ## 当前版本与兼容范围
 
 **1.8.0 已上架**（2026-12-19 确认）。实际可安装版本以应用中心为准。
+
+### 1.8.1 更新日志（开发中，未发布）
+
+- **控制台**：主题、界面风格、多语言与轮询逻辑接入共享层。界面风格可选「Miuix」或「飞牛原生」（原「默认」风格对应「飞牛原生」），并修复冷启动首屏短暂缺少主题配色的闪烁问题。
+- **首装引导**：初装引导与常驻版本管理分开，概览引导卡提供「去部署版本安装」跳转，安装内核统一在「部署版本」卡执行。
+
+**升级提示**：需要 fnOS **1.2.1200 或更高版本**。本次升级保留当前内核版本、已选下载源和登录方式，不再执行 1.8.0 的一次性切换下载源。
 
 ### 1.8.0 更新日志
 
@@ -248,7 +255,7 @@ FPK_MODE=debug bash build.sh
 # 本机引用路径，不输出或上传私钥内容
 FNPACK_KEY=/path/to/private/developer.key \
 FNPACK_CERT=/path/to/developer.crt \
-FPK_MODE=signed FPK_OUT="$PWD/build/candidates/1.8.0-signed" bash build.sh
+FPK_MODE=signed FPK_OUT="$PWD/build/candidates/1.8.1-signed" bash build.sh
 ```
 
 正式包须核对物料、签名及相应真机安装/升级/卸载范围。连续签名的整包摘要可能不同，应检查应用内容和签名有效性，不强求签名包字节相同。

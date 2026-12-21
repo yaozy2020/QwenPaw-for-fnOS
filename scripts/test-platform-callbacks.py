@@ -32,6 +32,13 @@ CALLBACKS = {
 }
 TERMINAL_PHASES = {"done", "failed"}
 TENCENT_MIRROR = "https://mirrors.cloud.tencent.com/pypi/simple"
+SAVED_ALIYUN_MIRROR = "https://mirrors.aliyun.com/pypi/simple/"
+SHELL_VERSION = next(
+    line.split("=", 1)[1].strip().split("-", 1)[0]
+    for line in (ROOT / "manifest").read_text(encoding="utf-8").splitlines()
+    if line.strip().startswith("version")
+)
+ONE_TIME_TENCENT_MIGRATION = SHELL_VERSION == "1.8.0"
 CASE_FILTER = ""
 CASE_COUNT = 0
 
@@ -947,8 +954,12 @@ def case_empty_shell_upgrade(parent, hashes):
                 "empty-shell upgrade invoked pip")
         require(not (fixture.control / "init-count").exists(),
                 "empty-shell upgrade invoked init")
-        require((fixture.var / "pip-mirror").read_text() == TENCENT_MIRROR + "\n",
-                "1.8.0 shell upgrade did not initialize Tencent Cloud")
+        if ONE_TIME_TENCENT_MIGRATION:
+            require((fixture.var / "pip-mirror").read_text() == TENCENT_MIRROR + "\n",
+                    "1.8.0 shell upgrade did not initialize Tencent Cloud")
+        else:
+            require(not (fixture.var / "pip-mirror").exists(),
+                    "non-1.8.0 shell upgrade wrote a default mirror instead of leaving missing state unwritten")
         require(fixture.control_status()["seq"] == 0,
                 "empty-shell upgrade submitted a kernel install task")
 
@@ -1375,7 +1386,8 @@ def case_platform_upgrade_handoff(parent, hashes):
         fixture.start_manager(expect_kernel=True)
         require(fixture.pin.read_text().strip() == version and not (fixture.control / "pip-started").exists(),
                 "handoff changed the version or reinstalled a healthy runtime")
-        require(mirror.read_text() == TENCENT_MIRROR + '\n', 'upgrade kept the obsolete Aliyun default')
+        expected_handoff_mirror = TENCENT_MIRROR if ONE_TIME_TENCENT_MIGRATION else 'https://mirrors.aliyun.com/pypi/simple/'
+        require(mirror.read_text() == expected_handoff_mirror + '\n', 'upgrade did not apply expected mirror for this shell version')
         selected = 'https://pypi.org/simple'
         fixture.control_request({'operation': 'mirror-set', 'value': selected})
         require(mirror.read_text() == selected + '\n', 'mirror choice was locked after upgrade')
@@ -1908,7 +1920,8 @@ def case_keep_reinstall(parent, hashes):
         manager = fixture.manager_identity()
         kernel = fixture.wait_kernel()
         require(not (fixture.control / "pip-started").exists(), "upgrade rebuilt a healthy runtime")
-        require(mirror.read_text() == TENCENT_MIRROR + '\n', 'upgrade did not migrate the saved mirror')
+        expected_keep_mirror = TENCENT_MIRROR if ONE_TIME_TENCENT_MIGRATION else preserved[mirror].decode().strip()
+        require(mirror.read_text() == expected_keep_mirror + '\n', 'upgrade did not apply expected mirror for this shell version')
         fixture.control_request({'operation': 'mirror-set', 'value': preserved[mirror].decode().strip()})
         check_preserved("upgrade and explicit mirror reselection")
         control = fixture.var / "supervisor-control.sock"
@@ -2361,6 +2374,10 @@ def case_legacy_upgrade_exact(parent, hashes, sample):
         patched = sample[1] in {"2.3.0", "2.3.0.post1", "2.3.1b2", "2.3.1b3", "2.3.1"}
         seed_legacy_runtime(fixture, sample, bad_import=not patched)
         seed_legacy_user_data(fixture, sample[3])
+        expected_mirror = TENCENT_MIRROR
+        if not ONE_TIME_TENCENT_MIGRATION:
+            expected_mirror = SAVED_ALIYUN_MIRROR
+            (fixture.var / "pip-mirror").write_bytes((expected_mirror + "\n").encode())
         before = upgrade_data_snapshot(fixture)
         expected_patch = None
         if patched:
@@ -2384,15 +2401,19 @@ def case_legacy_upgrade_exact(parent, hashes, sample):
         require(fixture.pin.read_text() == sample[1] + "\n", "legacy exact rebuild changed pinned version")
         require((fixture.venv / "bin/python3").stat().st_ino != old_inode, "legacy runtime was not rebuilt")
         require((fixture.control / "pip-started").exists(), "exact rebuild never reached native installer")
-        require((fixture.control / "uv-index").read_text() == TENCENT_MIRROR,
-                "uv did not use the migration mirror during upgrade")
-        require((fixture.var / "pip-mirror").read_text() == TENCENT_MIRROR + "\n",
-                "completed upgrade did not persist the migration mirror")
-        require((fixture.var / "pip-mirror-1.8.0").read_text() == "done\n",
-                "completed upgrade did not record the one-time migration")
+        require((fixture.control / "uv-index").read_text() == expected_mirror,
+                "uv did not use the expected mirror during upgrade")
+        require((fixture.var / "pip-mirror").read_text() == expected_mirror + "\n",
+                "completed upgrade did not keep expected saved mirror")
+        if ONE_TIME_TENCENT_MIGRATION:
+            require((fixture.var / "pip-mirror-1.8.0").read_text() == "done\n",
+                    "completed upgrade did not record the one-time migration")
+        else:
+            require(not (fixture.var / "pip-mirror-1.8.0").exists(),
+                    "post-1.8.0 upgrade unexpectedly recorded the one-time migration")
         if expected_patch is not None:
-            require((fixture.control / "bootstrap-index").read_text().splitlines() == [TENCENT_MIRROR],
-                    "pip did not use the migration mirror during bootstrap")
+            require((fixture.control / "bootstrap-index").read_text().splitlines() == [expected_mirror],
+                    "pip did not use the expected mirror during bootstrap")
             fingerprint, contents = expected_patch
             require((fixture.venv / BASE_PATH_MARKER).read_text() == fingerprint + "\n",
                     "old or missing marker did not commit the new payload fingerprint")
@@ -2415,6 +2436,10 @@ def case_legacy_upgrade_failure(parent, hashes, failure):
     with legacy_upgrade_fixture(parent, "legacy-upgrade-failure-" + failure, hashes) as fixture:
         seed_legacy_runtime(fixture, sample)
         seed_legacy_user_data(fixture, sample[3])
+        initial_mirror = "http://127.0.0.1:9/simple"
+        if not ONE_TIME_TENCENT_MIGRATION:
+            initial_mirror = SAVED_ALIYUN_MIRROR
+            (fixture.var / "pip-mirror").write_bytes((initial_mirror + "\n").encode())
         stage_upgrade_patch(fixture, corrupt=failure == "preflight")
         stage_upgrade_python(fixture, fail_bootstrap=failure == "bootstrap")
         if failure == "network":
@@ -2424,7 +2449,7 @@ def case_legacy_upgrade_failure(parent, hashes, failure):
         old_pin = file_set_snapshot(fixture.pin)
         code, output = fixture.callback("upgrade")
         require(code != 0, f"injected {failure} failure was reported successful: {output[-1600:]}")
-        require((fixture.var / "pip-mirror").read_bytes() == b"http://127.0.0.1:9/simple\n",
+        require((fixture.var / "pip-mirror").read_bytes() == (initial_mirror + "\n").encode(),
                 f"{failure} failure replaced the original mirror")
         require(not (fixture.var / "pip-mirror-1.8.0").exists(),
                 f"{failure} failure prematurely completed the migration")
