@@ -192,7 +192,7 @@ export const en: Record<MessageKey, string> = {
   "config.externalLogin": "Standalone Proxy Login",
   "config.proxyPasswordNative": "QwenPaw Native Account",
   "config.allowExternalProxy": "Allow other devices to access the standalone Web proxy (loopback only by default)",
-  "config.proxyProtocolHint": "Direct LAN access to this port uses HTTP only. For HTTPS, configure a TLS certificate on your own reverse proxy and forward requests to this port over HTTP.",
+  "config.proxyProtocolHint": "LAN direct access to this port uses HTTP only over IPv4 (no IPv6 addresses supported). For HTTPS, configure a TLS certificate on your own reverse proxy and forward requests to this port over HTTP.",
   "config.proxyUnknownTitle": "Unable to confirm proxy port or access scope; retry",
   "config.appearanceSection": "Appearance & Language",
   "config.networkSection": "Network & Ports",

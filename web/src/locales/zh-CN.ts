@@ -190,7 +190,7 @@ export const zhCN = {
   "config.externalLogin": "独立反代登录方式",
   "config.proxyPasswordNative": "QwenPaw 原生账号",
   "config.allowExternalProxy": "允许从其他设备访问独立 Web 反代（默认仅本机）",
-  "config.proxyProtocolHint": "内网直连仅支持 HTTP。使用 HTTPS 需自行在反向代理上配置 TLS 证书，并用 HTTP 回源到此端口。",
+  "config.proxyProtocolHint": "内网直连使用 IPv4 与明文 HTTP（仅监听 IPv4，不支持 IPv6 地址访问）。使用 HTTPS 需自行在反向代理上配置 TLS 证书，并用 HTTP 回源到此端口。",
   "config.proxyUnknownTitle": "无法确认反代端口或访问范围，请重试",
   "config.appearanceSection": "界面偏好",
   "config.networkSection": "网络与端口",
