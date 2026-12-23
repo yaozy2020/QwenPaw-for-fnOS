@@ -49,7 +49,7 @@ else
 fi
 
 echo "  [gate] 端口监听地址检查（代码不自动监听 IPv6）..."
-if python3 -B "$ROOT/scripts/check-listen-addresses.py" --check; then
+if python3 -B "$ROOT/scripts/check-listen-addresses.py"; then
     echo "  [  OK ] 端口监听地址检查通过"
 else
     echo "  [FAIL] 端口监听地址检查失败"

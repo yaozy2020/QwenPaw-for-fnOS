@@ -1,7 +1,13 @@
 import { computed } from "vue";
 import {
   createTheme,
+  nextThemeMode as sharedNextThemeMode,
+  parseThemeMode as sharedParseThemeMode,
   parseUiStyle as sharedParseUiStyle,
+  readThemeMode as sharedReadThemeMode,
+  resolveTheme as sharedResolveTheme,
+  writeThemeMode as sharedWriteThemeMode,
+  writeUiStyle as sharedWriteUiStyle,
   type Theme,
   type ThemeMode,
   type UiStyle,
@@ -29,7 +35,7 @@ const LEGACY_STYLE_MIGRATION: Record<string, UiStyle> = {
 };
 
 export function parseThemeMode(value: unknown): ThemeMode {
-  return value === "light" || value === "dark" ? value : "system";
+  return sharedParseThemeMode(value);
 }
 
 /**
@@ -41,20 +47,11 @@ export function parseUiStyle(value: unknown): UiStyle {
 }
 
 export function readThemeMode(storage?: Pick<Storage, "getItem"> | null): ThemeMode {
-  try {
-    return parseThemeMode(storage?.getItem(THEME_STORAGE_KEY) ?? null);
-  } catch {
-    return "system";
-  }
+  return sharedReadThemeMode(storage, THEME_STORAGE_KEY);
 }
 
 export function writeThemeMode(mode: ThemeMode, storage?: Pick<Storage, "setItem" | "removeItem"> | null): void {
-  try {
-    if (mode === "system") storage?.removeItem(THEME_STORAGE_KEY);
-    else storage?.setItem(THEME_STORAGE_KEY, mode);
-  } catch {
-    /* Storage may be blocked; keep the choice in memory for this session. */
-  }
+  sharedWriteThemeMode(mode, storage, THEME_STORAGE_KEY);
 }
 
 export function readUiStyle(storage?: Pick<Storage, "getItem"> | null): UiStyle {
@@ -68,15 +65,11 @@ export function readUiStyle(storage?: Pick<Storage, "getItem"> | null): UiStyle 
 }
 
 export function writeUiStyle(style: UiStyle, storage?: Pick<Storage, "setItem" | "removeItem"> | null): void {
-  try {
-    storage?.setItem(UI_STYLE_STORAGE_KEY, style);
-  } catch {
-    /* Storage may be blocked; keep the choice in memory for this session. */
-  }
+  sharedWriteUiStyle(style, storage, UI_STYLE_STORAGE_KEY);
 }
 
 export function resolveTheme(mode: ThemeMode, systemDark: boolean): Theme {
-  return mode === "system" ? (systemDark ? "dark" : "light") : mode;
+  return sharedResolveTheme(mode, systemDark);
 }
 
 /**
@@ -84,7 +77,7 @@ export function resolveTheme(mode: ThemeMode, systemDark: boolean): Theme {
  * resolved theme; returning to "system" (follow OS) lives in Settings.
  */
 export function nextThemeMode(mode: ThemeMode, systemDark: boolean): Theme {
-  return resolveTheme(mode, systemDark) === "dark" ? "light" : "dark";
+  return sharedNextThemeMode(mode, systemDark);
 }
 
 export function themeColorFor(theme: Theme, style: UiStyle = "miuix"): string {
