@@ -2,6 +2,7 @@ import { nextTick, shallowReactive } from "vue";
 import { createPollingLifecycle } from "./pollingLifecycle.ts";
 import type { ApiClient, LogEntry } from "./api";
 import { t } from "./i18n.ts";
+import { copyText } from "fnos-console-ui/clipboard";
 
 const LOG_PAGE_SIZE = 100;
 const LOG_WINDOW_MAX = 2000;
@@ -255,11 +256,15 @@ export function createLogPanel({ api, showToast, confirm, errorMessage, visible 
       return;
     }
     const text = source.map(logEntryText).join("\n");
+    const copyResult = await copyText(text);
+    if (copyResult.status === "copied") {
+      showToast(t("logs.copiedToast", { count: source.length }));
+      return;
+    }
     try {
-      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-        await navigator.clipboard.writeText(text);
-      } else {
-        const area = document.createElement("textarea");
+      // failed：保留原 error 走既有 copyFailed，不尝试选区回退。
+      if (copyResult.status === "failed") throw copyResult.error;
+      const area = document.createElement("textarea");
         area.value = text;
         area.setAttribute("readonly", "");
         area.style.position = "fixed";
@@ -269,7 +274,6 @@ export function createLogPanel({ api, showToast, confirm, errorMessage, visible 
         const copied = document.execCommand("copy");
         area.remove();
         if (!copied) throw new Error(t("logs.clipboardUnsupported"));
-      }
       showToast(t("logs.copiedToast", { count: source.length }));
     } catch (error) {
       showToast(t("logs.copyFailed", { error: errorMessage(error) }));

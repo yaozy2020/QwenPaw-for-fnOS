@@ -2,6 +2,7 @@ import { computed, nextTick, ref } from 'vue';
 import { createMemoryHistory, createRouter, isNavigationFailure, NavigationFailureType, type Router } from 'vue-router';
 import App from './App.vue';
 import { t, type MessageKey } from './i18n';
+import { isPlainNavigationClick } from 'fnos-console-ui/navigation';
 
 export const sectionOrder = ['overview', 'configuration', 'authorization', 'logs'] as const;
 export type Section = (typeof sectionOrder)[number];
@@ -95,7 +96,7 @@ export function createNavigation(router: Router, onView: (view: ConsoleView | nu
     void router.push({ name: view }).catch(routerFailed);
   }
   function navigate(id: Section, event?: MouseEvent) {
-    if (current.value === null || (event && (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey))) return;
+    if (current.value === null || (event && !isPlainNavigationClick(event))) return;
     if (current.value !== id) {
       try { history.pushState(null, '', `#${id}`); }
       catch (error) { fallback(error); return; }

@@ -3473,6 +3473,72 @@ browserTest('log panel filters by level and keyword without extra requests and c
   assert.equal(state.logRequests, beforeReads);
 });
 
+browserTest('section nav ignores modifier clicks and keeps the current section', async t => {
+  const { page } = await fixture(t, { viewport: desktop });
+  await page.goto(origin + prefix);
+  const activeBefore = await page.locator('#mobileSectionNav a[aria-current="page"]').getAttribute('data-section');
+  const hashBefore = new URL(page.url()).hash;
+  await page.locator('#mobileSectionNav a[data-section="logs"]').click({ modifiers: ['Control'] });
+  await page.waitForTimeout(200);
+  assert.equal(await page.locator('#mobileSectionNav a[aria-current="page"]').getAttribute('data-section'), activeBefore);
+  assert.equal(new URL(page.url()).hash, hashBefore);
+});
+
+browserTest('FAQ copy falls back to selection when clipboard write rejects', async t => {
+  const { page } = await fixture(t, { viewport: desktop });
+  await page.goto(origin + prefix);
+  await page.evaluate(() => {
+    window.selectedGroup = '';
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+      writeText: async () => { throw new Error('denied'); },
+    }});
+    document.addEventListener('copy', () => {
+      window.selectedGroup = document.getSelection().toString();
+    }, { once: true });
+  });
+  await page.locator('#aboutButton').click();
+  const faq = page.locator('#aboutDialog .faq');
+  await faq.getByRole('button', { name: '复制群号' }).click();
+  await expect(faq.getByRole('status')).toHaveText('群号已复制');
+  assert.equal(await page.evaluate(() => window.selectedGroup), '464279226');
+});
+
+browserTest('FAQ copy that settles after the dialog closed shows nothing', async t => {
+  const { page } = await fixture(t, { viewport: desktop });
+  await page.goto(origin + prefix);
+  await page.evaluate(() => {
+    window.copies = [];
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+      writeText: async value => { window.copies.push(value); await new Promise(resolve => setTimeout(resolve, 400)); },
+    }});
+  });
+  await page.locator('#aboutButton').click();
+  const faq = page.locator('#aboutDialog .faq');
+  await faq.getByRole('button', { name: '复制群号' }).click();
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(600);
+  assert.deepEqual(await page.evaluate(() => window.copies), ['464279226']);
+  await page.locator('#aboutButton').click();
+  await expect(page.locator('#aboutDialog .faq').getByRole('status')).toBeEmpty();
+});
+
+browserTest('log copy reports failure without selection fallback when clipboard rejects', async t => {
+  const { page } = await fixture(t, { logs: ['INFO boot completed'], status: runningStatus });
+  await page.goto(origin + prefix);
+  await page.evaluate(() => {
+    window.execAttempts = 0;
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+      writeText: async () => { throw new Error('denied'); },
+    }});
+    document.execCommand = () => { window.execAttempts += 1; return false; };
+  });
+  await page.locator('#mobileSectionNav a[data-section="logs"]').click();
+  await openLogTools(page);
+  await page.locator('#copyLogsBtn').click();
+  await expect(page.locator('#toast')).toContainText('复制日志失败');
+  assert.equal(await page.evaluate(() => window.execAttempts), 0, 'failed 写入不得回退 execCommand');
+});
+
 browserTest('mirror dropdown canonicalizes official and preset trailing-slash URLs', async t => {
   for (const [mirror, label] of [
     ['https://pypi.org/simple', 'PyPI 官方源'],

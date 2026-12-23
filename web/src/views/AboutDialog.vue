@@ -2,6 +2,7 @@
 import { onBeforeUnmount, ref, useTemplateRef } from 'vue';
 import { closeDialog, showDialog } from './dialogHelpers';
 import { t, type MessageKey } from '../i18n';
+import { copyText } from 'fnos-console-ui/clipboard';
 declare const __APP_VERSION__: string;
 const appVersion = __APP_VERSION__;
 const dialog = useTemplateRef<HTMLDialogElement>('dialog');
@@ -45,13 +46,8 @@ function copySelection() {
 async function copyGroup() {
   resetCopy();
   const attempt = copyAttempt;
-  let copied = false;
-  if (navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(feedbackGroup);
-      copied = true;
-    } catch { /* 浏览器拒绝写入时仍可尝试复制选区。 */ }
-  }
+  const result = await copyText(feedbackGroup);
+  const copied = result.status === 'copied';
   if (attempt !== copyAttempt || !dialog.value?.open) return;
   if (copied || copySelection()) {
     copyStatus.value = 'about.groupCopied';
