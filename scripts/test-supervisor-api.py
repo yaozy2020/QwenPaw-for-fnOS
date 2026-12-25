@@ -357,6 +357,49 @@ def test_authentication_and_methods(fixture):
     print(f"PASS: {len(routes)} routes reject missing/wrong tokens and wrong methods with zero fixture side effects")
 
 
+def test_port_validation_and_precheck(fixture):
+    fixture.start()
+    assert fixture.request("/start", {})[0] == 200
+    wait_for(lambda: fixture.request("/status")[1]["running"])
+    kernel_port = fixture.request("/status")[1]["port"]
+    pref_before = (fixture.root / "var/service_port").read_bytes()
+
+    def get(path, token=TOKEN, include_token=True):
+        return fixture.request(path, method="GET", token=token, include_token=include_token)
+
+    assert get("/port/check?port=0&target=kernel", include_token=False)[0] == 401
+    assert get("/port/check?port=0&target=kernel", token="wrong-token")[0] == 401
+    assert fixture.request("/port/check?port=0&target=kernel", {}, method="POST")[0] == 405
+
+    code, body = get(f"/port/check?port={fixture.sup_port}&target=kernel")
+    assert code == 400 and body["code"] == "supervisor_port_in_use", (code, body)
+    assert body["message"] == f"端口 {fixture.sup_port} 已被管理控制台占用，请改用 0 或空闲端口"
+    code, body = get("/port/check?port=80&target=kernel")
+    assert code == 400 and body["code"] == "invalid_port_range", (code, body)
+    assert "（" in body["message"] and "(" not in body["message"]
+    code, body = get(f"/port/check?port={kernel_port}&target=web-proxy")
+    assert code == 400 and body["code"] == "kernel_port_in_use", (code, body)
+    assert get(f"/port/check?port={kernel_port}&target=kernel")[0] == 200
+    assert get("/port/check?port=0&target=kernel")[0] == 200
+
+    for path, payload, expected in [
+        ("/port", {"port": fixture.sup_port}, "supervisor_port_in_use"),
+        ("/port", {"port": 1}, "invalid_port_range"),
+        ("/port", {"port": 70000}, "invalid_port_range"),
+        ("/settings", {"port": fixture.sup_port}, "supervisor_port_in_use"),
+        ("/web-proxy/port", {"port": fixture.sup_port, "public": False}, "supervisor_port_in_use"),
+        ("/web-proxy/port", {"port": kernel_port, "public": False}, "kernel_port_in_use"),
+        ("/web-proxy/port", {"port": 1023, "public": False}, "invalid_port_range"),
+    ]:
+        code, body = fixture.request(path, payload)
+        assert code == 400 and body["code"] == expected and body["success"] is False, (path, code, body)
+
+    assert (fixture.root / "var/service_port").read_bytes() == pref_before
+    assert not (fixture.root / "var/settings-transaction.json").exists()
+    assert fixture.request("/status")[1]["port"] == kernel_port
+    print("PASS: read-only GET /port/check and write port error codes are distinct, full-width and side-effect free")
+
+
 def test_auth_status(fixture):
     fixture.start()
     response_file = fixture.root / "home/venv/.qwenpaw-test-runtime-auth-response"
@@ -848,6 +891,7 @@ def main():
                 ("settings", test_settings),
                 ("automatic-ports", test_automatic_and_custom_ports),
                 ("auth-methods", test_authentication_and_methods),
+                ("port-validation", test_port_validation_and_precheck),
                 ("auth-status", test_auth_status),
                 ("logs", test_logs),
                 ("settings-crash", test_settings_crash_recovery),

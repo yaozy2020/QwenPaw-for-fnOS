@@ -3,7 +3,13 @@ import { operationSucceeded } from "./apiResult.ts";
 import { computed, reactive, shallowReadonly } from "vue";
 import type { StatusView } from "./statusPanel";
 import type { ShowModal } from "./modal";
-import { t, type MessageKey } from "./i18n.ts";
+import { currentLocale, localizeBackendMessage, t, type MessageKey } from "./i18n.ts";
+
+const PORT_CHECK_CODES = new Set(["invalid_port_range", "supervisor_port_in_use", "kernel_port_in_use", "port_in_use"]);
+
+function isValidPortInput(value: string): boolean {
+  return /^[0-9]+$/.test(value) && (Number(value) === 0 || Number(value) >= 1024 && Number(value) <= 65535);
+}
 
 const MIRROR_SPECS: readonly { value: string; labelKey: MessageKey }[] = [
   { value: "https://mirrors.cloud.tencent.com/pypi/simple", labelKey: "mirror.tencent" },
@@ -22,7 +28,7 @@ function canonicalMirror(value: string): string {
 interface SettingsPanelOptions {
   service: Pick<StatusView, "reachable" | "servicePort">;
   api: Pick<ApiClient,
-    "changePort" | "webProxyPort" | "changeWebProxyPort" | "migrateEntry" | "resetAuth" | "getMirror" | "setMirror">;
+    "changePort" | "checkPort" | "webProxyPort" | "changeWebProxyPort" | "migrateEntry" | "resetAuth" | "getMirror" | "setMirror">;
   showModal: ShowModal;
   showToast(message: string): void;
   errorMessage(error: unknown): string;
@@ -43,6 +49,7 @@ export function createSettingsPanel({
   let webProxyReadSeq = 0;
   let destroyed = false;
   let statusRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  let portPrecheckSeq = 0;
   const mirror = reactive({ value: '', ready: false, open: false, saving: false });
   const mirrors = computed(() => MIRROR_SPECS.map(item => ({ value: item.value, label: t(item.labelKey) })));
   let mirrorRead = 0;
@@ -57,6 +64,26 @@ export function createSettingsPanel({
     state.pending = true;
     try { await action(); }
     finally { state.pending = false; state.saving = false; }
+  }
+
+  async function precheckPort(port: number, target: "kernel" | "web-proxy"): Promise<boolean> {
+    const seq = ++portPrecheckSeq;
+    try {
+      const result = await api.checkPort(port, target);
+      if (destroyed || seq !== portPrecheckSeq) return false;
+      if (result.ok && result.data && (result.data.success === true || result.data.valid === true)) return true;
+      const code = result.data?.code;
+      if (typeof code === "string" && PORT_CHECK_CODES.has(code)) {
+        showToast(localizeBackendMessage(code, "", currentLocale.value, { port }));
+      } else {
+        showToast(t("settings.portPrecheckFailed", { port }));
+      }
+      return false;
+    } catch {
+      if (destroyed || seq !== portPrecheckSeq) return false;
+      showToast(t("settings.portPrecheckFailed", { port }));
+      return false;
+    }
   }
 
   async function changeServicePort(): Promise<void> {
@@ -76,7 +103,8 @@ export function createSettingsPanel({
         value: currentPort,
         inputMode: "numeric",
         placeholder: t("settings.servicePortPlaceholder"),
-        validate: (value) => /^[0-9]+$/.test(value) && (Number(value) === 0 || Number(value) >= 1024 && Number(value) <= 65535),
+        validate: isValidPortInput,
+        invalidMessage: t("settings.invalidPort"),
       },
     });
     if (raw === null || raw === false || raw === currentPort) return;
@@ -85,6 +113,7 @@ export function createSettingsPanel({
       showToast(t("settings.invalidPort"));
       return;
     }
+    if (!await precheckPort(newPort, "kernel")) return;
     const ok = await showModal({
       title: t("settings.changePortVerifyTitle"),
       message: newPort === 0 ? t("settings.changePortVerifyAutoMsg") : t("settings.changePortVerifyMsg", { port: newPort }),
@@ -156,7 +185,8 @@ export function createSettingsPanel({
         value: currentPort,
         inputMode: "numeric",
         placeholder: t("settings.proxyPortPlaceholder"),
-        validate: (value) => /^[0-9]+$/.test(value) && Number(value) <= 65535,
+        validate: isValidPortInput,
+        invalidMessage: t("settings.invalidProxyPort"),
       },
     });
     if (raw === null || raw === false) return;
@@ -165,6 +195,7 @@ export function createSettingsPanel({
       showToast(t("settings.invalidProxyPort"));
       return;
     }
+    if (!await precheckPort(newPort, "web-proxy")) return;
     const ok = await showModal({
       title: t("settings.switchProxyTitle"),
       message: newPort === 0 ? t("settings.switchProxyAutoMsg") : t("settings.switchProxyFixedMsg", { port: newPort }),
@@ -307,6 +338,7 @@ export function createSettingsPanel({
     currentMirror: () => mirror.ready ? mirror.value : undefined,
     destroy: () => {
       destroyed = true;
+      ++portPrecheckSeq;
       ++webProxyReadSeq;
       if (state.proxyReadState === 'loading') state.proxyReadState = 'idle';
       if (statusRefreshTimer !== null) clearTimeout(statusRefreshTimer);

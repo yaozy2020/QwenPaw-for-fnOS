@@ -110,6 +110,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/kernel/pin", post(kernel_pin))
         .route("/kernel/admin-password", post(kernel_reset_auth))
         .route("/port", post(port))
+        .route("/port/check", get(settings::port_check))
         .route(
             "/web-proxy/port",
             get(settings::web_proxy_port_get).post(settings::web_proxy_port_set),

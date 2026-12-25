@@ -14,14 +14,94 @@ pub struct SettingsPatch {
     pub log_level: Option<String>,
 }
 
+pub const INVALID_PORT_RANGE_CODE: &str = "invalid_port_range";
+pub const SUPERVISOR_PORT_IN_USE_CODE: &str = "supervisor_port_in_use";
+pub const KERNEL_PORT_IN_USE_CODE: &str = "kernel_port_in_use";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PortUsage {
+    Kernel,
+    WebProxy,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PortValidationError {
+    pub code: &'static str,
+    pub port: String,
+}
+
+impl PortValidationError {
+    pub fn message(&self) -> String {
+        match self.code {
+            INVALID_PORT_RANGE_CODE => format!(
+                "端口无效：端口 {} 超出有效范围，请填写 0（自动分配）或 1024–65535 之间的端口",
+                self.port
+            ),
+            SUPERVISOR_PORT_IN_USE_CODE => {
+                format!("端口 {} 已被管理控制台占用，请改用 0 或空闲端口", self.port)
+            }
+            KERNEL_PORT_IN_USE_CODE => format!(
+                "端口 {} 已被 QwenPaw 内核占用，请改用 0 或空闲端口",
+                self.port
+            ),
+            _ => format!("端口 {} 不可用，请改用 0 或空闲端口", self.port),
+        }
+    }
+}
+
+pub fn validate_port(
+    port: u64,
+    supervisor_port: u16,
+    usage: PortUsage,
+    kernel_port: u16,
+) -> Result<u16, PortValidationError> {
+    if port != 0 && !(1024..=65535).contains(&port) {
+        return Err(PortValidationError {
+            code: INVALID_PORT_RANGE_CODE,
+            port: port.to_string(),
+        });
+    }
+    if port != 0 && port == u64::from(supervisor_port) {
+        return Err(PortValidationError {
+            code: SUPERVISOR_PORT_IN_USE_CODE,
+            port: port.to_string(),
+        });
+    }
+    if usage == PortUsage::WebProxy && port != 0 && port == u64::from(kernel_port) {
+        return Err(PortValidationError {
+            code: KERNEL_PORT_IN_USE_CODE,
+            port: port.to_string(),
+        });
+    }
+    Ok(port as u16)
+}
+
+pub fn validate_port_text(
+    raw: &str,
+    supervisor_port: u16,
+    usage: PortUsage,
+    kernel_port: u16,
+) -> Result<u16, PortValidationError> {
+    if raw.is_empty() || raw.len() > 20 || !raw.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(PortValidationError {
+            code: INVALID_PORT_RANGE_CODE,
+            port: raw.chars().take(32).collect(),
+        });
+    }
+    match raw.parse::<u64>() {
+        Ok(port) => validate_port(port, supervisor_port, usage, kernel_port),
+        Err(_) => Err(PortValidationError {
+            code: INVALID_PORT_RANGE_CODE,
+            port: raw.chars().take(32).collect(),
+        }),
+    }
+}
+
 impl SettingsPatch {
     pub fn validate(&self, supervisor_port: u16) -> Result<(), ManagementError> {
         if let Some(port) = self.port {
-            if port != 0 && (port < 1024 || port == supervisor_port) {
-                return Err(ManagementError::InvalidSettings(format!(
-                    "端口无效(0=自动,或1024~65535,且不可使用当前管理端口 {supervisor_port})"
-                )));
-            }
+            validate_port(u64::from(port), supervisor_port, PortUsage::Kernel, 0)
+                .map_err(|error| ManagementError::InvalidSettings(error.message()))?;
         }
         if let Some(level) = &self.log_level {
             if !matches!(
@@ -487,6 +567,37 @@ mod tests {
         );
         core.kernel.stop().await;
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn shared_port_validation_splits_range_manager_and_kernel_conflicts() {
+        let sup = 19301u16;
+        let kern = 19302u16;
+        let range = validate_port(80, sup, PortUsage::Kernel, kern).unwrap_err();
+        assert_eq!(range.code, INVALID_PORT_RANGE_CODE);
+        assert!(range.message().contains("端口 80 超出有效范围"));
+        assert!(!range.message().contains('('));
+
+        let manager = validate_port(sup.into(), sup, PortUsage::Kernel, kern).unwrap_err();
+        assert_eq!(manager.code, SUPERVISOR_PORT_IN_USE_CODE);
+        assert_eq!(
+            manager.message(),
+            format!("端口 {sup} 已被管理控制台占用，请改用 0 或空闲端口")
+        );
+
+        let kernel = validate_port(kern.into(), sup, PortUsage::WebProxy, kern).unwrap_err();
+        assert_eq!(kernel.code, KERNEL_PORT_IN_USE_CODE);
+        assert!(kernel
+            .message()
+            .contains(&format!("端口 {kern} 已被 QwenPaw 内核占用")));
+
+        assert_eq!(validate_port(0, sup, PortUsage::WebProxy, kern), Ok(0));
+        assert_eq!(
+            validate_port(kern.into(), sup, PortUsage::Kernel, kern),
+            Ok(kern)
+        );
+        assert!(validate_port_text(" 19303", sup, PortUsage::Kernel, kern).is_err());
+        assert!(validate_port_text("+19303", sup, PortUsage::Kernel, kern).is_err());
     }
 
     #[test]

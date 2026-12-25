@@ -148,6 +148,15 @@ interface ApiClientOptions {
 }
 
 export type ServiceAction = "start" | "stop" | "restart";
+export type PortTarget = "kernel" | "web-proxy";
+export interface PortCheckResponse {
+  ok?: boolean;
+  success?: boolean;
+  valid?: boolean;
+  code?: string;
+  message?: string;
+  port?: number;
+}
 
 export function deriveApiBase(pathname: string): string {
   if (pathname !== "/app/qwenpaw" && !pathname.startsWith("/app/qwenpaw/")) {
@@ -182,6 +191,7 @@ export interface ApiClient {
   readonly base: string;
   status(): Promise<ApiResult<StatusResponse>>;
   changePort(port: number): Promise<ApiResult<ApiMessageResponse>>;
+  checkPort(port: number, target: PortTarget): Promise<ApiResult<PortCheckResponse>>;
   webProxyPort(): Promise<ApiResult<{ port: number; public: boolean; entryLogin?: boolean }>>;
   changeWebProxyPort(port: number, publicAccess: boolean): Promise<ApiResult<ApiMessageResponse & { port: number }>>;
   migrateEntry(token: string): Promise<ApiResult<ApiMessageResponse>>;
@@ -232,6 +242,7 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
     base,
     status: () => get<StatusResponse>("status"),
     changePort: (port) => post<ApiMessageResponse>("port", { port }),
+    checkPort: (port, target) => get<PortCheckResponse>("port/check", `port=${port}&target=${target}`),
     webProxyPort: () => get<{ port: number; public: boolean; entryLogin?: boolean }>("web-proxy/port"),
     changeWebProxyPort: (port, publicAccess) => post<ApiMessageResponse & { port: number }>("web-proxy/port", { port, public: publicAccess }),
     migrateEntry: (token) => post<ApiMessageResponse>("entry-login/migrate", {token}),

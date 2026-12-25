@@ -364,11 +364,20 @@ test("Web proxy port UI handles validation, conflict and successful automatic se
   await expect(page.locator("#valWebProxyPort")).toHaveText("43126");
   const button = page.getByRole("button", { name: "修改反代端口" });
 
+  const checks: string[] = [];
+  page.on("request", request => {
+    if (request.url().includes("/api/port/check")) checks.push(request.url());
+  });
+
   await button.click();
   await page.locator("#modalInput").fill("100");
   await page.locator("#modalConfirmBtn").click();
-  await expect(page.locator("#toast")).toContainText("端口无效");
+  await expect(page.locator("#customModal")).toHaveClass(/active/);
+  await expect(page.locator("#modalFieldError")).toBeVisible();
+  await expect(page.locator("#modalFieldError")).toContainText("端口无效");
   expect(writes).toHaveLength(0);
+  expect(checks).toHaveLength(0);
+  await page.locator("#modalCancelBtn").click();
 
   await button.click();
   await page.locator("#modalInput").fill("43127");
@@ -386,6 +395,21 @@ test("Web proxy port UI handles validation, conflict and successful automatic se
   await expect(page.locator("#valWebProxyPort")).toHaveText("43128");
   expect(writes.map(item => item.port)).toEqual([43127, 0]);
   expect(writes.every(item => item.csrf.length > 0)).toBe(true);
+  expect(checks.length).toBe(2);
+
+  const statusRes = await page.request.get(`${api}status`);
+  const kernelPort = (await statusRes.json()).port as number;
+  await button.click();
+  await page.locator("#modalInput").fill(String(kernelPort));
+  const precheckResponse = page.waitForResponse(resp =>
+    resp.request().method() === "GET" && new URL(resp.url()).pathname === `${api}port/check`);
+  await page.locator("#modalConfirmBtn").click();
+  const precheck = await precheckResponse;
+  expect(precheck.status()).toBe(400);
+  expect((await precheck.json()).code).toBe("kernel_port_in_use");
+  await expect(page.locator("#toast")).toContainText(`端口 ${kernelPort} 已被 QwenPaw 内核占用，请改用 0 或空闲端口`);
+  await expect(page.locator("#modalTitle")).not.toHaveText("切换 Web 反代端口");
+  expect(writes.map(item => item.port)).toEqual([43127, 0]);
 });
 
 for (const responseCase of [

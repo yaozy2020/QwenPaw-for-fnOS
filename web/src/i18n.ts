@@ -80,6 +80,9 @@ const backendCodeKeys: Readonly<Record<string, MessageKey>> = {
   native_auth_no_ack: "backend.native_auth_no_ack",
   mirror_saved: "backend.mirror_saved",
   port_in_use: "backend.port_in_use",
+  invalid_port_range: "backend.invalid_port_range",
+  supervisor_port_in_use: "backend.supervisor_port_in_use",
+  kernel_port_in_use: "backend.kernel_port_in_use",
   web_proxy_disabled: "backend.web_proxy_disabled",
   web_proxy_auth_required: "backend.web_proxy_auth_required",
   web_proxy_auth_unavailable: "backend.web_proxy_auth_unavailable",
@@ -115,6 +118,14 @@ export function tFor(locale: Locale, key: MessageKey, params?: Record<string, st
 }
 
 /** 把后端返回的错误码映射到本地文案。 */
-export function localizeBackendMessage(code: unknown, fallback?: string, locale: Locale = currentLocale.value): string {
-  return i18n.localizeBackendMessage(code, fallback, locale);
+export function localizeBackendMessage(
+  code: unknown,
+  fallback?: string,
+  locale: Locale = currentLocale.value,
+  params?: Record<string, string | number>,
+): string {
+  if (typeof code === "string" && Object.prototype.hasOwnProperty.call(backendCodeKeys, code)) {
+    return tFor(locale, backendCodeKeys[code], params);
+  }
+  return fallback || "";
 }

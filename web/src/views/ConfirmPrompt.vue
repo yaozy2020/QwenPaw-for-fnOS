@@ -29,14 +29,14 @@ watch(() => prompt.state.options, async options => {
 function validate() {
   const spec = prompt.state.options?.input;
   const result = spec?.type === 'password' ? value.value : value.value.trim();
-  invalid.value = !!spec && (input.value?.validity.valid === false || !!result && spec.validate?.(result) === false);
+  invalid.value = !!spec && (input.value?.validity.valid === false || spec.validate?.(result) === false);
   return result;
 }
 function submit() {
   if (!prompt.state.options?.input) { prompt.finish(true); return; }
   const result = validate();
   if (invalid.value) { input.value?.focus(); return; }
-  prompt.finish(result || null);
+  prompt.finish(result);
 }
 function cancel() { prompt.finish(prompt.state.options?.input ? null : false); }
 </script>

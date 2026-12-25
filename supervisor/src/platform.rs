@@ -1048,17 +1048,25 @@ fn configure_patch(
     let parsed_port = if port.is_empty() {
         None
     } else {
-        if port.len() > 5
-            || !port.bytes().all(|byte| byte.is_ascii_digit())
-            || port.parse::<u16>().map_or(true, |value| {
-                value != 0 && (!(1024..=65535).contains(&value) || value == supervisor_port)
-            })
-        {
+        if port.len() > 5 || !port.bytes().all(|byte| byte.is_ascii_digit()) {
             return Err(format!(
-                "ERROR: 端口无效（0=自动，或 1024-65535，不可使用当前管理端口 {supervisor_port}）"
+                "ERROR: {}",
+                crate::runtime_settings::PortValidationError {
+                    code: crate::runtime_settings::INVALID_PORT_RANGE_CODE,
+                    port: port.chars().take(32).collect(),
+                }
+                .message()
             ));
         }
-        Some(port.parse::<u16>().expect("validated ASCII port"))
+        Some(
+            crate::runtime_settings::validate_port_text(
+                port,
+                supervisor_port,
+                crate::runtime_settings::PortUsage::Kernel,
+                0,
+            )
+            .map_err(|error| format!("ERROR: {}", error.message()))?,
+        )
     };
 
     if !log_level.is_empty()
@@ -1442,6 +1450,19 @@ mod tests {
             );
         }
         assert!(configure_patch("19092", "", 19092).is_err());
+        let range_err = configure_patch("80", "", 19092)
+            .err()
+            .expect("range rejected");
+        assert!(
+            range_err.contains("端口无效") && range_err.contains("80") && !range_err.contains('(')
+        );
+        let conflict_err = configure_patch("19092", "", 19092)
+            .err()
+            .expect("conflict rejected");
+        assert!(
+            conflict_err.contains("端口 19092 已被管理控制台占用，请改用 0 或空闲端口"),
+            "{conflict_err}"
+        );
     }
 
     #[test]
