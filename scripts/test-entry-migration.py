@@ -204,7 +204,8 @@ def enter_native_web(kernel, proxy, password, probe_mode):
                 if response.status == 401:
                     unauthorized.append(response.url)
             page.on('response', response_seen)
-            assert page.goto(origin + '/').status == 200
+            entry_url = origin + (PREFIX + '/' if origin.endswith(f':{kernel}') else '/')
+            assert page.goto(entry_url).status == 200
             expect(page.locator('input#username')).to_be_visible()
             assert page.evaluate("localStorage.getItem('qwenpaw_auth_token')") is None, 'new origin must require its own login'
             def login_form():
@@ -364,16 +365,28 @@ def run(binary, wheel, panel):
         root=Path(tmp)
         home,var,etc,share,dest=(root/p for p in ('home','var','etc','share','dest'))
         for d in (home,var,etc,share,dest): d.mkdir(mode=0o700)
-        lib=home/'venv/lib/python3.11/site-packages'; pkg=lib/'qwenpaw'; bindir=home/'venv/bin'; bindir.mkdir(parents=True)
+        subprocess.run([sys.executable,'-m','venv','--without-pip',str(home/'venv')],check=True)
+        lib=next((home/'venv'/'lib').glob('python*/site-packages')); pkg=lib/'qwenpaw'
+        (lib/'fixture-deps.pth').write_text(sysconfig.get_path('purelib')+'\n')
         with ZipFile(wheel) as z:
-            for rel in ('constant.py','app/routers/auth.py','app/rate_limiter.py','security/secret_store.py','plugins/browser_access.py','hub/static_files.py'):
-                p=pkg/rel; p.parent.mkdir(parents=True,exist_ok=True); p.write_bytes(z.read('qwenpaw/'+rel))
+            for member in z.namelist():
+                if member.startswith('qwenpaw/') and not member.endswith('/'):
+                    out=lib/member; out.parent.mkdir(parents=True,exist_ok=True); out.write_bytes(z.read(member))
             metadata, = (name for name in z.namelist() if name.endswith('.dist-info/METADATA'))
             (lib/metadata).parent.mkdir(); (lib/metadata).write_bytes(z.read(metadata))
-        for f in ('auth.py','_app.py','fnos_entry.py','base_path.py','console_static.py','rate_limiter.py','routers/auth.py'):
-            shutil.copyfile(PAYLOAD/'payload/app'/f,pkg/'app'/f)
+        manifest_payload=json.loads((PAYLOAD/'manifest.json').read_text())
+        for entry in manifest_payload['files']:
+            rel=entry['path']
+            if rel.startswith('console/'):
+                continue
+            target=pkg/rel
+            target.parent.mkdir(parents=True,exist_ok=True)
+            shutil.copyfile(PAYLOAD/'payload'/rel,target)
+        for entry in manifest_payload.get('delete_files',[]):
+            rel=entry['path']
+            if not rel.startswith('console/'):
+                (pkg/rel).unlink(missing_ok=True)
         (home/'venv/.qwenpaw-base-path-patch').write_text('fixture')
-        (bindir/'python3').symlink_to(sys.executable)
         (pkg/'__init__.py').touch(); (pkg/'__main__.py').write_text(CHILD)
         (dest/'www').mkdir()
         if panel: shutil.copyfile(panel, dest/'www/index.html')
@@ -493,12 +506,18 @@ def run(binary, wheel, panel):
                     s, status_body, _ = req(port,'GET',PREFIX+'/api/auth/status')
                     assert s == 200, ('native status', 'proxy' if port==proxy else 'kernel', s, p.poll())
                     assert not json.loads(status_body).get('fnos_entry')
-                    for path in ('/api/fixture',PREFIX+'/api/fixture'):
-                        assert req(port,'GET',path,headers=gw)[0]==401, (port,path)
-                        assert req(port,'GET',path,headers=native)[:2]==(200,b'{"user":"owner"}')
+                    if port == kernel:
+                        assert req(port,'GET','/api/fixture',headers=native)[0] == 404, ('kernel unprefixed must 404', port)
+                    paths_to_check = (PREFIX+'/api/fixture',) if port == kernel else ('/api/fixture',PREFIX+'/api/fixture')
+                    for path in paths_to_check:
+                        got_gw = req(port,'GET',path,headers=gw)[0]
+                        assert got_gw==401, (port,path,'gw',got_gw)
+                        got_nat = req(port,'GET',path,headers=native)[:2]
+                        assert got_nat==(200,b'{"user":"owner"}'), (port,path,'native',got_nat)
                     status, body, _ = req(port,'POST',PREFIX+'/crons/jobs','{}',{'Content-Type':'application/json'})
                     assert status in (401,403) and b'"created":true' not in body.lower(), (port,status,body)
-                s,_,hh=req(kernel,'GET','/'); assert s in (302,303,307,308) and PREFIX+'/' in str(hh)
+                s,_,hh=req(kernel,'GET',PREFIX); assert s in (302,303,307,308) and PREFIX+'/' in str(hh), (s,hh)
+                s_unpref,_,_=req(kernel,'GET','/'); assert s_unpref==404, s_unpref
                 check_native(kernel); check_native(proxy)
                 if panel:
                     management_headers = {'x-supervisor-token': key}
@@ -603,6 +622,8 @@ def run(binary, wheel, panel):
                 assert record.read_bytes() == snapshot
                 assert req(None,'GET',PREFIX+'/api/fixture',headers=gw)[:2]==(200,b'{"user":"owner"}')
                 p.terminate(); assert p.wait(timeout=25)==0
+                # Three rapid test restarts land inside the 120s production autostart window.
+                (var/'autostart-attempts.json').unlink(missing_ok=True)
                 p=start(); ready(p)
                 assert verify(proxy, token) == 200 and verify(proxy, old) == 401
                 assert login(proxy, replacement)[0] == 200

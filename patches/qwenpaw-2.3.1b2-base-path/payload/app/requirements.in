@@ -1,5 +1,0 @@
-# Regenerate for the adapted upstream version; installer minimums come from
-# qwenpaw/utils/runtime_environment.py, not from Rust code.
-qwenpaw==2.3.1b2
-pip>=26.2.2
-uv>=0.13.4

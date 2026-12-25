@@ -103,13 +103,13 @@ class ManagedClientIpTests:
         self.assertTrue(self.auth["_should_skip_auth"](request))
 
 
-# post1 predates the managed-client scope. Both beta payloads implement it.
-class Beta2ClientIpTests(ManagedClientIpTests, unittest.TestCase):
-    payload = dict(shipping_patches())['2.3.1b2']
+# 2.3.0.post1 predates the managed-client scope; baseline post1 and retained 2.3.1 implement it.
+class BaselinePost1ClientIpTests(ManagedClientIpTests, unittest.TestCase):
+    payload = dict(shipping_patches())['2.3.1.post1']
 
 
-class Beta3ClientIpTests(ManagedClientIpTests, unittest.TestCase):
-    payload = dict(shipping_patches())['2.3.1b3']
+class Retained231ClientIpTests(ManagedClientIpTests, unittest.TestCase):
+    payload = dict(shipping_patches())['2.3.1']
 
 
 if __name__ == "__main__":

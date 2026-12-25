@@ -157,11 +157,7 @@ export function createVersionPanel({ api, showToast, currentVersion }: VersionPa
     view, fetchVersionList, checkOnlineVersions, pickVersion, currentInstallActionKind,
     selectedVersion: () => raw.fresh ? raw.selected : '',
     isAdapted: () => !!raw.selected && raw.adapted.includes(raw.selected),
-    patchLabel: (version: string) => {
-      if (!raw.adapted.includes(version)) return '';
-      const item = raw.list.find(candidate => candidate.version === version);
-      return item?.is_beta ? t('overview.previewPatch') : t('overview.bundledPatch');
-    },
+    patchLabel: (version: string) => raw.adapted.includes(version) ? t('overview.bundledPatch') : '',
     hasVersion: (value: string) => raw.fresh && raw.list.some(item => item.version === value),
     currentRunningVersion: currentVersion,
   };

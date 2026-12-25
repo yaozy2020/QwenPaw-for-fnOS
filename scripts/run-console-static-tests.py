@@ -9,8 +9,9 @@
 The tiny hub fixture is unmodified SOURCE from the pinned upstream commit, not
 an installed/production package. --hub-source may select that same file from an
 external source checkout; its SHA256 must still match. Only the payload app
-modules needed by test-console-static.py are copied. No QwenPaw initializer
-or application lifespan is imported. --wheelhouse supports an offline wheel
+modules needed by test-console-static.py are copied (app/base_path.py falls
+back to a SHA256-pinned upstream fixture when the payload leaves it native).
+No QwenPaw initializer or application lifespan is imported. --wheelhouse supports an offline wheel
 cache; otherwise pip uses the official index with every dependency pinned.
 An explicit --work-dir is retained for inspection; automatic temporary roots
 are removed on exit. Both modes refuse a work directory inside this repository.
@@ -42,6 +43,8 @@ REQUIREMENTS = ROOT / "scripts" / "requirements-console-static.txt"
 UPSTREAM_COMMIT = SOURCE_COMMITS["2.3.0"]
 HUB_SHA256 = "5ab63571200b202323b8164a473ce87fe3f4cca11edc8c4e6193f1a99df10d3c"
 HUB_FIXTURE = ROOT / "scripts" / "testdata" / "console-static" / "hub" / "static_files.py"
+BASE_PATH_FIXTURE = ROOT / "scripts" / "testdata" / "console-static" / "app" / "base_path.py"
+BASE_PATH_SHA256 = "829cdd3ee746bc14f5648da9b2b2ca3e3a2e6593bb2236d0912bd38fa8737b4b"
 HUB_SOURCE_URL = (
     "https://github.com/agentscope-ai/QwenPaw/blob/"
     f"{UPSTREAM_COMMIT}/src/qwenpaw/hub/static_files.py"
@@ -75,7 +78,8 @@ def locked_versions() -> dict[str, str]:
     return versions
 
 
-def prepare_package(work: Path, hub_source: Path, patch_root: Path = PATCH_ROOT) -> Path:
+def prepare_package(work: Path, hub_source: Path, patch_root: Path = PATCH_ROOT, *,
+                    base_path_fixture: Path = BASE_PATH_FIXTURE) -> Path:
     manifest = json.loads((patch_root / "manifest.json").read_text(encoding="utf-8"))
     upstream_commit = manifest.get("upstream_commit")
     if not upstream_commit or SOURCE_COMMITS.get(manifest.get('base_version')) != upstream_commit:
@@ -83,8 +87,13 @@ def prepare_package(work: Path, hub_source: Path, patch_root: Path = PATCH_ROOT)
     files = manifest["files"]
     app_sources = {}
     extra = ("app/fnos_entry.py",) if any(entry.get("path") == "app/fnos_entry.py" for entry in files) else ()
+    used_base_fixture = False
     for relative in (*APP_MODULES, *extra):
         entries = [entry for entry in files if entry.get("path") == relative]
+        if relative == "app/base_path.py" and not entries:
+            app_sources[relative] = checked_bytes(base_path_fixture, BASE_PATH_SHA256)
+            used_base_fixture = True
+            continue
         if len(entries) != 1 or not re.fullmatch(r"[0-9a-f]{64}", entries[0].get("sha256", "")):
             raise ValueError(f"missing, duplicate or invalid payload manifest entry: {relative}")
         app_sources[relative] = checked_bytes(patch_root / "payload" / relative, entries[0]["sha256"])
@@ -100,6 +109,7 @@ def prepare_package(work: Path, hub_source: Path, patch_root: Path = PATCH_ROOT)
     print(f"HUB_SOURCE={hub_source}", flush=True)
     print(f"HUB_SOURCE_URL={HUB_SOURCE_URL}", flush=True)
     print(f"HUB_SHA256={HUB_SHA256}", flush=True)
+    print(f"BASE_PATH_SOURCE={'fixture:' + BASE_PATH_SHA256 if used_base_fixture else 'payload'}", flush=True)
     print(f"REQUIREMENTS_SHA256={hashlib.sha256(REQUIREMENTS.read_bytes()).hexdigest()}", flush=True)
     print(f"PREPARED_MODULE_ROOT={package}", flush=True)
     return package

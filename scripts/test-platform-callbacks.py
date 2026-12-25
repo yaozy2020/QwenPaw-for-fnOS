@@ -1302,7 +1302,7 @@ def case_interrupted_start(parent, hashes):
 
 def case_upgrade_launches(parent, hashes, *, current=False):
     with Fixture(parent, "upgrade-current" if current else "upgrade-launches", hashes) as fixture:
-        version = "2.3.1b2"
+        version = "2.3.1.post1"
         fixture.create_runtime(version)
         fixture.pin.write_text(version + "\n")
         fixture.user_data.joinpath("config.json").write_text("{}\n")
@@ -1365,7 +1365,7 @@ def case_upgrade_launches(parent, hashes, *, current=False):
 
 def case_platform_upgrade_handoff(parent, hashes):
     with Fixture(parent, "upgrade-handoff", hashes) as fixture:
-        version = "2.3.1b2"
+        version = "2.3.1.post1"
         fixture.create_runtime(version)
         fixture.pin.write_text(version + "\n")
         fixture.user_data.joinpath("config.json").write_text("{}\n")
@@ -1735,8 +1735,8 @@ def case_supervisor_port_conflict_uses_actual_dynamic_port(parent, hashes):
 
 def case_kernel_port_conflict_uses_actual_dynamic_port(parent, hashes):
     with Fixture(parent, "kernel-port-conflict", hashes) as fixture:
-        fixture.create_runtime("2.3.1b2")
-        fixture.pin.write_text("2.3.1b2\n")
+        fixture.create_runtime("2.3.1")
+        fixture.pin.write_text("2.3.1\n")
         with socket.socket() as occupied:
             occupied.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             occupied.bind(("127.0.0.1", fixture.service_port))
@@ -1750,8 +1750,8 @@ def case_kernel_port_conflict_uses_actual_dynamic_port(parent, hashes):
 
 def case_kernel_auto_port_uses_actual_dynamic_port(parent, hashes):
     with Fixture(parent, "kernel-auto-port", hashes) as fixture:
-        fixture.create_runtime("2.3.1b2")
-        fixture.pin.write_text("2.3.1b2\n")
+        fixture.create_runtime("2.3.1")
+        fixture.pin.write_text("2.3.1\n")
         (fixture.var / "service_port").write_text("0\n")
         fixture.env["TRIM_SERVICE_PORT"] = "0"
         fixture.env["wizard_port"] = "0"
@@ -2050,12 +2050,13 @@ def case_task_failure(parent, hashes):
 
 
 # Old shell layout samples, not claims that an old FPK was executed here.
+# beta3 stays as a removed-beta pin: keep or rebuild unbundled at its original version, never bundled.
 LEGACY_UPGRADE_SAMPLES = (
     ("1.1", "2.2.2.post1", b"Version: 2.2.2.post1\r\n", "config", None),
     ("1.2", "2.3.0", b"2.3.0\n", "workspaces", None),
     ("1.2-marker", "2.3.0", b"version: 2.3.0\n", "config", b"1" * 64 + b"\n"),
     ("post1", "2.3.0.post1", b"2.3.0.post1\n", "workspaces", None),
-    ("beta2", "2.3.1b2", b"2.3.1b2\n", "workspaces", None),
+    ("post231", "2.3.1.post1", b"2.3.1.post1\n", "workspaces", None),
     ("beta3", "2.3.1b3", b"2.3.1b3\n", "workspaces", None),
     ("stable231", "2.3.1", b"2.3.1\n", "workspaces", None),
 )
@@ -2194,7 +2195,7 @@ def stage_upgrade_patch(fixture, *, corrupt=False, version="2.3.0"):
         files.append({"path": "app/requirements.lock", "original_sha256": None,
                       "sha256": hashlib.sha256(lock.read_bytes()).hexdigest()})
     bootstrap = root / "payload/app/bootstrap.lock"
-    if version in {"2.3.0.post1", "2.3.1b2", "2.3.1b3", "2.3.1"} and not bootstrap.exists():
+    if version in {"2.3.0.post1", "2.3.1", "2.3.1.post1"} and not bootstrap.exists():
         shutil.copyfile(ROOT / f"patches/qwenpaw-{version}-base-path/payload/app/bootstrap.lock", bootstrap)
     if bootstrap.exists():
         files.append({"path": "app/bootstrap.lock", "original_sha256": None,
@@ -2350,7 +2351,7 @@ def case_legacy_upgrade_keep(parent, hashes, sample):
         if sample[1] in {"2.3.0", "2.2.2.post1"}:
             stage_upgrade_patch(fixture, version="2.3.0.post1")
         seed_legacy_runtime(fixture, sample)
-        if sample[0] in {"post1", "beta2", "beta3", "stable231"}:
+        if sample[0] in {"post1", "post231", "stable231"}:
             current_manifest = fixture.app / f"www/patches/qwenpaw-{sample[1]}-base-path/manifest.json"
             if not current_manifest.exists():
                 install_bootstrap_fixture(fixture.app, sample[1])
@@ -2371,7 +2372,7 @@ def case_legacy_upgrade_keep(parent, hashes, sample):
 
 def case_legacy_upgrade_exact(parent, hashes, sample):
     with legacy_upgrade_fixture(parent, "legacy-upgrade-exact-" + sample[0], hashes) as fixture:
-        patched = sample[1] in {"2.3.0", "2.3.0.post1", "2.3.1b2", "2.3.1b3", "2.3.1"}
+        patched = sample[1] in {"2.3.0", "2.3.0.post1", "2.3.1", "2.3.1.post1"}
         seed_legacy_runtime(fixture, sample, bad_import=not patched)
         seed_legacy_user_data(fixture, sample[3])
         expected_mirror = TENCENT_MIRROR

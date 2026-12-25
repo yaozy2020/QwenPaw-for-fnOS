@@ -67,7 +67,6 @@ export const en: Record<MessageKey, string> = {
   "overview.servicePort": "Loopback Port",
   "overview.authStatus": "Login Auth",
   "overview.targetVersion": "Target Version",
-  "overview.previewPatch": "Preview patch",
   "overview.bundledPatch": "Bundled patch",
   "overview.selectVersion": "Select a version",
   "overview.goInstall": "Install in Deployment",
@@ -539,7 +538,7 @@ export const en: Record<MessageKey, string> = {
   "about.faq7.a": "If uploading .fpk from a mobile browser fails, upload from a desktop browser or place the .fpk file in a NAS shared folder and choose Add from NAS in App Center. When connecting QwenPaw to a local or LAN Ollama service, enter any non-empty string (such as ollama) as the API Key and do not reuse real keys from other services.",
 
   "about.kernelPatch.q": "Which kernel versions have bundled fnOS Gateway patches?",
-  "about.kernelPatch.a": "The stable baseline is 2.3.1. Full adaptations are retained for 2.3.0.post1, 2.3.1b2, and 2.3.1b3. The two Beta releases can be selected manually but are not recommended or preselected. 2.3.0 retains its existing compatibility path. Wrapper upgrades keep your installed kernel version.",
+  "about.kernelPatch.a": "The stable baseline is 2.3.1.post1 (with upstream base-path support included). Full adaptations are retained for 2.3.1 and 2.3.0.post1 and can be selected manually and restored under their original version pins. Older Beta releases 2.3.1b2 and 2.3.1b3 no longer have bundled adaptations and are neither recommended nor preselected. 2.3.0 retains its existing compatibility path. Wrapper upgrades keep your installed kernel version.",
 
   // Backend API code messages
   "backend.operation_in_progress": "Another management operation is already in progress. Please try again shortly.",

@@ -118,6 +118,53 @@ pub async fn send(
         .map_err(|_| StatusCode::BAD_GATEWAY)
 }
 
+const HISTORICAL_ENTRY_SETS: [[&str; 3]; 6] = [
+    [
+        "d8d710885d84d0f1ed2361285e9ef280c206f72923fd5e338ef2469d378d72f1",
+        "b4f0cd75786a5abeb36597d524b939545f95a81c6bce9f45b523fd6f77bde164",
+        "489b2445d8d5478beced6b3d044ee86095c7d0386ea808b5d8bf417c040587c5",
+    ],
+    [
+        "5ed9d389b6188228e5b7f2ed4d35cd695160a626a3c52dddc47c607ef5ab0ca8",
+        "d8d3d1e3d81805e75b4adfd2fbc619429b95fc33679d0225d5b5d2885c603fbc",
+        "014b5ae7db41d3226658a1c09705ecb39960574aa95a83eef813b30e85ef05c9",
+    ],
+    [
+        "5ed9d389b6188228e5b7f2ed4d35cd695160a626a3c52dddc47c607ef5ab0ca8",
+        "c7a9ada87cd5a0170e805afcad2d1d6d2dd187456a969db3a8e2e792c972bb85",
+        "014b5ae7db41d3226658a1c09705ecb39960574aa95a83eef813b30e85ef05c9",
+    ],
+    [
+        "d8d710885d84d0f1ed2361285e9ef280c206f72923fd5e338ef2469d378d72f1",
+        "d8d3d1e3d81805e75b4adfd2fbc619429b95fc33679d0225d5b5d2885c603fbc",
+        "014b5ae7db41d3226658a1c09705ecb39960574aa95a83eef813b30e85ef05c9",
+    ],
+    [
+        "d8d710885d84d0f1ed2361285e9ef280c206f72923fd5e338ef2469d378d72f1",
+        "c7a9ada87cd5a0170e805afcad2d1d6d2dd187456a969db3a8e2e792c972bb85",
+        "014b5ae7db41d3226658a1c09705ecb39960574aa95a83eef813b30e85ef05c9",
+    ],
+    [
+        "5ed9d389b6188228e5b7f2ed4d35cd695160a626a3c52dddc47c607ef5ab0ca8",
+        "d8d3d1e3d81805e75b4adfd2fbc619429b95fc33679d0225d5b5d2885c603fbc",
+        "bab997562a83d0633cdfbe1c49c0a01abadbcc665a2fb390ace6a85c58b9f362",
+    ],
+];
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    ring::digest::digest(&ring::digest::SHA256, bytes)
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn historical_entry_set(digests: &[String; 3]) -> bool {
+    HISTORICAL_ENTRY_SETS.iter().any(|expected| {
+        digests[0] == expected[0] && digests[1] == expected[1] && digests[2] == expected[2]
+    })
+}
+
 pub fn compatible(venv: &Path) -> bool {
     let Ok(dirs) = std::fs::read_dir(venv.join("lib")) else {
         return false;
@@ -133,27 +180,19 @@ pub fn compatible(venv: &Path) -> bool {
     }
     let versions = [
         [
+            include_bytes!("../../patches/qwenpaw-2.3.1.post1-base-path/payload/app/fnos_entry.py")
+                .as_slice(),
+            include_bytes!("../../patches/qwenpaw-2.3.1.post1-base-path/payload/app/auth.py")
+                .as_slice(),
+            include_bytes!("../../patches/qwenpaw-2.3.1.post1-base-path/payload/app/_app.py")
+                .as_slice(),
+        ],
+        [
             include_bytes!("../../patches/qwenpaw-2.3.0.post1-base-path/payload/app/fnos_entry.py")
                 .as_slice(),
             include_bytes!("../../patches/qwenpaw-2.3.0.post1-base-path/payload/app/auth.py")
                 .as_slice(),
             include_bytes!("../../patches/qwenpaw-2.3.0.post1-base-path/payload/app/_app.py")
-                .as_slice(),
-        ],
-        [
-            include_bytes!("../../patches/qwenpaw-2.3.1b2-base-path/payload/app/fnos_entry.py")
-                .as_slice(),
-            include_bytes!("../../patches/qwenpaw-2.3.1b2-base-path/payload/app/auth.py")
-                .as_slice(),
-            include_bytes!("../../patches/qwenpaw-2.3.1b2-base-path/payload/app/_app.py")
-                .as_slice(),
-        ],
-        [
-            include_bytes!("../../patches/qwenpaw-2.3.1b3-base-path/payload/app/fnos_entry.py")
-                .as_slice(),
-            include_bytes!("../../patches/qwenpaw-2.3.1b3-base-path/payload/app/auth.py")
-                .as_slice(),
-            include_bytes!("../../patches/qwenpaw-2.3.1b3-base-path/payload/app/_app.py")
                 .as_slice(),
         ],
         [
@@ -164,43 +203,21 @@ pub fn compatible(venv: &Path) -> bool {
         ],
     ];
     let files = ["fnos_entry.py", "auth.py", "_app.py"].map(|name| std::fs::read(app.join(name)));
-    let previous_beta2_entry = files[0].as_ref().is_ok_and(|actual| {
-        ring::digest::digest(&ring::digest::SHA256, actual)
-            .as_ref()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-            == "d8d710885d84d0f1ed2361285e9ef280c206f72923fd5e338ef2469d378d72f1"
-    });
-    // Keep already-installed, complete version sets usable until the normal
-    // patch transaction updates them. These hashes precede the Console GET fix.
-    let previous_auth = [
-        "b4f0cd75786a5abeb36597d524b939545f95a81c6bce9f45b523fd6f77bde164",
-        "c7a9ada87cd5a0170e805afcad2d1d6d2dd187456a969db3a8e2e792c972bb85",
-    ];
-    let auth_digest = files[1].as_ref().ok().map(|actual| {
-        ring::digest::digest(&ring::digest::SHA256, actual)
-            .as_ref()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    });
-    versions.iter().enumerate().any(|(version, expected)| {
-        files
-            .iter()
-            .zip(expected)
-            .enumerate()
-            .all(|(index, (actual, bytes))| {
-                actual.as_ref().is_ok_and(|actual| {
-                    actual.as_slice() == *bytes
-                        || (index == 0 && version == 1 && previous_beta2_entry)
-                        || (index == 1
-                            && previous_auth
-                                .get(version)
-                                .is_some_and(|hash| auth_digest.as_deref() == Some(*hash)))
-                })
-            })
-    })
+    if versions.iter().any(|expected| {
+        files.iter().zip(expected).all(|(actual, bytes)| {
+            actual
+                .as_ref()
+                .is_ok_and(|actual| actual.as_slice() == *bytes)
+        })
+    }) {
+        return true;
+    }
+    // Digests only recognize complete sets already installed by earlier builds
+    // (including removed beta payloads); they never select or install a payload.
+    let [Ok(entry), Ok(auth), Ok(app)] = &files else {
+        return false;
+    };
+    historical_entry_set(&[sha256_hex(entry), sha256_hex(auth), sha256_hex(app)])
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -289,12 +306,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn compatible_accepts_complete_version_sets_but_not_mixed_files() {
+    fn compatible_accepts_complete_shipping_sets_but_not_mixed_files() {
         let dir = crate::api::test_support::TestDir::new("entry-login-version-sets");
         let app = dir.0.join("lib/python3.12/site-packages/qwenpaw/app");
         std::fs::create_dir_all(&app).unwrap();
         let patches = Path::new(env!("CARGO_MANIFEST_DIR")).join("../patches");
-        for version in ["2.3.0.post1", "2.3.1b2", "2.3.1b3", "2.3.1"] {
+        for version in ["2.3.1.post1", "2.3.0.post1", "2.3.1"] {
             let payload = patches.join(format!("qwenpaw-{version}-base-path/payload/app"));
             for name in ["fnos_entry.py", "auth.py", "_app.py"] {
                 std::fs::copy(payload.join(name), app.join(name)).unwrap();
@@ -307,92 +324,81 @@ mod tests {
         )
         .unwrap();
         assert!(!compatible(&dir.0));
+        for removed in ["2.3.1b2", "2.3.1b3"] {
+            assert!(!crate::version::has_bundled_patch(removed), "{removed}");
+        }
     }
 
     #[test]
-    fn compatible_accepts_pre_console_fix_auth_only_with_matching_version_files() {
+    fn compatible_accepts_pre_console_fix_auth_for_post1_with_matching_files() {
         let dir = crate::api::test_support::TestDir::new("entry-login-before-console-fix");
         let app = dir.0.join("lib/python3.12/site-packages/qwenpaw/app");
         std::fs::create_dir_all(&app).unwrap();
         let patches = Path::new(env!("CARGO_MANIFEST_DIR")).join("../patches");
-        for version in ["2.3.0.post1", "2.3.1b2"] {
-            let payload = patches.join(format!("qwenpaw-{version}-base-path/payload/app"));
-            for name in ["fnos_entry.py", "_app.py"] {
-                std::fs::copy(payload.join(name), app.join(name)).unwrap();
-            }
-            let mut previous = std::fs::read_to_string(payload.join("auth.py")).unwrap();
-            let start = previous.find("# These Console routes serve only").unwrap();
-            let end = start + previous[start..].find("# ---------------------------------------------------------------------------\n# Helpers").unwrap();
-            previous.replace_range(start..end, "");
-            let start = previous
-                .find("        if request.method in {\"GET\", \"HEAD\"} and (")
-                .unwrap();
-            let end = start
-                + previous[start..]
-                    .find("        if path == \"/api/config/theme\"")
-                    .unwrap();
-            previous.replace_range(start..end, "");
-            std::fs::write(app.join("auth.py"), &previous).unwrap();
-            assert!(compatible(&dir.0), "historical {version}");
-            std::fs::copy(
-                patches.join("qwenpaw-2.3.1b3-base-path/payload/app/_app.py"),
-                app.join("_app.py"),
-            )
-            .unwrap();
-            assert!(
-                !compatible(&dir.0),
-                "beta3 must not accept historical {version} auth"
-            );
-            std::fs::copy(payload.join("_app.py"), app.join("_app.py")).unwrap();
-            std::fs::write(app.join("auth.py"), format!("{previous}\n# unknown edit\n")).unwrap();
-            assert!(!compatible(&dir.0), "unknown auth edit");
-            std::fs::write(app.join("auth.py"), previous).unwrap();
-            let other = if version == "2.3.0.post1" {
-                "2.3.1b2"
-            } else {
-                "2.3.0.post1"
-            };
-            std::fs::copy(
-                patches.join(format!("qwenpaw-{other}-base-path/payload/app/_app.py")),
-                app.join("_app.py"),
-            )
-            .unwrap();
-            assert!(!compatible(&dir.0), "mixed version files");
+        let payload = patches.join("qwenpaw-2.3.0.post1-base-path/payload/app");
+        for name in ["fnos_entry.py", "_app.py"] {
+            std::fs::copy(payload.join(name), app.join(name)).unwrap();
         }
+        let mut previous = std::fs::read_to_string(payload.join("auth.py")).unwrap();
+        let start = previous.find("# These Console routes serve only").unwrap();
+        let end = start + previous[start..].find("# ---------------------------------------------------------------------------\n# Helpers").unwrap();
+        previous.replace_range(start..end, "");
+        let start = previous
+            .find("        if request.method in {\"GET\", \"HEAD\"} and (")
+            .unwrap();
+        let end = start
+            + previous[start..]
+                .find("        if path == \"/api/config/theme\"")
+                .unwrap();
+        previous.replace_range(start..end, "");
+        assert_eq!(
+            sha256_hex(previous.as_bytes()),
+            "b4f0cd75786a5abeb36597d524b939545f95a81c6bce9f45b523fd6f77bde164"
+        );
+        std::fs::write(app.join("auth.py"), &previous).unwrap();
+        assert!(compatible(&dir.0), "historical 2.3.0.post1");
+        std::fs::copy(
+            patches.join("qwenpaw-2.3.1-base-path/payload/app/_app.py"),
+            app.join("_app.py"),
+        )
+        .unwrap();
+        assert!(
+            !compatible(&dir.0),
+            "2.3.1 _app.py must not accept post1 historical auth"
+        );
+        std::fs::copy(payload.join("_app.py"), app.join("_app.py")).unwrap();
+        std::fs::write(app.join("auth.py"), format!("{previous}\n# unknown edit\n")).unwrap();
+        assert!(!compatible(&dir.0), "unknown auth edit");
     }
 
     #[test]
-    fn compatible_accepts_beta2_before_managed_client_scope_fix() {
-        let dir = crate::api::test_support::TestDir::new("entry-login-beta2-before-scope-fix");
-        let app = dir.0.join("lib/python3.12/site-packages/qwenpaw/app");
-        std::fs::create_dir_all(&app).unwrap();
-        let payload = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../patches/qwenpaw-2.3.1b2-base-path/payload/app");
-        for name in ["auth.py", "_app.py"] {
-            std::fs::copy(payload.join(name), app.join(name)).unwrap();
+    fn historical_digest_sets_accept_only_the_explicit_triplets() {
+        let mut seen = std::collections::HashSet::new();
+        for row in &HISTORICAL_ENTRY_SETS {
+            for hash in row {
+                assert_eq!(hash.len(), 64);
+                assert!(hash
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+            }
+            assert!(seen.insert(*row), "duplicate historical triplet");
+            let current = [row[0].to_string(), row[1].to_string(), row[2].to_string()];
+            assert!(historical_entry_set(&current), "{row:?}");
+            for index in 0..3 {
+                let mut mutated = current.clone();
+                let first = if mutated[index].starts_with('0') {
+                    "1"
+                } else {
+                    "0"
+                };
+                mutated[index].replace_range(..1, first);
+                assert_ne!(mutated[index], current[index]);
+                assert!(
+                    !historical_entry_set(&mutated),
+                    "mutated index {index} of {row:?}"
+                );
+            }
         }
-        let current = std::fs::read_to_string(payload.join("fnos_entry.py")).unwrap();
-        let previous = current
-            .replace(
-                "def _native_scope(scope):\n    headers = scope.get('headers', ())\n    native = (b'x-fnos-entry-command', b'native') in headers\n    result = dict(scope, fnos_native_proxy=native, fnos_entry=None if native else _PRIVATE)\n    result.pop('fnos_managed_client_ip', None)\n    if native:\n        managed = next((value for name, value in headers if name == b'x-fnos-managed-client-ip'), None)\n        if managed is not None:\n            try:\n                result['fnos_managed_client_ip'] = managed.decode('ascii')\n            except UnicodeDecodeError:\n                pass\n    return result\n\n\n",
-                "",
-            )
-            .replace(
-                "        await app(_native_scope(scope), receive, send)",
-                "        native = (b'x-fnos-entry-command', b'native') in scope.get('headers', ())\n        await app(dict(scope, fnos_native_proxy=native, fnos_entry=None if native else _PRIVATE), receive, send)",
-            );
-        let digest = ring::digest::digest(&ring::digest::SHA256, previous.as_bytes());
-        let digest = digest
-            .as_ref()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
-        assert_eq!(
-            digest,
-            "d8d710885d84d0f1ed2361285e9ef280c206f72923fd5e338ef2469d378d72f1"
-        );
-        std::fs::write(app.join("fnos_entry.py"), previous).unwrap();
-        assert!(compatible(&dir.0));
     }
 
     #[test]
