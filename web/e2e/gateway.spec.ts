@@ -275,6 +275,39 @@ test("packaged panel uses Vue handlers and follows a real log append before fall
   await statusOnly;
 });
 
+test("log source switch streams, exports and clears supervisor.log through the real Gateway", async ({ page, request }) => {
+  const fixture = await metadata(request);
+  const supervisorLog = join(dirname(fixture.files.kernelLog), "supervisor.log");
+  await page.goto(prefix);
+  await page.locator('[data-section="logs"]').click();
+  await expect(page.locator('.log-file-name')).toHaveText('qwenpaw.log');
+  await openLogTools(page);
+  await page.locator('[data-source="supervisor"]').click();
+  await expect(page.locator('.log-file-name')).toHaveText('supervisor.log');
+  await expect(page.locator('#logTerminal')).toContainText('[Supervisor]', { timeout: 7000 });
+  await page.waitForTimeout(2200); // Let the 2s metadata watcher sample both log files.
+
+  const line = `panel-sse-${randomUUID()}`;
+  await appendFile(supervisorLog, `${line}\n`);
+  const kernelMarker = `kernel-keep-${randomUUID()}`;
+  await appendFile(fixture.files.kernelLog, `${kernelMarker}\n`);
+  await expect(page.locator('#logTerminal')).toContainText(line, { timeout: 7000 });
+
+  const pendingDownload = page.waitForEvent('download');
+  await page.locator('#exportLogsBtn').click();
+  const download = await pendingDownload;
+  expect(download.suggestedFilename()).toMatch(/^supervisor-.*\.log$/);
+
+  const kernelBefore = await readFile(fixture.files.kernelLog, 'utf8');
+  await openLogTools(page);
+  await page.locator('#clearLogsBtn').click();
+  await expect(page.locator('#modalTitle')).toHaveText('删除服务日志');
+  await expect(page.locator('#customModal')).toContainText('supervisor.log');
+  await page.locator('#modalConfirmBtn').click();
+  await expect.poll(async () => readFile(supervisorLog, 'utf8')).not.toContain(line);
+  expect(await readFile(fixture.files.kernelLog, 'utf8')).toBe(kernelBefore);
+});
+
 test("Gateway transport exposes the prefixed console over real UDS and enforces real CSRF", async ({ page, request }, testInfo) => {
   const fixture = await metadata(request);
   testInfo.annotations.push({ type: "transport", description: fixture.transport },

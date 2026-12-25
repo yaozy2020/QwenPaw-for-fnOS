@@ -295,7 +295,12 @@ pub(super) async fn events(
     // Subscribe before the first read so a change during rendering stays pending.
     let rx = state.events.subscribe();
     let first = render_snapshot_blocking(state.clone()).await;
-    let log_path = (req.uri().query() == Some("watch=logs")).then(|| state.kernel_log.clone());
+    let log_paths = (req.uri().query() == Some("watch=logs")).then(|| {
+        vec![
+            std::path::PathBuf::from(&state.kernel_log),
+            super::logs::supervisor_log_path(&state),
+        ]
+    });
     let metrics = (req.uri().query() == Some("watch=metrics")).then(|| {
         let kernel = state.kernel.clone();
         state.metrics.subscribe(move || kernel.metrics_now())
@@ -310,8 +315,8 @@ pub(super) async fn events(
     });
     let first_stream = tokio_stream::once(Ok(Event::default().event("snapshot").data(first)));
     let updates: std::pin::Pin<Box<dyn Stream<Item = Result<Event, Infallible>> + Send>> =
-        if let Some(path) = log_path {
-            Box::pin(snap_stream.merge(log_changes(path, std::time::Duration::from_secs(2))))
+        if let Some(paths) = log_paths {
+            Box::pin(snap_stream.merge(log_changes(paths, std::time::Duration::from_secs(2))))
         } else if let Some(metrics) = metrics {
             let samples = metrics.map(|(pid, start, cpu, mem)| {
                 let start = start
@@ -332,7 +337,7 @@ pub(super) async fn events(
 
 // Only an opted-in management stream watches metadata. Log text stays on the bounded /logs route.
 fn log_changes(
-    path: String,
+    paths: Vec<std::path::PathBuf>,
     period: std::time::Duration,
 ) -> impl Stream<Item = Result<Event, Infallible>> {
     use std::os::unix::fs::MetadataExt;
@@ -341,16 +346,23 @@ fn log_changes(
     let mut previous = None;
     tokio_stream::wrappers::IntervalStream::new(interval)
         .then(move |_| {
-            let path = path.clone();
+            let paths = paths.clone();
             async move {
-                tokio::fs::metadata(path)
-                    .await
-                    .ok()
-                    .map(|m| (m.ino(), m.len(), m.mtime(), m.mtime_nsec()))
+                let mut snapshot = Vec::with_capacity(paths.len());
+                for path in paths {
+                    snapshot.push(
+                        tokio::fs::metadata(path)
+                            .await
+                            .ok()
+                            .map(|m| (m.ino(), m.len(), m.mtime(), m.mtime_nsec())),
+                    );
+                }
+                snapshot
             }
         })
         .filter_map(move |next| {
-            let changed = previous.replace(next).is_some_and(|old| old != next);
+            let changed = previous.as_ref().is_some_and(|old| *old != next);
+            previous = Some(next);
             changed.then(|| Ok(Event::default().event("log-change").data("1")))
         })
 }
@@ -423,9 +435,31 @@ mod tests {
         let dir = TestDir::new("log-changes");
         let state = dir.state(crate::api::test_support::free_port());
         let file = state.kernel_log.clone();
-        let changes = log_changes(file.clone(), Duration::from_millis(10));
+        let supervisor_file = std::path::PathBuf::from(&state.var_dir).join("supervisor.log");
+        std::fs::write(&supervisor_file, "panel-initial\n").unwrap();
+        let changes = log_changes(
+            vec![
+                std::path::PathBuf::from(file.clone()),
+                supervisor_file.clone(),
+            ],
+            Duration::from_millis(10),
+        );
         tokio::pin!(changes);
         let idle = Duration::from_millis(80);
+        assert!(tokio::time::timeout(idle, changes.next()).await.is_err());
+        {
+            use std::io::Write;
+            let mut writer = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&supervisor_file)
+                .unwrap();
+            writeln!(writer, "supervisor-only append").unwrap();
+        }
+        let _panel_change = tokio::time::timeout(Duration::from_secs(2), changes.next())
+            .await
+            .expect("supervisor.log append must emit log-change")
+            .unwrap()
+            .unwrap();
         assert!(tokio::time::timeout(idle, changes.next()).await.is_err());
         // Publish one metadata transition; create + write can be sampled separately.
         let ready = dir.0.join("sample.log");
@@ -443,6 +477,60 @@ mod tests {
             .unwrap()
             .unwrap()
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn watch_logs_stream_notifies_for_both_kernel_and_supervisor_files() {
+        use std::time::Duration;
+
+        let dir = TestDir::new("watch-logs-both-files");
+        let state = dir.state(crate::api::test_support::free_port());
+        let supervisor_log = std::path::PathBuf::from(&state.var_dir).join("supervisor.log");
+        std::fs::write(&state.kernel_log, "kernel-start\n").unwrap();
+        std::fs::write(&supervisor_log, "panel-start\n").unwrap();
+        let kernel_log = std::path::PathBuf::from(&state.kernel_log);
+
+        let request = Request::builder()
+            .method("GET")
+            .uri("/events?watch=logs")
+            .header("X-Supervisor-Token", &state.token)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = events(State(state), request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let mut stream = response.into_body().into_data_stream();
+        let first = tokio::time::timeout(Duration::from_secs(2), stream.next())
+            .await
+            .expect("initial snapshot frame")
+            .unwrap()
+            .unwrap();
+        assert!(std::str::from_utf8(&first)
+            .unwrap()
+            .contains("event: snapshot"));
+
+        for (path, marker) in [
+            (supervisor_log, "panel-sse-append"),
+            (kernel_log, "kernel-sse-append"),
+        ] {
+            let writer = tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                use std::io::Write;
+                let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+                writeln!(file, "{marker}").unwrap();
+            });
+            let mut saw_change = false;
+            while let Ok(Some(Ok(chunk))) =
+                tokio::time::timeout(Duration::from_secs(5), stream.next()).await
+            {
+                let text = std::str::from_utf8(&chunk).unwrap();
+                if text.contains("event: log-change") {
+                    saw_change = true;
+                    break;
+                }
+            }
+            writer.await.unwrap();
+            assert!(saw_change, "expected log-change event for {marker}");
+        }
     }
 
     #[test]

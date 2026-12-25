@@ -149,6 +149,33 @@ test("Gateway pages call native REST routes with exact request shapes", async ()
   ]);
 });
 
+test("log APIs pass supervisor source explicitly and keep kernel URLs unchanged", async () => {
+  const captured = [];
+  const client = createApiClient({
+    pathname: "/app/qwenpaw/index.html",
+    cookie: () => "qwenpaw_csrf=csrf-token",
+    now: () => 123,
+    fetch: async (url, init) => {
+      captured.push({
+        url,
+        method: init?.method ?? "GET",
+        csrf: init?.headers ? new Headers(init.headers).get("x-csrf-token") : null,
+      });
+      return jsonResponse({ success: true, logs: [] });
+    },
+  });
+  await client.logs(40);
+  await client.logs(40, "supervisor");
+  await client.clearLogs();
+  await client.clearLogs("supervisor");
+  assert.deepEqual(captured, [
+    { url: "/app/qwenpaw/api/logs?tail=40&_t=123", method: "GET", csrf: null },
+    { url: "/app/qwenpaw/api/logs?tail=40&source=supervisor&_t=123", method: "GET", csrf: null },
+    { url: "/app/qwenpaw/api/logs/clear", method: "POST", csrf: "csrf-token" },
+    { url: "/app/qwenpaw/api/logs/clear?source=supervisor", method: "POST", csrf: "csrf-token" },
+  ]);
+});
+
 test("Web proxy port API reads the active access and submits public or loopback changes with CSRF", async () => {
   const captured = [];
   const client = createApiClient({
