@@ -1,6 +1,6 @@
 # 当前交接：QwenPaw for fnOS
 
-更新于 2026-12-25。本文集中记录发布状态、当前送审物料和必要证据。现行行为见[管理契约](management-contract-inventory.md)，操作与验证纪律见 [AGENTS.md](../AGENTS.md) 和[架构与验证](management-refactor-plan.md)。
+更新于 2026-12-26。本文集中记录发布状态、当前送审物料和必要证据。现行行为见[管理契约](management-contract-inventory.md)，操作与验证纪律见 [AGENTS.md](../AGENTS.md) 和[架构与验证](management-refactor-plan.md)。
 
 ## 发布状态与日志规则
 
@@ -18,7 +18,8 @@
 | 1.7.4 | 已完成 2.3.1 适配并构建签名包，未送审 |
 | 1.7.5 | 开发验证阶段，安装向导可选工作目录，最低 fnOS 1.2.1200，未送审 |
 | 1.8.0 | **已上架**（2026-12-19 用户确认）。post1 登录清理及健康检查诊断的签名、包内复验见下节 |
-| 1.8.1（开发中，未发布） | 开发版本；本轮适配 QwenPaw `2.3.1.post1` 并移除 `2.3.1b2`/`2.3.1b3` 随包兼容，见下节 |
+| 1.8.1 | 未单独发布；该批未发布变更已合并入 1.8.2，见下节 |
+| 1.8.2 | 当前开发版本（`manifest` 已为 1.8.2）；合并 1.8.1 批次及后续 UI、端口、日志变更。已完成本地源码级验证，未构建本版 FPK、未签名、未送审、未发布 |
 
 > **发布状态订正（2026-12-19）**：1.8.0 已上架。本文档其余「未送审」「尚未送审」表述记录的是
 > 各自签名包在其构建日期时的状态，属于历史证据，按项目约定保留不改；判断当前发布状态
@@ -27,6 +28,19 @@
 用户确认 1.6.8 更新已撤回。1.6.9 已合并到 `main`，提交 `d4cfec6` 的[六项 CI](https://github.com/yaozy2020/QwenPaw-for-fnOS/actions/runs/49005123787)通过，本地未生成正式签名包。1.7.0 的送审更新日志汇总 1.6.8–1.7.0。
 
 更新日志按实际发布批次：单版本只写本版；多个未发布版本一起发布时才累计这批变更，不重复已发布历史。现有 1.6.6 送审包在规则明确前生成，包内仍包含 1.6.0–1.6.6 累计日志；本次文档清理保留该不可变物料，不修改 manifest 或重签包，后续说明按新规则执行。
+
+## 1.8.2 版本合并与本地验证批次（2026-12-26，未构建 FPK、未签名、未送审、未发布）
+
+- 版本与日志：`manifest` 版本由未发布的 `1.8.1` 推进为正式形态 `1.8.2`，经 `scripts/sync-version.py` 同步 README badge、`supervisor/Cargo.toml` 与 `Cargo.lock` 并 `--check` 通过；`AUDIT_REPORT.md` 已重生成。1.8.1 不再单列日志，`manifest changelog` 与 README `### 1.8.2 更新日志` 只保留一段合并精简说明（覆盖 `2.3.1.post1` 基线与移除旧 Beta 随包适配、Miuix/飞牛双风格与首装引导、日志来源切换、端口契约优化），保留 README `### 1.8.0 更新日志` 原文与「1.8.0 已上架（2026-12-19 确认）」事实。`manifest desc` 风格标签统一为「Miuix/飞牛双风格」，README 功能列表日志项同步内核/面板日志来源切换。`docs/management-contract-inventory.md` 顶部工作树指称更新为 1.8.2。
+- 代码基线：基于已合入本地 UI 提交 `5a364d7`、M5 端口与报错合并 `4a02952`、M6 日志来源切换合并 `72648e5`、M7 UI 修复合并 `12f9a0e` 的分支。内核基线 `patches/verified-version` 仍为 `2.3.1.post1`，`patches/retained-versions` 未改。本轮只改版本、日志、文档及 `platform.rs` 非 1.8.0 迁移目标单测数组（补入 `"1.8.2"`），未运行 `build.sh`、未打包 FPK、未签名、未 push/tag。
+- 1.8.0 一次性换源与端口契约实测：1.8.2 二进制下 `pending_upgrade_mirror` 对目标 `1.8.2` 返回 `None`（单测通过）；`test-platform-callbacks.py` 按 manifest 版本进入非 1.8.0 分支，验证空源升级不写 `pip-mirror`、交接/重装升级保留已选下载源且不生成 `pip-mirror-1.8.0` 标记，显式固定内核端口偏好在未传 `wizard_port` 时保留、占用回退如实提示，全部通过。
+- 已执行本地验证（均在 worktree `wt-8` 内完成，临时文件与缓存放于 `build/validation/rel182/`，证据日志在 `build/validation/rel182/logs/`）：
+  - Rust（工具链 1.99.1，全程 `--locked --offline`，共享注册表仅软链读取）：`cargo fmt --all -- --check`、`cargo build --release --locked --offline --bins`、`cargo clippy --locked --offline --all-targets -- -D warnings` 全部 rc=0。普通 release 二进制 SHA-256：`qwenpaw-supervisor` 为 `a6edf1de05058a52a74a9dd41aff00521b6a4da73322ddf6290555298799dca5`，`qwenpaw-test-runtime` 为 `7808c9c8c06c6c50e3c0f900373db6f650ec29570304a3def664a0fb68a5936a`。
+  - Rust 单测：非 root（user+mount+私有 net 命名空间、共享宿主 PID 命名空间使 session/pgid > 1、内层 euid 1000）`cargo test --locked --offline` 主程序 537 项通过（跳过下述 1 项 root 专属用例）、test-runtime 15 项通过，0 失败、0 忽略；`gateway::tests::real_uds_sse_quota_keeps_status_and_authenticated_readiness_available` 在内层 euid 0 隔离命名空间单独通过（1 项）。合计主程序 538 项与 test-runtime 15 项全部通过。
+  - 前端（内层 euid 1000，`PLAYWRIGHT_CHROMIUM_EXECUTABLE` 指向 `build/playwright-browsers/chromium_headless_shell-1194/chrome-linux/headless_shell`）：`npm run typecheck` rc=0；`STRICT_CI=1 npm test` 376 项通过、0 失败、0 跳过、0 取消。`npm run test:e2e:gateway` 单次确认仍在 `browser-gateway.py` 阶段因 `OSError: [Errno 22] Invalid argument`（单 UID 映射命名空间无法 `chown` 到内层 1000）失败退出，webServer 未启动、未进入浏览器断言（其清理核对项全部通过，含源码哈希未变、端口关闭与哨兵存活）。
+  - 普通 release 黑盒（内层 euid 1000、user+mount 命名空间，显式传 `QWENPAW_TEST_SUP_BIN`/`QWENPAW_TEST_RUNTIME_BIN` 为上述 release 二进制绝对路径）：`test-supervisor-api.py` 15 组 PASS（rc=0，含端口错误码拆分、`GET /port/check` 预检与占用回退）；`test-config-callback.sh` 27 项 OK 全过（ALL CHECKS PASSED）；`test-platform-callbacks.py` 97 个场景通过（rc=0）。
+  - 静态门禁：`scripts/preflight.sh`、`sync-version.py --check`、`gen-audit.py --check`、`STRICT_CI=1 scripts/lint.sh` 全部 rc=0；`lint.sh` 使用预置且 SHA-256 与钉值 `f35ae15a…` 一致的 shellcheck 0.10.0 缓存副本离线通过，未触发 curl 下载。
+- 未覆盖与限制：上述结果均为源码与本地普通 release 二进制验证，不替代 1.8.2 FPK 构建审计、签名验签及真机安装/升级验收。1.8.2 未构建调试或签名 FPK、未送审、未发布、未做真实 NAS/手机/外层 HTTPS 验收；`test-gateway-uds.py` 多 UID 夹具与 Gateway Playwright E2E 受本环境单 UID user namespace 限制未跑通，送审前须在 CI 或满足多 UID 的环境补齐。
 
 ## 2.3.1.post1 适配与旧 Beta 随包兼容移除（2026-12-25，未签名、未送审、未发布）
 

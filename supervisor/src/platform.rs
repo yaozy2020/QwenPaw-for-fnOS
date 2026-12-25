@@ -1617,7 +1617,7 @@ mod tests {
         let path = var.join("pip-mirror");
         let root = var.to_str().unwrap();
         fs::write(&path, "https://mirrors.aliyun.com/pypi/simple/\n").unwrap();
-        for target in ["1.7.3", "1.8.0-1", "1.8.1", "1.9.0"] {
+        for target in ["1.7.3", "1.8.0-1", "1.8.1", "1.8.2", "1.9.0"] {
             assert_eq!(pending_upgrade_mirror(root, target).unwrap(), None);
         }
         assert_eq!(
