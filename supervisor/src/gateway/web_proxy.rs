@@ -1346,9 +1346,8 @@ mod tests {
     fn console_public_reads_match_all_shipping_auth_payloads() {
         for source in [
             include_str!("../../../patches/qwenpaw-2.3.0.post1-base-path/payload/app/auth.py"),
-            include_str!("../../../patches/qwenpaw-2.3.1b2-base-path/payload/app/auth.py"),
-            include_str!("../../../patches/qwenpaw-2.3.1b3-base-path/payload/app/auth.py"),
             include_str!("../../../patches/qwenpaw-2.3.1-base-path/payload/app/auth.py"),
+            include_str!("../../../patches/qwenpaw-2.3.1.post1-base-path/payload/app/auth.py"),
         ] {
             let paths = source
                 .split("_CONSOLE_PUBLIC_PATHS:")

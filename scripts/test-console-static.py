@@ -665,9 +665,18 @@ class ConsoleStaticFilesTests(unittest.IsolatedAsyncioTestCase):
         # Two kernels can share auth.py but expose different Console routes.
         sources = {name: (self.module_root / 'app' / name).read_bytes()
                    for name in ('auth.py', '_app.py', 'base_path.py', 'console_static.py')}
-        matches = [patch / 'payload/console' for patch in (ROOT / 'patches').glob('qwenpaw-*-base-path')
-                   if all((patch / 'payload/app' / name).read_bytes() == data for name, data in sources.items())]
-        self.assertEqual(len(matches), 1, "test must use a unique shipping Console and backend pair")
+        matches = []
+        required = ('auth.py', '_app.py', 'console_static.py')
+        for patch in (ROOT / 'patches').glob('qwenpaw-*-base-path'):
+            app_dir = patch / 'payload/app'
+            if not all((app_dir / name).is_file() and (app_dir / name).read_bytes() == sources[name]
+                       for name in required):
+                continue
+            payload_base = app_dir / 'base_path.py'
+            if payload_base.is_file() and payload_base.read_bytes() != sources['base_path.py']:
+                continue
+            matches.append(patch / 'payload/console')
+        self.assertEqual(len(matches), 1, f"expected one shipping Console/backend pair, got {matches}")
         client = await self.real_route_client(native_auth=True)
         pages = console_page_paths(matches[0])
         for path in pages:

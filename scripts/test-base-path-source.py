@@ -23,7 +23,7 @@ PATCH = b'''--- a/src/qwenpaw/app/example.py
 --- /dev/null
 +++ b/src/qwenpaw/app/requirements.lock
 @@ -0,0 +1 @@
-+qwenpaw==2.3.1b2
++qwenpaw==2.3.1.post1
 '''
 
 
@@ -48,7 +48,7 @@ class SourceTests(unittest.TestCase):
 
     def prepare(self, data, tree, patch, *, candidate=True):
         manifest = {'files': [{'path': 'app/example.py', 'original_sha256': hashlib.sha256(self.before).hexdigest()}]}
-        PREPARE['prepare_source'](data, tree, patch, version='2.3.1b2',
+        PREPARE['prepare_source'](data, tree, patch, version='2.3.1.post1',
                                   candidate_manifest=manifest if candidate else None)
 
     def test_insertions_without_context_require_an_unchanged_input(self):
@@ -70,7 +70,7 @@ class SourceTests(unittest.TestCase):
             if candidate:
                 self.assertFalse(lock.exists())
             else:
-                self.assertEqual(lock.read_bytes(), b'qwenpaw==2.3.1b2\n')
+                self.assertEqual(lock.read_bytes(), b'qwenpaw==2.3.1.post1\n')
 
     def test_conflicts_do_not_publish_partial_output_or_replace_an_existing_tree(self):
         tree = self.root / 'candidate'
@@ -108,18 +108,18 @@ class SourceTests(unittest.TestCase):
             self.assertEqual((source / name).read_bytes(), (base / 'payload' / name).read_bytes())
 
     def test_release_requires_matching_source_and_wheel_versions(self):
-        version = '2.3.1b2'
+        version = '2.3.1.post1'
         path = 'qwenpaw/__version__.py'
         source = self.root / 'src' / path
         source.parent.mkdir(parents=True)
         with zipfile.ZipFile(io.BytesIO(), 'w') as wheel:
-            wheel.writestr('qwenpaw-2.3.1b2.dist-info/METADATA', f'Name: qwenpaw\nVersion: {version}\n')
-            wheel.writestr(path, b'__version__ = "2.3.1b2"\n')
+            wheel.writestr('qwenpaw-2.3.1.post1.dist-info/METADATA', f'Name: qwenpaw\nVersion: {version}\n')
+            wheel.writestr(path, b'__version__ = "2.3.1.post1"\n')
             source.write_bytes(wheel.read(path))
             BUILD['check_release'](wheel, self.root, version)
             with self.assertRaisesRegex(ValueError, 'wheel'):
-                BUILD['check_release'](wheel, self.root, '2.3.1b3')
-            source.write_bytes(b'__version__ = "2.3.1b3"\n')
+                BUILD['check_release'](wheel, self.root, '2.3.1')
+            source.write_bytes(b'__version__ = "2.3.1"\n')
             with self.assertRaisesRegex(ValueError, 'source version'):
                 BUILD['check_release'](wheel, self.root, version)
 

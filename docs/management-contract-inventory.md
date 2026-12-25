@@ -51,7 +51,7 @@
 - 独立 TCP 只有 GET/HEAD、200 的已知哈希资产使用一年 immutable；识别 `/assets/` 及 `/app/qwenpaw/web/assets/` 下单层 Vite 文件名，八位哈希可含 `-` 和 `_`。HTML、API、预览与错误响应不使用此缓存。
 - Gateway 和独立端口仅对已知内置页面及单段 `/apps/<id>` 的 GET/HEAD 统一尾斜杠，保留查询串；不扩大到图片、未知页面、API 和写请求。文件预览 URL 中已编码的 `#`、`%` 可作为文件名内容，保留原始编码、HEAD、Range 和 If-Range，不对预览内容做 Console 重写。
 
-**Console 只读路径**：2.3.1/post1/beta2/beta3 的原生访客通道允许明确的内置页面，以及 `/chat/*`、`/settings/*`、`/console/*`、单段 `/apps/<id>` 和 7 个随包图片，仅限 GET/HEAD。页面与图片不依赖 localStorage Bearer，页面内业务 API 继续原生鉴权；未知路径、任意插件页面、更深 App 子路径及写请求不自动放行。Rust 旧内核预检与 Python 载荷规则一致。回归从实际出货 JS 提取 38 个页面实例，清单提取失败必须报错。
+**Console 只读路径**：`2.3.1.post1`、`2.3.1`、`2.3.0.post1` 的原生访客通道允许明确的内置页面，以及 `/chat/*`、`/settings/*`、`/console/*`、单段 `/apps/<id>` 和 7 个随包图片，仅限 GET/HEAD。页面与图片不依赖 localStorage Bearer，页面内业务 API 继续原生鉴权；未知路径、任意插件页面、更深 App 子路径及写请求不自动放行。Rust 旧内核预检与 Python 载荷规则一致。回归从实际出货 JS 提取 38 个页面实例，清单提取失败必须报错。
 
 **密码恢复**：`POST /kernel/admin-password` 只接受新密码，保留管理授权、CSRF 和操作互斥，经核验私有通道检查账号及桌面绑定并原子替换原生密码和签名密钥。不清空账号、不重启内核、不改飞牛会话或绑定；新记录使用参数化 scrypt，旧 SHA-256 验证成功后迁移。旧 `/kernel/reset-auth` 不再注册，历史 journal 仍恢复。收养实例返回 `native_auth_adopted_restart_required`，须先重启内核重建私有通道。
 
@@ -59,13 +59,13 @@
 
 管理变更的 Origin 只接受唯一合法 http/https 来源；管理、上游和独立 TCP 写操作均拒绝重复、非法、same-site 或 cross-site 的 Sec-Fetch-Site，缺失时仍执行各入口的既有校验。管理入口优先以唯一 X-Forwarded-Host/Proto 比较外部来源，兼容 fnOS 改写 Host。无 forwarded host 时按既有唯一 Referer 与 Origin 一致规则处理，缺失、非法或重复拒绝，日志不记录来源值。该校验不替代签名 CSRF 主防线；上游代理不套用管理 CSRF，其来源检查限制另见交接中的 H1。未知管理路由 404，方法错误 405/Allow，不开放通配 CORS。
 
-**客户端 IP 与限速**：beta2 和 beta3 仅信任核验 supervisor PID/UID 的私有 listener 所写 `fnos_managed_client_ip` scope；supervisor 剥离伪造头后注入实际 TCP 地址，直接 TCP 伪造头及全局 X-Forwarded-For 均不可信。保留 IP 失败、总频率及用户名数量限制；账号失败采用最高 30 秒的有界指数退避，正确登录清零，不因同名失败永久锁住正确密码。
+**客户端 IP 与限速**：`2.3.1.post1` 和 `2.3.1` 仅信任核验 supervisor PID/UID 的私有 listener 所写 `fnos_managed_client_ip` scope；supervisor 剥离伪造头后注入实际 TCP 地址，直接 TCP 伪造头及全局 X-Forwarded-For 均不可信。保留 IP 失败、总频率及用户名数量限制；账号失败采用最高 30 秒的有界指数退避，正确登录清零，不因同名失败永久锁住正确密码。
 
-**会话归属**：两套随包 Console 的请求封装处理 401 时，核对请求实际使用的 Authorization 与当前会话；不匹配只向调用方报告失败，不清除新凭证、不触发 Cookie 清理或登录跳转。Hub 请求同样核对 Token。启动校验在 verify 和 preview-session 返回后分别复核 Token，变化则进入可重试状态，不采信旧结果、不自动重放业务写操作。
+**会话归属**：随包适配版本的 Console 请求封装处理 401 时，核对请求实际使用的 Authorization 与当前会话；不匹配只向调用方报告失败，不清除新凭证、不触发 Cookie 清理或登录跳转。Hub 请求同样核对 Token。启动校验在 verify 和 preview-session 返回后分别复核 Token，变化则进入可重试状态，不采信旧结果、不自动重放业务写操作。
 
 登录或注册更换 Token 时，Console 同步保存新 Token，并等待序列化的 PawApps Cookie 清理响应及其响应体读取结束后才跳转。清理请求或读取失败不阻断登录，注销和 401 清理仍为非阻塞调用。若登录跳转已生效，重复渲染时保留当前登录页的原始目标，避免把 `/login` 再嵌套进 `redirect`。
 
-`2.3.1`、`2.3.1b2`、`2.3.1b3` 共用的 Console 仅在运行时挂载点和当前路径都匹配 `/app/qwenpaw/web` 时启用飞牛资源复查。复查使用同源会话，拒绝重定向，移除查询和片段，资源限同源挂载点 `assets/` 下的单层 JS、MJS、CSS 文件。默认版本端点为挂载点内的 `api/version`。显式配置的其他同源 API 基址继续使用无凭据请求，跨源 API 不参与飞牛就绪检查。独立入口保留原有策略。
+`2.3.1.post1` 与保留的 `2.3.1` 各自使用独立构建的随包 Console，仅在运行时挂载点和当前路径都匹配 `/app/qwenpaw/web` 时启用飞牛资源复查。复查使用同源会话，拒绝重定向，移除查询和片段，资源限同源挂载点 `assets/` 下的单层 JS、MJS、CSS 文件。默认版本端点为挂载点内的 `api/version`。显式配置的其他同源 API 基址继续使用无凭据请求，跨源 API 不参与飞牛就绪检查。独立入口保留原有策略。
 
 自动恢复在 30 秒内连续三轮核验版本 JSON、当前 HTML 和入口脚本，轮次间隔 1 秒，单次请求超时 2.5 秒。入口未变时，第三轮还要校验出错的依赖。新构建可以淘汰旧哈希资源。复查脚本或样式时，HTTP 200 仍需校验类型和正文，拒绝空白、HTML 及 `invalid token`。持续异常超时不消耗重载次数，同一构建沿用最多两次自动重载的限制。服务端鉴权策略不变。
 
@@ -80,8 +80,8 @@
 - 内核和独立反代支持 `0` 自动分配或 1024–65535 自定义。自启动前先绑定管理与独立 Web 入口，再选择内核回环端口。`service_port` 为 `0`、已占用或与入口冲突时自动分配并原子回写，后续启动优先复用空闲的已保存端口；`/status`、安装健康检查、Gateway 和反代读取实际端口。内部管理仅在未显式设置 SUPERVISOR_PORT 时退避至动态回环端口，0600 记录供健康检查读取。唯一可识别旧监督者须安全收尾，不能当外部冲突绕开。
 - 健康检查最终失败返回检查地址、已尝试轮次、耗时及最后一次失败详情，区分连接、请求写入、响应读取、HTTP 状态、JSON、`version` 字段缺失和版本不一致；安装错误保留 `health_timeout`。状态行和版本值限制长度并去除控制字符，不输出响应正文。安装重试、启动期限、取消及回滚行为保持原契约。
 - 安装在独立 staging/rollback venv 中进行。事务临时文件只移除普通文件或符号链接本身，再 create_new，拒绝其他类型；持久化提交决定区分恢复分支。未提交失败先停新实例、还原环境和 pin、恢复旧服务；恢复不完整保留证据并阻断写操作。
-- 2.3.1/post1/beta2/beta3 分别使用完整 Console、后端、bootstrap.lock 和 requirements.lock，清单校验路径与哈希；补丁根或锁缺失不能降级安装。锁内唯一 `qwenpaw==目标` 必须匹配，uv 仅接收锁并 `--require-hashes`，引导用 `--no-deps`。其他版本保持既有依赖解析，不宣称全锁。
-- uv 固定复制模式与 `var/uv-cache-v2`，按 UID 隔离，旧缓存保留；补丁文件不得写穿缓存。新缓存首次需下载。已知官方/历史摘要可接受，未知修改拒绝覆盖；旧资源只在 staging 按 delete_files 清单核验清理。新版 Console 重建后 post1 有 8,202 个历史删除记录；Rust 与 FPK 审计均限制为最多 12,288 条，安装清单总字节上限仍为 4 MiB。
+- `2.3.1.post1`、`2.3.1`、`2.3.0.post1` 分别使用完整 Console、后端、bootstrap.lock 和 requirements.lock，清单校验路径与哈希；补丁根或锁缺失不能降级安装。锁内唯一 `qwenpaw==目标` 必须匹配，uv 仅接收锁并 `--require-hashes`，引导用 `--no-deps`。`2.3.1.post1` 的 `base_path.py` 与上游官方文件一致、不重复入载荷，其余后端只打包 fnOS 私有差异。其他版本（含不再随包适配的 beta）保持既有依赖解析，不宣称全锁。
+- uv 固定复制模式与 `var/uv-cache-v2`，按 UID 隔离，旧缓存保留；补丁文件不得写穿缓存。新缓存首次需下载。已知官方/历史摘要可接受，未知修改拒绝覆盖；旧资源只在 staging 按 delete_files 清单核验清理。各版保留各自的删除清单；Rust 与 FPK 审计均限制为最多 12,288 条，安装清单总字节上限仍为 4 MiB。
 - 环境继承由 `child_process.rs` 在构造命令时控制。平台回调读取本次 `TRIM_APP_STATUS`、`TRIM_TEMP_LOGFILE`、身份和向导参数。启动 `service`、`serve` 时，在 `TRIM_*` 和 `wizard_*` 中只保留 `TRIM_APPDEST`、`TRIM_PKGVAR`、`TRIM_PKGHOME`、`TRIM_PKGETC`、`TRIM_DATA_SHARE_PATHS`、`TRIM_DATA_ACCESSIBLE_PATHS`、`TRIM_SERVICE_PORT` 和 `TRIM_API_TOKEN`。最后一项仅供本机飞牛授权查询，不持久化，不进入前端、日志或受管内核。创建 venv、运行 pip/uv、探测 Python 与内核、执行 init/app 时两类变量全部移除。过滤不改写父进程或既有会话。
 - `RuntimeAdapter` 固定 argv 管理 venv、pip、CLI 及限定探针，不承担 Python 管理策略。激活前重定位 console-script shebang；真实 venv 验证覆盖 sys.prefix、import、脚本执行及后续 pip。
 - `RuntimeAdapter` 统一设置 `qwenpaw init` 与 `qwenpaw app` 的 `PATH`。优先使用受管 venv，其次是飞牛 Node.js、Python 和可选工具，最后使用系统路径。仅在创建命令时检查 `/var/apps/<套件>/target` 与 `/volN/@appcenter/<套件>`，优先选择 `nodejs_v24` 和 `python312`。追加套件动态库时将系统多架构库目录置前。受管子进程统一清除外层 `VIRTUAL_ENV`、`PYTHONHOME` 和 `PYTHONPATH`，由 QwenPaw 自行管理虚拟环境状态；仅继承环境的子进程沿用注入的工具路径，不改变系统环境。
@@ -95,8 +95,8 @@
 - 1.7.2 在状态快照中增加 `autostartPaused`，提示异常退出、自动启动限次、启动失败后暂停自动启动，允许手动启动；它独立于阻止变更的 `install.recovery_required`。内核创建成功后清除提示。运行中本地版本探测失败且 HTTP 版本不确定时，平台回调返回错误，保留运行实例，避免误提安装。1.7.2-2 安装前检查运行环境卷可用空间至少 max(6 GiB, 现有环境估算大小 + 1 GiB)，应用数据卷至少 1 GiB，pip/uv 运行中检查 512 MiB，内核启动检查 256 MiB。普通自动启动 120 秒最多 3 次，私有控制通道自动安装 600 秒最多 2 次，使用独立持久计数；手动操作保留磁盘和事务检查。
 - 1.7.1 在监督者持锁、写入本次 `shutdown-generation.json` 前读取前次记录。前次仍为 running 或记录不可读时，保留事务恢复、已有内核收养及管理入口，跳过本次普通自动拉起；无记录或正常停服按原配置处理。显式安装、手动启动和配置重启仍执行各自的就绪条件。
 - 标记 `TRIM_APP_STATUS=UPGRADE` 且精确版本钉命中随包适配版本或有待应用补丁时，安装回调保留已保存设置，将内核检查和启动延迟到升级回调。1.7.1-1 覆盖补丁指纹相同的情况。升级回调启动管理进程前预判是否需补丁，待更新时抑制旧内核自启动；事务恢复后以重新读取的版本钉及补丁为准。旧包在卸载回调中可能清除停止记录，跨版本升级不能依赖该记录判断上次退出状态。
-- 外壳升级保留内核 pin；适配变化经原版本事务更新，旧 post1 等价指纹不能跳过本次 auth 补丁。私有入口按完整版本集合核验，只接受清单中的已知历史 auth/entry 组合，未知或跨版本混合拒绝；摘要以源码清单与 entry_login 校验为准。
-- `version_index.rs` 查询最近 10 个版本，按最早制品发布时间倒序，同时间或无日期用既有 PEP 440 规则；升级/降级独立比较版本，不看列表位置。`adapted_versions` 列出返回列表内的随包匹配项。`adapted_version` 仅兼容旧客户端，指向列表中的正式版基线。仅当 `patches/verified-version` 对应的正式版在列表内且不会引发降级时，才以 `recommended_version` 推荐和预选。`patches/retained-versions` 保留 post1、b2、b3 的手动安装与原版本恢复；其中 b2、b3 不推荐、不预选。外壳不会定时查源，同一时间只安装一版内核。
+- 外壳升级保留内核 pin；适配变化经原版本事务更新，旧 post1 等价指纹不能跳过本次 auth 补丁。私有入口按完整版本集合核验：当前随包与保留版本比对完整三文件字节，历史已安装文件（含不再随包的 b2/b3 及 pre-console-fix auth）仅按已知摘要三元组识别，未知或跨版本混合拒绝；这些历史摘要从不选择、修复或安装载荷。
+- `version_index.rs` 查询最近 10 个版本，按最早制品发布时间倒序，同时间或无日期用既有 PEP 440 规则；升级/降级独立比较版本，不看列表位置。`adapted_versions` 列出返回列表内的随包匹配项（当前仅 `2.3.1.post1`、`2.3.0.post1`、`2.3.1`，不含 beta）。`adapted_version` 仅兼容旧客户端，指向列表中的正式版基线。仅当 `patches/verified-version` 对应的正式版在列表内且不会引发降级时，才以 `recommended_version` 推荐和预选。`patches/retained-versions` 保留 `2.3.0.post1` 和 `2.3.1` 的手动安装与原版本恢复；`2.3.1b2`、`2.3.1b3` 等旧 beta 不再随包适配，手动选择仅走非随包依赖解析路径且不推荐、不预选。外壳不会定时查源，同一时间只安装一版内核。
 - 保留数据重装仅在 var 根属主/组正确且模式精确 0770 时收敛至 0750，不递归或 chown；其他权限与升级检查仍失败关闭。
 
 ## 管理台状态、导航和任务

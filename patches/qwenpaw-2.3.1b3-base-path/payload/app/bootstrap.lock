@@ -1,5 +1,0 @@
-# Extracted from requirements.lock during each upstream adaptation.
-pip==26.2.2 \
-    --hash=sha256:fd7f4dfa8190e014013b9f08f3e973f4e4c26ffd179a204895533a7254813a70
-uv==0.13.12 \
-    --hash=sha256:b474962e22ab0a1ee00921698763df427e944c166e27b0699c7f87db4dc80f7a

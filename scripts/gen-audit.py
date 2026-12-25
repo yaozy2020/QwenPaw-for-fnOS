@@ -81,7 +81,7 @@ def base_path_patch_summaries() -> list[tuple[str, str, int, int, int]]:
         manifest = json.loads(raw)
         size = sum(len(payload[entry['path']]) for entry in manifest['files'])
         result.append((version, hashlib.sha256(raw).hexdigest(), len(manifest["files"]),
-                       size, manifest["upstream_pr"]))
+                       size, manifest.get("upstream_pr")))
     return result
 
 
@@ -219,15 +219,14 @@ def render() -> str:
     a("")
     a("## QwenPaw base-path 与预构建 Console 补丁载荷")
     a("")
-    from shared_console import CONSUMERS, PROVIDER
     for base_version, patch_digest, patch_files, patch_bytes, upstream_pr in patch_summaries:
         a(f"### QwenPaw {base_version}")
         a("")
-        a(f"- 随包适配参考上游 PR `#{upstream_pr}`，安装时按本版清单校验。")
-        if base_version in CONSUMERS:
-            a(f"- Console 复用 `{PROVIDER}` 的静态资源，使用 Beta 兼容入口。")
+        if upstream_pr is not None:
+            a(f"- 随包适配参考上游 PR `#{upstream_pr}`，安装时按本版清单校验。")
         else:
-            a(f"- Console 使用 `{base_version}` 的随包适配资源。")
+            a("- 上游子路径支持（PR #8719）已包含在该正式基线中，本清单为 fnOS 适配，安装时按本版清单校验。")
+        a(f"- Console 使用 `{base_version}` 的随包适配资源。")
         a(f"- 完整清单含后端和预构建 Console 共 {patch_files} 个文件，去重压缩前合计 {patch_bytes:,} 字节。")
         a(f"- manifest SHA256：`{patch_digest}`")
         a("")

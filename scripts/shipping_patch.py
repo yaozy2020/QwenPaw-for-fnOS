@@ -12,9 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE_COMMITS = {
     "2.3.0": "0a21644e90d8ba37e20035b3bfb63880872cc2a2",
     "2.3.0.post1": "ee58cb1a64f2b21e825c525f73dc44bc7941edea",
-    "2.3.1b2": "6eea07b32efa766570716ac7dbea8dcb8cd2c182",
-    "2.3.1b3": "daf4fbcc6ebaf3936bdf51ccac465cd2aa51932d",
     "2.3.1": "48ed7eb7d51e12642b46d2e293d85363af9b828b",
+    "2.3.1.post1": "4f833b729b179b76714ddff5bd1fcb6385bdf652",
 }
 
 
@@ -81,20 +80,8 @@ def checked_payload(directory):
 
 def shipping_payloads(root=ROOT):
     """Yield the exact manifest and logical files consumed by staging and both audits."""
-    from shared_console import CONSUMERS, PROVIDER, compose_beta, shared_assets
-    patches = dict(shipping_patches(root))
-    consumers = CONSUMERS.intersection(patches)
-    if consumers and PROVIDER not in patches:
-        raise ValueError(f'Console provider {PROVIDER} must ship with {sorted(consumers)}')
-    # Verify the provider once, even when a retained beta precedes it in the list.
-    if consumers:
-        provider = checked_payload(patches[PROVIDER])
-        assets = shared_assets(root / 'patches', provider[1])
-    for version, directory in patches.items():
-        raw, payload = provider if consumers and version == PROVIDER else checked_payload(directory)
-        if version in consumers:
-            raw = compose_beta(raw, assets)
-            payload = {p: data for p, data in payload.items() if not p.startswith('console/')} | assets
+    for version, directory in shipping_patches(root):
+        raw, payload = checked_payload(directory)
         yield version, directory, raw, payload
 
 

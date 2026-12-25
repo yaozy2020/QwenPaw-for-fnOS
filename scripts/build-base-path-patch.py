@@ -198,7 +198,7 @@ def check_release(archive, source, version):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Build a version-matched QwenPaw + PR #8719 compatibility payload."
+        description="Build a version-matched QwenPaw fnOS base-path compatibility payload."
     )
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--official-wheel", type=Path, required=True)
@@ -227,14 +227,21 @@ def main():
             for name in archive.namelist()
             if not name.endswith("/")
         }
+        voice_zips = sorted(
+            name.removeprefix("qwenpaw/")
+            for name in official
+            if name.startswith("qwenpaw/official_channels/voice-") and name.endswith(".zip")
+        )
+        if len(voice_zips) != 1:
+            raise ValueError("expected exactly one bundled voice archive")
         backend_files = tuple(
-            "official_channels/voice-0.1.2.zip" if args.version in {"2.3.1b2", "2.3.1b3", "2.3.1"} and name == "official_channels/voice-0.1.0.zip" else name
+            voice_zips[0] if name.startswith("official_channels/voice-") else name
             for name in BACKEND_FILES
         )
         for relative in (
             *backend_files,
             *(POST1_FILES if args.version != "2.3.0" else ()),
-            *(PR8719_RUNTIME_FILES if args.version == "2.3.1" else ()),
+            *(PR8719_RUNTIME_FILES if args.version in {"2.3.1", "2.3.1.post1"} else ()),
         ):
             patched_path = source / "src/qwenpaw" / relative
             original_name = f"qwenpaw/{relative}"
@@ -305,6 +312,8 @@ def main():
         "files": files,
         "delete_files": delete_files,
     }
+    if args.version == "2.3.1.post1":
+        manifest.pop("upstream_pr")
     (output / "manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",

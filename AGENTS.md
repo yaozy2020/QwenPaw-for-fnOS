@@ -21,7 +21,7 @@ QwenPaw for fnOS 是将 QwenPaw 部署到飞牛 NAS 的轻量外壳包。Rust �
 - 主会话编写代码和回归用例并执行核心测试。子代理仅在获得授权时用于探索、讨论、独立测试及复测，不代写或修改代码。
 - 不在工作区外创建目录。测试前确认临时目录、缓存、截图和构建输出位置；无法隔离的检查不运行，也不报告通过。
 - 上游内核按需手动适配。只有明确要求跟进时才准备目标版本。仓库无定时查新任务，也不自动建单或改写版本钉和载荷。外壳升级和日常 CI 只验证已有适配。上游 PR 与本地适配分开处理。
-- 正式基线读 [`patches/verified-version`](patches/verified-version)，额外兼容版本读 [`patches/retained-versions`](patches/retained-versions)。Beta 仅预适配，不推进正式基线，不推荐、不预选。`python3 -B scripts/shipping_patch.py` 列出完整随包清单，历史目录不能作为出货依据。手动跟进参见[PR 8719 合入后的内核适配](docs/session-handoff-2026-11-04.md#pr-8719-合入后的内核适配)。
+- 正式基线读 [`patches/verified-version`](patches/verified-version)，额外兼容版本读 [`patches/retained-versions`](patches/retained-versions)。Beta 不随包适配、不推荐、不预选；手动选择走非随包路径。`python3 -B scripts/shipping_patch.py` 列出完整随包清单，历史目录不能作为出货依据。手动跟进参见[PR 8719 合入后的内核适配](docs/session-handoff-2026-11-04.md#pr-8719-合入后的内核适配)。
 - 不自动 commit、push、tag、发布或部署；不执行真实卸载、删除用户数据或修改真实 NAS 服务。
 
 ## 项目专用 skill
@@ -108,7 +108,7 @@ QwenPaw for fnOS 是将 QwenPaw 部署到飞牛 NAS 的轻量外壳包。Rust �
 - 普通 HTTP API 不接受查询 Token；预览仅用限定路径的 HttpOnly、SameSite=Strict Cookie。SSE 与 WebSocket 升级保留兼容例外，不表示外壳支持 WebSocket 代理。
 - 管理写操作保留管理员、CSRF、方法和来源检查，未知路由 404；上游代理按自身契约处理授权，不套用管理 CSRF。
 - 输入不拼接 Shell；外部命令使用固定 argv。新源配置及安装仅用 HTTPS；旧 HTTP 记录仅可读/查询，安装前迁移。
-- 随包 2.3.1/post1/beta2/beta3 安装校验各自补丁清单、bootstrap 与完整依赖锁，精确版本及制品哈希必须匹配，缺失不降级。其他版本只锁引导安装器，不宣称依赖全锁。uv 使用复制模式与新受管缓存，保留旧缓存；未知补丁内容拒绝覆盖。
+- 随包 2.3.1.post1/2.3.1/2.3.0.post1 安装校验各自补丁清单、bootstrap 与完整依赖锁，精确版本及制品哈希必须匹配，缺失不降级。其他版本（含不再随包适配的 2.3.1b2、2.3.1b3 等 beta）只锁引导安装器，不宣称依赖全锁。uv 使用复制模式与新受管缓存，保留旧缓存；未知补丁内容拒绝覆盖。
 - 三类端口均有占用回避。自启动前先绑定管理与独立 Web 入口，内核回环端口为 0 或被占用时自动分配，持久化后空闲则复用。内部管理只在未显式指定 `SUPERVISOR_PORT` 时退避到动态回环地址；实际端口原子落盘，健康检查使用启动后的实际值。可识别旧监督者不得当外部冲突绕开，只收尾唯一且身份一致的实例。
 - 删除限制于校验后的 `TRIM_*` 应用根，禁止 `/vol*` 全局删除或递归改变用户 ACL。敏感和事务文件保持最小权限及原子写。
 - 常驻 `serve` 在读配置或写盘前拒绝 euid 0；平台须按 package 用户契约启动，不以主动降权替代身份验证。

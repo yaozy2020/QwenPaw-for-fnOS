@@ -65,7 +65,6 @@ export const zhCN = {
   "overview.servicePort": "回环端口",
   "overview.authStatus": "登录验证",
   "overview.targetVersion": "目标版本",
-  "overview.previewPatch": "测试版预适配",
   "overview.bundledPatch": "随包适配补丁",
   "overview.selectVersion": "请选择版本",
   "overview.goInstall": "去部署版本安装",
@@ -537,7 +536,7 @@ export const zhCN = {
   "about.faq7.a": "手机端上传 .fpk 受限时，优先使用电脑浏览器上传，或先将 .fpk 放入 NAS 共享目录，再在应用中心选择「从 NAS 添加」。在 QwenPaw 中接入本地或局域网 Ollama 服务时，API Key 填写任意非空字符串（例如 ollama）即可，请勿复用其他真实服务的密钥。",
 
   "about.kernelPatch.q": "哪些内核版本带有飞牛统一网关补丁？",
-  "about.kernelPatch.a": "正式版适配基线为 2.3.1。2.3.0.post1、2.3.1b2、2.3.1b3 均保留完整适配，其中 2.3.1b2、2.3.1b3 可手动选择，但不推荐、不预选。2.3.0 保留原有兼容路径。升级外壳保留已安装的内核版本。",
+  "about.kernelPatch.a": "正式版适配基线为 2.3.1.post1（已包含上游子路径支持）。2.3.1、2.3.0.post1 保留完整适配，可手动选择并按原版本钉恢复。旧测试版 2.3.1b2、2.3.1b3 不再提供随包适配，也不推荐、不预选。2.3.0 保留原有兼容路径。升级外壳保留已安装的内核版本。",
 
   // Backend API code messages
   "backend.operation_in_progress": "已有管理操作正在进行中，请稍后再试",

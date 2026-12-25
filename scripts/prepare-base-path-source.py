@@ -98,7 +98,7 @@ def main():
         "--candidate-commit", metavar="SHA",
         help="Trial the primary shipping patch on an exact upstream commit without carrying dependency locks.",
     )
-    parser.add_argument('--from-version', help='Explicit source for a trial port, e.g. a bundled beta.')
+    parser.add_argument('--from-version', help='Explicit bundled source for a trial port, e.g. a retained version.')
     args = parser.parse_args()
     if args.from_version and not args.candidate_commit:
         parser.error('--from-version requires --candidate-commit')

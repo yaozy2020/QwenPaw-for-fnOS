@@ -1,6 +1,6 @@
 # 当前交接：QwenPaw for fnOS
 
-更新于 2026-12-17。本文集中记录发布状态、当前送审物料和必要证据。现行行为见[管理契约](management-contract-inventory.md)，操作与验证纪律见 [AGENTS.md](../AGENTS.md) 和[架构与验证](management-refactor-plan.md)。
+更新于 2026-12-25。本文集中记录发布状态、当前送审物料和必要证据。现行行为见[管理契约](management-contract-inventory.md)，操作与验证纪律见 [AGENTS.md](../AGENTS.md) 和[架构与验证](management-refactor-plan.md)。
 
 ## 发布状态与日志规则
 
@@ -18,6 +18,7 @@
 | 1.7.4 | 已完成 2.3.1 适配并构建签名包，未送审 |
 | 1.7.5 | 开发验证阶段，安装向导可选工作目录，最低 fnOS 1.2.1200，未送审 |
 | 1.8.0 | **已上架**（2026-12-19 用户确认）。post1 登录清理及健康检查诊断的签名、包内复验见下节 |
+| 1.8.1（开发中，未发布） | 开发版本；本轮适配 QwenPaw `2.3.1.post1` 并移除 `2.3.1b2`/`2.3.1b3` 随包兼容，见下节 |
 
 > **发布状态订正（2026-12-19）**：1.8.0 已上架。本文档其余「未送审」「尚未送审」表述记录的是
 > 各自签名包在其构建日期时的状态，属于历史证据，按项目约定保留不改；判断当前发布状态
@@ -27,7 +28,30 @@
 
 更新日志按实际发布批次：单版本只写本版；多个未发布版本一起发布时才累计这批变更，不重复已发布历史。现有 1.6.6 送审包在规则明确前生成，包内仍包含 1.6.0–1.6.6 累计日志；本次文档清理保留该不可变物料，不修改 manifest 或重签包，后续说明按新规则执行。
 
-## 端口监听声明（IPv6 新规送审说明，可直接粘贴）
+## 2.3.1.post1 适配与旧 Beta 随包兼容移除（2026-12-25，未签名、未送审、未发布）
+
+本轮由用户明确要求适配 PyPI 新发布的 `2.3.1.post1` 并移除旧 Beta（`2.3.1b2`、`2.3.1b3`）随包兼容。外壳开发版本沿用未发布的 `1.8.1`，未执行签名、送审、发布或真机安装，未操作真实 NAS 服务、用户数据或凭据。Docker daemon 未运行且未启动，全部运行时与实装测试在本机隔离的 user/PID/mount/network 命名空间内完成，内核运行期断网、安装包经命名空间内本地 HTTPS 索引提供。
+
+- 上游事实：`v2.3.1.post1` tag 提交为 `4f833b729b179b76714ddff5bd1fcb6385bdf652`；PyPI 官方 wheel SHA-256 为 `26a5a02ab9103dd40986559d7dbdc0e4c6c750f15ca89b43999286c793d97a9c`（sdist 为 `04e73eaf1ca7cec0b002d3a5e4b75050195a3dbb7d87606bfa330114d4b4dca9`）。上游 PR #8719 已于 2026-12-16 合入（merge commit `3a4a7d18c2eda10411d48f613993de63b0cc3c99`，合入时 PR 头 `963152d6798185fa3427990bbff40db06714bbfb`），正式基线因此不再重复叠加 PR #8719。旧 `2.3.1` 适配所用的 PR 头 `d2d01dfc…` 早于最终合入头。
+- 基线与保留集：`patches/verified-version` 改为 `2.3.1.post1`；`patches/retained-versions` 改为 `2.3.0.post1`、`2.3.1`（沿用 `2.3.1` 接替 `2.3.0.post1` 时保留旧正式钉的先例，`2.3.0` 既有兼容路径不动）。`SOURCE_COMMITS` 删除 b2/b3、加入 `2.3.1.post1`。删除 b2/b3 载荷目录、源码补丁、`shared_console.py`、`patches/console-2.3.1-legacy/` 与 `shipping_payloads()` 的 Beta Console 组合；三版各自使用本版独立构建 Console。版本列表中 beta 仍不推荐、不预选，手动选择只走非随包依赖解析（只锁引导安装器，不宣称依赖全锁），不进 `adapted_versions`；`overview.previewPatch` 标签随之清理。
+- `entry_login::compatible`：当前三版（`2.3.1.post1`、`2.3.0.post1`、`2.3.1`）继续比对完整三文件字节；不再随包的早期文件组合改为 6 个显式 SHA-256 三元组，只在字节匹配失败时用于识别**已安装**的完整文件集，避免旧实例外壳升级后因私有入口迁移记录被拒启动。这些摘要从不选择、修复或安装载荷，跨版本混合与未知改动仍拒绝（已用穷举组合与原判定核对等价）。
+- `2.3.1.post1` 源码补丁 `patches/qwenpaw-2.3.1.post1-base-path-source.patch` 只含 40 个 fnOS 差异文件（`console/` 前端与测试、`app/` 6 个私有 Python 文件及 4 份依赖文件），不含已上游化的 PR #8719；SHA-256 为 `7ec58924621cd0b5e1646d4c4d0e07b2e5ff251791d8f063d9618d35fa64eb92`。由 `prepare-base-path-source.py --version 2.3.1.post1` 从 tag `git archive` 重放到干净源码 `diff -rq` 零差异。两个 3-way 冲突仅在 `console/src/api/request.ts` 与 `routers/auth.py` 的 import 行，已同时保留上游（`isTauri`、`deployment_type`/`platform_origin`）与 fnOS 逻辑。载荷清单 925 个文件（仅 11 个非 Console 文件，含规范化重打包的 `official_channels/voice-0.1.4.zip`）、1,815 条删除记录，manifest 486,881 字节、SHA-256 `473609db2ae67496e74233194431ff2dd715d8c6a869b626ba412e20a174460c`，逻辑载荷合计 55,062,568 字节；因 PR #8719 已在基线内，post1 清单不写 `upstream_pr` 字段，`gen-audit.py` 按已合入基线生成说明。
+- 原生 `base_path.py` 与上游官方文件一致（SHA-256 `829cdd3e…`），未重复入载荷。隔离静态运行器新增同哈希固定夹具 `scripts/testdata/console-static/app/base_path.py`，仅在载荷未覆盖 `base_path.py` 时使用；`test-console-static.py` 与 `test-entry-migration.py` 同步支持“载荷覆盖则用载荷、否则用官方 wheel 原文件”。
+- 依赖锁：`requirements.lock` 共 185 个精确包钉与全量哈希；`tree-sitter`（`0.27.0`）与 `tree-sitter-bash`（`0.25.1`）在 `2.3.1` 中已是传递依赖钉，post1 提升为直接依赖后版本不变。`constraints.txt` 按锁内包顺序逐行导出，`bootstrap.lock` 仍为 `pip==26.2.2` 与 `uv==0.13.12`（与原锁字节一致）。
+- 未签名调试包：`build/validation/compat-231-post1/fpk-final/qwenpaw-1.8.1-x86-debug.fpk`，49,630,584 字节，SHA-256 `c4dc48e72bed3cb2abc173fd5161768630cee4a2202daf380690fcbfb56a1bf5`。连续两次 `FPK_MODE=debug` 构建产物及包内 musl 静态监督者逐字节一致（包内二进制 5,280,488 字节，SHA-256 `b6a72caecfcb4f6d871b39fc1a3e60c4b87c087dac345afd6c5f081a5b8661d7`）。fnpack 1.3.4（SHA-256 `f1c8579c…` 匹配钉值）打包，`audit-fpk.sh` 全过：包内恰好三版载荷（文件数分别为 925、1,165、967），解压后各低于 64 MiB，gzip/Brotli 兄弟文件还原一致，无 test-hooks 标记。
+- 本轮已执行验证（非历史结果）：
+  - 源码与载荷：`prepare-base-path-source.py` + `build-base-path-patch.py` 从干净 tag 生成载荷；`check-console-payload.mjs` 对源载荷及 `test-shipping-console.py` 从暂存 `console-sha256` 对象与 gzip 还原出的三版逻辑目录全部通过；`test-shipping-console.py` 2 项、`test-console-static-runner.py` 7 项、`test-base-path-source.py` 5 项、`test-rate-limiter.py` 9 项通过。
+  - Console（本机 fnOS Node 22.24.0，符合上游 `.nvmrc` 22.23.4 同主版本；`package.json`/`package-lock.json` 保持官方 post1 未改）：`npm ci` 后 `npm run build`（tsc、Vite、monaco CSS、预压缩、首包预算）通过；全量 Vitest 745 个测试文件全过，9,991 项通过 + 2 项预期失败、0 意外失败。`run-console-static-tests.py --all-shipping` 三版各 34 项通过、0 跳过、各提取 38 个页面实例。
+  - 管理台 Web：在按 `package-lock.json` 全新 `npm ci` 的隔离副本中 `typecheck`、`npm run build`、`STRICT_CI=1 npm test` 全部通过（350 项通过、0 跳过；浏览器使用 `PLAYWRIGHT_CHROMIUM_EXECUTABLE` 指向 `build/playwright-browsers` 的 `headless_shell`，因沙箱无 `/sys` 完整 Chrome crashpad `SIGTRAP` 且 `/usr/bin/chromium` 包装脚本缺 `/etc/chromium.d`）。
+  - Rust（工具链 1.99.1，`cargo fmt --check` 通过）：非 root（命名空间内 euid 65534）`cargo test --locked` 主程序 522 项 + 测试运行时 15 项全过（该用例跳过唯一硬要求 euid 0 的 SSE 用例），该 SSE 用例在独立 euid 0 用户/PID/mount/net 命名空间单独通过；严格 `cargo clippy --locked --all-targets -- -D warnings` 通过。
+  - 运行时黑盒（GNU 普通 release 监督者 `721e9b61…`、测试运行时 `7808c9c8…`，各自独立命名空间）：`test-supervisor-api.py` 14 组通过；`test-runtime-venv-contract.py` 通过；`test-locked-install.py` 对三版共 9 项 `LOCKED_INSTALL_PASS`（真实 `uv 0.13.12`/`pip 26.2.2`、两轮安装、缓存隔离、未知缓存修改拒绝与恢复）；`test-platform-callbacks.py` 92 个场景通过；`test-gateway-uds.py --permission-only` 非 root 权限拒绝用例通过。
+  - 入口与浏览器原生鉴权（`test-entry-migration.py`，本脚本使用 `test-hooks` 构建 + `QWENPAW_ENABLE_CRASH_POINT=1` + `QWENPAW_TEST_GATEWAY_PEER_EXE` 作为非 root Gateway 对等可执行文件凭据；该构建不进 FPK）：`2.3.1.post1` 与 `2.3.1` 双版均跑满全部 14 组 PASS，含 Chromium 浏览器迁移、密码恢复、预览 Cookie、深链刷新、迟到 401 竞态、38 页原生反代与重启持久化。脚本顺带修正了旧基线 `2.3.1` 对照同样失败的三处旧假设（硬编码 `python3.11` 路径改为真实 venv、裸 `/`/未挂载路径期望对齐 `BasePathMiddleware` 契约、连续测试重启前在旧监督者停净后清除测试限次计数），未放宽生产断言。普通 FPK musl 生产二进制另行实测拒绝非 root Gateway UDS 对等方（403）。
+  - 真实官方内核离线实装（同一 FPK `c4dc48e7…` 内 musl 二进制与包内 `sha256-gzip-v1` 暂存载荷，隔离断网命名空间 + 本地 HTTPS 索引）：真实 pip 哈希引导 + 真实 uv `--require-hashes` 安装全部 185 个锁定依赖（含本地构建 `alibabacloud-tea`、`proxy-tools` 两个 sdist）。实测 `2.3.1` 实装（967 文件、2,793 删除项、标记与缓存核对）→ init-token 无头回环注册 403、带头 200、重复 403、公网预注册失败关闭 503 → 聊天创建与改名 → 升级 `2.3.1.post1`（925 文件、1,815 删除项全核对、精确版本与重启健康）→ 账号/改名聊天/用户数据文件保留 → `deployment_type`/`platform_origin` 字段核对 → 预览 Cookie `HttpOnly`/`SameSite=Strict`/base-path Path 与作用域拒绝（业务 API 带预览 Cookie 401、预览路由非 401）与 `DELETE /api/hub/pawapps/sessions` 返回 204 → 私有 UDS 密码重置 200、旧密码与旧令牌均 401 → 桌面绑定迁移、内核重启新 PID 后原登录与私有 UDS 二次重置可用、前缀 `<base href>` 恰好一次且无双重前缀 → 篡改包内 `console/index.html.gz` 对象后重装按预期失败（报 `压缩载荷超限或含尾随数据`），回滚保留环境、版本钉、账号与数据哨兵，无 staging 残留、`recovery_required` 为假，监督者以 0 退出。归档日志在 `build/validation/compat-231-post1/logs/real-kernel-final-pass.log` 与 `final-real-kernel-*.log`。
+  - 仓库门禁：`gen-audit.py --check`、`sync-version.py --check`、`preflight.sh`、`STRICT_CI=1 lint.sh`（含钉住哈希 shellcheck 0.10.0）、`build.sh` 内嵌 preflight 与 `audit-fpk.sh` 通过。
+- 未覆盖与限制：
+  - `test-gateway-uds.py` 的 `GatewayUDSTests` 类与 `web` 的 `test:e2e:gateway`（`scripts/browser-gateway.py`）未能在本环境完成：两者夹具设计为客户端 root（UID 0）与内核/服务内层 UID 1000 两个不同 UID，需 `chown(…, 1000, 1000)` / `setpriv --reuid 1000`，而本沙箱外层 user namespace 的 `uid_map` 仅映射单个宿主 UID（`0 → 939`），子命名空间无法映射第二个内层 UID，内核返回 `EINVAL`。已跑相邻覆盖（非 root 权限拒绝、生产 FPK Gateway 非 root 对等方 403、Rust Gateway 单测、独立反代与私有原生入口实装链路），但不替代多 UID/特权隔离环境的完整 Gateway UDS 与 Gateway E2E 门禁，送审/发布前须在 CI 或满足多 UID 前置的环境补齐。
+  - 真实 FPK 测试内核运行于隔离回环命名空间，外网模型发现失败回退静态目录属预期离线现象；未验证在线模型推理、真实语音通话、Chrome 扩展安装器、Data 插件、真实手机 App、外层 HTTPS 反代或 fnOS 应用中心安装/升级回调真机链路。未进行本机签名或验签（本轮未要求签名）。
+
 
 > 本应用默认不监听任何 IPv6 端口。桌面入口经飞牛统一网关（Unix Socket）接入；管理回环 HTTP 与 QwenPaw 内核服务均仅绑定 IPv4 回环 `127.0.0.1`（内核以 `--host 127.0.0.1` 启动）。可选的独立 Web 反代默认仅绑定 IPv4 回环，须由用户在控制台显式开启内网开放后才绑定 `0.0.0.0`（仅 IPv4），任何状态下均不监听 IPv6。若用户在应用之外自行修改配置或系统网络设置导致出现 IPv6 监听，属于用户自身行为，非本应用默认行为，相关后果由用户自行承担。
 
@@ -645,18 +669,18 @@ post1 配两版新 Console 均可登录，但 `/api/remote-access/platform`、`/
 
 ### 准备候选源码
 
-在三版候选根目录运行下面的命令。`UPSTREAM` 指向含目标提交及其源码树的上游 Git 仓库，输出目录必须尚不存在。
+在候选根目录运行下面的命令。`UPSTREAM` 指向含目标提交及其源码树的上游 Git 仓库，输出目录必须尚不存在。
 
 ```bash
 python3 -B scripts/prepare-base-path-source.py --repository "$UPSTREAM" \
-  --version 2.3.1b3 --output build/validation/b3-source
+  --version 2.3.1.post1 --output build/validation/post1-source
 ```
 
-`--candidate-commit` 与 `--version` 互斥。候选移植默认选正式版，需要沿用 beta 补丁时显式传 `--from-version 2.3.1b3`。候选模式校验所选补丁摘要，对无上下文插入额外核对原文件摘要，冲突时不留下候选目录。结果排除基线的四份依赖文件，仅供移植验证。按 `--version 2.3.0.post1` 重建旧版时，脚本会校验摘要并从同版载荷补齐历史源码补丁缺少的四份依赖文件和三份鉴权文件。
+`--candidate-commit` 与 `--version` 互斥。候选移植默认选正式版，需要沿用其它随包保留版本补丁时显式传 `--from-version 2.3.1`。候选模式校验所选补丁摘要，对无上下文插入额外核对原文件摘要，冲突时不留下候选目录。结果排除基线的四份依赖文件，仅供移植验证。按 `--version 2.3.0.post1` 重建旧版时，脚本会校验摘要并从同版载荷补齐历史源码补丁缺少的四份依赖文件和三份鉴权文件。
 
 ### 正式发行后的切换条件
 
-1. 启动、Gateway 转发和安装健康探针共用 [runtime.rs](../supervisor/src/runtime.rs) 的 `web_base_path`。目前只认已安装的普通补丁标记文件。正式 wheel 的前后端均通过验证后，在此入口接入**原生子路径能力**，核对 `QWENPAW_BASE_PATH`，确保深链、静态资源和 API 的前缀只出现一次。
+1. 启动、Gateway 转发和安装健康探针共用 [runtime.rs](../supervisor/src/runtime.rs) 的 `web_base_path`。`2.3.1.post1` 上游已原生合入 PR #8719 子路径能力；随包适配仍按已安装补丁标记启用 `web_base_path`（`/app/qwenpaw/web`），由启动链路向上游传入 `QWENPAW_BASE_PATH`，网关在该前缀非空时关闭字符串重写并转发前缀路径，核对深链、静态资源和 API 的前缀只出现一次。未走随包适配的其它版本沿用各自既有路径。
 2. 验证**登录与桌面入口**时，核对 [entry_login.rs](../supervisor/src/entry_login.rs) 的完整文件集合及私有 UDS。确认已有桌面绑定重启后可用，回归独立反代原生登录、预览 Cookie 恢复、失效会话与密码恢复，确认匿名业务 API 拒绝访问。
 3. 通过 [install/](../supervisor/src/install/mod.rs) 的**安装与恢复事务**验证新 wheel、哈希锁、重启健康与精确版本。失败时须恢复旧 venv、pin 和服务，平台回环版本探测仍正确。
 

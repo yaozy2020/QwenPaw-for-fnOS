@@ -517,6 +517,7 @@ fn relative_payload_path(value: &str) -> Result<&Path, String> {
             | "channel_protocol/models.py"
             | "official_channels/voice-0.1.0.zip"
             | "official_channels/voice-0.1.2.zip"
+            | "official_channels/voice-0.1.4.zip"
             | "app/api_server.py"
             | "app/routers/remote_access.py"
             | "cli/hub_cmd.py"
@@ -794,7 +795,7 @@ mod tests {
 
     #[test]
     fn shipping_payloads_have_version_specific_bootstrap_locks() {
-        for version in ["2.3.0.post1", "2.3.1b2", "2.3.1b3", "2.3.1"] {
+        for version in ["2.3.0.post1", "2.3.1", "2.3.1.post1"] {
             let channel = InstallChannel::Exact(version.into());
             let root = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .parent()
@@ -843,12 +844,12 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
         let appdest = root.parent().unwrap().join("appdest");
         unsafe { std::env::set_var("TRIM_APPDEST", &appdest) };
-        for version in ["2.3.0.post1", "2.3.1b2", "2.3.1b3", "2.3.1"] {
+        for version in ["2.3.0.post1", "2.3.1", "2.3.1.post1"] {
             let channel = InstallChannel::Exact(version.into());
             let error = InstallPlan::prepare(&channel).err().unwrap();
             assert!(error.contains("缺少补丁目录"), "{error}");
         }
-        for version in ["2.3.0", "2.3.1b4"] {
+        for version in ["2.3.0", "2.3.1b2", "2.3.1b3", "2.3.1b4"] {
             let channel = InstallChannel::Exact(version.into());
             let plan = InstallPlan::prepare(&channel).unwrap();
             assert!(plan.patch.is_none());
@@ -874,7 +875,7 @@ mod tests {
         });
         let patch = load_patch(&root);
         assert_eq!(patch.requirements_lock().unwrap(), lock);
-        assert!(validate_requirements(pin, "2.3.1b2")
+        assert!(validate_requirements(pin, "2.3.1.post1")
             .unwrap_err()
             .contains("目标版本"));
         assert!(
@@ -1295,6 +1296,7 @@ mod tests {
             "utils/runtime_api.py",
             "channel_protocol/models.py",
             "official_channels/voice-0.1.0.zip",
+            "official_channels/voice-0.1.4.zip",
             "pawapp/deps.py",
             "console/index.html",
             "app/api_server.py",
