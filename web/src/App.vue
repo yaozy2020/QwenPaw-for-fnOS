@@ -12,14 +12,16 @@ import WebOverlay from "./views/WebOverlay.vue";
 import AuthorizationSurface from "./views/AuthorizationSurface.vue";
 import { useTemplateRef } from 'vue';
 import { usePanel } from "./panelContext";
+import { t } from "./i18n";
 const panel = usePanel();
 const about = useTemplateRef<InstanceType<typeof AboutDialog>>('about');
 </script>
 
 <template>
+  <a class="skip" href="#main">{{ t('app.skip') }}</a>
   <PanelHeader @about="about?.open()" />
   <SectionNav />
-  <main class="main-content">
+  <main id="main" class="main-content">
     <div class="grid">
       <OverviewSection />
       <DeploymentSection />

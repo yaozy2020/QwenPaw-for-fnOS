@@ -177,7 +177,7 @@ export const en: Record<MessageKey, string> = {
   "config.uiStyle": "UI Style",
   "config.uiStyleDefault": "Default",
   "config.uiStyleMiuix": "Miuix",
-  "config.uiStyleFnos": "fnOS Native",
+  "config.uiStyleFnos": "fnOS",
   "config.servicePort": "Kernel Loopback Port",
   "config.changePort": "Change Port",
   "config.portNotSyncedTitle": "Status not synced yet; refresh first",
@@ -564,5 +564,6 @@ export const en: Record<MessageKey, string> = {
   "backend.web_proxy_port_changed": "Web proxy port updated",
   "backend.csrf_refreshed": "Security credential refreshed. Please retry the action.",
   "backend.native_auth_adopted_restart_required": "The kernel was adopted after a supervisor restart. Restart QwenPaw from Overview before resetting the password.",
+  "app.skip": "Skip to main content",
 };
 

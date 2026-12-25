@@ -175,7 +175,7 @@ export const zhCN = {
   "config.uiStyle": "界面风格",
   "config.uiStyleDefault": "默认",
   "config.uiStyleMiuix": "Miuix",
-  "config.uiStyleFnos": "飞牛原生",
+  "config.uiStyleFnos": "飞牛",
   "config.servicePort": "内核回环端口",
   "config.changePort": "修改端口",
   "config.portNotSyncedTitle": "服务状态尚未同步，请先刷新",
@@ -562,6 +562,7 @@ export const zhCN = {
   "backend.web_proxy_port_changed": "Web 反代端口已切换",
   "backend.csrf_refreshed": "页面安全凭证已刷新，请重新执行操作",
   "backend.native_auth_adopted_restart_required": "当前内核由管理服务重启后接管，请先在概览重启 QwenPaw 服务，再重置密码",
+  "app.skip": "跳到主要内容",
 } as const;
 
 export type MessageKey = keyof typeof zhCN;

@@ -1194,6 +1194,7 @@ browserTest("theme: uiStyle switches between fnOS native and Miuix across light/
   await expect(page.locator('html')).toHaveAttribute('data-ui-style', 'fnos');
   await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#f6f7f9');
   await expect(page.locator('#uiStyleGroup [data-ui-style-option="fnos"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#uiStyleGroup [data-ui-style-option="fnos"]')).toHaveText('飞牛');
 
   await page.locator('#uiStyleGroup [data-ui-style-option="miuix"]').click();
   await expect(page.locator('html')).toHaveAttribute('data-ui-style', 'miuix');

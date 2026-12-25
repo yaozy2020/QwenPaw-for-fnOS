@@ -1,26 +1,32 @@
 /* QwenPaw 控制台主题层。
    颜色与品牌调色板全部在这里定义；共享层 css/*.css 只消费 var(--*)，不含颜色字面量。
-   每个 token 组合（深/浅 × Miuix/飞牛原生）都必须定义契约里的 required 项。 */
+   每个 token 组合（深/浅 × Miuix/飞牛）都必须定义契约里的 required 项。 */
 
-/* 1. 飞牛原生风格 · 暗夜模式 */
+/* 1. 飞牛风格 · 暗夜模式 */
 html[data-ui-style="fnos"][data-theme="dark"] {
   --bg: #141518;
   --card-bg: #1e2024;
   --sidebar-bg: #1e2024;
-  --tabbar-bg: rgba(30, 32, 36, 0.96);
-  --card-border: rgba(255, 255, 255, 0.11);
-  --hairline: rgba(255, 255, 255, 0.10);
+  --tabbar-bg: #1e2024;
+  --card-border: rgba(255, 255, 255, 0.08);
+  --hairline: rgba(255, 255, 255, 0.08);
   --card-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.06);
   --control-shadow: 0 1px 2px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  --card-hover: #2a2a2a;
+  --card-hover: #262930;
   --nav-hover-bg: rgba(255, 255, 255, 0.06);
   --brand-icon-bg: linear-gradient(145deg, rgba(255, 157, 77, 0.24), rgba(255, 127, 22, 0.10));
   --brand-icon-border: rgba(255, 157, 77, 0.36);
-  --text-main: rgba(255, 255, 255, 0.90);
-  --text-sub: rgba(255, 255, 255, 0.66);
+  --text-main: rgba(255, 255, 255, 0.92);
+  --text-sub: rgba(255, 255, 255, 0.68);
   --text-muted: #a3aab5;
-  --divider: rgba(255, 255, 255, 0.08);
-  --token-bg: #272a30;
+  --divider: rgba(255, 255, 255, 0.06);
+  --token-bg: #25282d;
+  /* 共享层飞牛风格层消费：控件描边与拨杆 */
+  --control-border: rgba(255, 255, 255, 0.16);
+  --input-border: rgba(255, 255, 255, 0.36);
+  --switch-off: rgba(255, 255, 255, 0.22);
+  --switch-knob: #ffffff;
+  --switch-knob-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
   --primary: #ff974c;
   --on-primary: #281608;
   --primary-hover: #ff7f16;
@@ -60,33 +66,39 @@ html[data-ui-style="fnos"][data-theme="dark"] {
   color-scheme: dark;
 }
 
-/* 2. 飞牛原生风格 · 白天模式 */
+/* 2. 飞牛风格 · 白天模式 */
 html[data-ui-style="fnos"][data-theme="light"] {
-  --bg: #f6f7f9;
+  --bg: #f5f6f8;
   --card-bg: #fff;
   --sidebar-bg: #fff;
-  --tabbar-bg: rgba(255, 255, 255, 0.97);
-  --card-border: #e2e5ea;
-  --hairline: #e6e8ec;
+  --tabbar-bg: #fff;
+  --card-border: #eceef2;
+  --hairline: #eceef2;
   --card-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.72);
   --control-shadow: 0 1px 1px rgba(20, 20, 19, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.70);
-  --card-hover: #f1f3f6;
-  --nav-hover-bg: #f6f7f9;
+  --card-hover: #f5f6f8;
+  --nav-hover-bg: #f5f6f8;
   --brand-icon-bg: linear-gradient(145deg, #ff933c, #f46212);
   --brand-icon-border: transparent;
-  --text-main: #202329;
-  --text-sub: #4e5663;
-  --text-muted: #646d79;
-  --divider: #e9ebee;
-  --token-bg: #f7f8fa;
+  --text-main: #1d2129;
+  --text-sub: #4e5969;
+  --text-muted: #6e7681;
+  --divider: #f0f1f4;
+  --token-bg: #f5f6f8;
+  /* 共享层飞牛风格层消费：控件描边与拨杆 */
+  --control-border: #dfe3e8;
+  --input-border: #8a94a2;
+  --switch-off: #e5e6eb;
+  --switch-knob: #ffffff;
+  --switch-knob-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
   --primary: #c44908;
   --on-primary: #fff;
   --primary-hover: #ac3a05;
   --primary-text: #b94405;
   --primary-soft: #fff0e5;
   --primary-border: #ffb582;
-  --success: #13754d;
-  --success-bg: #e5f7ef;
+  --success: #0a7f42;
+  --success-bg: #e7f6ee;
   --warning: #915908;
   --warning-bg: rgba(250, 173, 20, 0.12);
   --warning-border: rgba(212, 136, 6, 0.26);
@@ -120,7 +132,7 @@ html[data-ui-style="fnos"][data-theme="light"] {
 
 /* 3. Miuix 风格专属 token。
    共享层 miuix.css 消费这些值表达分段控件与开关的观感；
-   飞牛原生风格不使用它们，但契约要求每个组合都定义。 */
+   飞牛风格不使用它们，但契约要求每个组合都定义。 */
 :root {
   --miuix-segment-active-bg: var(--primary-soft);
   --miuix-segment-active-fg: var(--primary-text);
@@ -132,55 +144,43 @@ html[data-ui-style="fnos"][data-theme="light"] {
 
 /* 4. Miuix 风格配色：柔和品牌橙、无描边大圆角卡片。
    几何 token 由共享层 css/miuix.css 提供，这里只给颜色。 */
-/* Miuix 风格的按钮尺寸档：本项目走紧凑尺寸档。
-   共享层的 Miuix 风格层也定义这些类，取值走 token 由这里决定。 */
-html[data-ui-style="miuix"][data-theme] {
-  --miuix-btn-sm-h: 34px;
-  --miuix-btn-sm-radius: 12px;
-  --miuix-btn-xs-h: 30px;
-  --miuix-btn-xs-pad: 12px;
-  --miuix-btn-xs-radius: var(--r-full);
-  --miuix-btn-block-h: 44px;
-  --miuix-btn-block-radius: 14px;
-}
-
 html[data-ui-style="miuix"][data-theme="light"] {
-  --bg: #f4f3f0;
-  --card-bg: #fcfbf9;
-  --sidebar-bg: rgba(252, 251, 249, 0.88);
-  --tabbar-bg: rgba(252, 251, 249, 0.88);
-  --card-border: rgba(38, 34, 30, 0.04);
-  --hairline: rgba(38, 34, 30, 0.06);
+  --bg: #f5f5f5;
+  --card-bg: #ffffff;
+  --sidebar-bg: rgba(249, 251, 252, 0.88);
+  --tabbar-bg: rgba(249, 251, 252, 0.88);
+  --card-border: rgba(0, 0, 0, 0.06);
+  --hairline: rgba(0, 0, 0, 0.08);
   --control-shadow: none;
-  --card-hover: #eae7e1;
-  --nav-hover-bg: rgba(38, 34, 30, 0.04);
+  --card-hover: #f5f5f5;
+  --nav-hover-bg: rgba(0, 0, 0, 0.05);
   --brand-icon-bg: rgba(228, 123, 52, 0.11);
   --brand-icon-border: transparent;
-  --text-main: rgba(38, 34, 30, 0.86);
-  --text-sub: rgba(38, 34, 30, 0.74);
-  --text-muted: rgba(38, 34, 30, 0.66);
-  --divider: rgba(38, 34, 30, 0.055);
-  --token-bg: #f0eee9;
+  --text-main: rgba(0, 0, 0, 0.9);
+  --text-sub: rgba(0, 0, 0, 0.65);
+  --text-muted: rgba(0, 0, 0, 0.54);
+  --divider: rgba(0, 0, 0, 0.06);
+  --token-bg: #f5f5f5;
   --primary: #e47b34;
   --on-primary: #291505;
   --primary-hover: #d26b26;
   --primary-text: #a14b12;
   --primary-soft: rgba(228, 123, 52, 0.10);
   --primary-border: rgba(228, 123, 52, 0.24);
-  --success: #207246;
-  --success-bg: rgba(58, 153, 96, 0.10);
-  --warning: #b88228;
-  --warning-bg: rgba(184, 130, 40, 0.10);
-  --warning-border: rgba(184, 130, 40, 0.20);
-  --danger: #c85a53;
-  --on-danger: #ffffff;
-  --danger-text: #b44b45;
-  --danger-bg: rgba(200, 90, 83, 0.09);
-  --danger-border: rgba(200, 90, 83, 0.19);
+  --success: #0e7a38;
+  --success-bg: #e7f6ee;
+  --warning: #a9610a;
+  --warning-bg: #fbf1e0;
+  --warning-border: #f0d9b8;
+  --danger: #c0392b;
+  --on-danger: var(--text-main);
+  --danger-text: #c0392b;
+  --danger-bg: #fbeaea;
+  --danger-border: #f0cccc;
   --terminal-bg: #1a1a1a;
-  --terminal-border: rgba(20, 20, 19, 0.14);
-  --terminal-text: #e6e4e0;
-  --terminal-inset-shadow: inset 0 2px 10px rgba(0, 0, 0, 0.24);
+  --terminal-border: rgba(255,255,255,0.10);
+  --terminal-text: rgba(255,255,255,0.85);
+  --terminal-inset-shadow: inset 0 1px 2px rgba(0,0,0,0.28);
   --log-terminal-bg: #f6f5f2;
   --log-terminal-border: rgba(38, 34, 30, 0.06);
   --log-terminal-text: rgba(38, 34, 30, 0.72);
@@ -188,68 +188,100 @@ html[data-ui-style="miuix"][data-theme="light"] {
   --log-warn: #9c6d1d;
   --log-error: #b44b45;
   --log-success: #338754;
-  --scrollbar-thumb: rgba(38, 34, 30, 0.15);
-  --overlay: rgba(30, 27, 24, 0.24);
+  --scrollbar-thumb: rgba(0, 0, 0, 0.15);
+  --overlay: rgba(0, 0, 0, 0.4);
   --toast-bg: rgba(252, 251, 249, 0.95);
   --card-shadow: 0 2px 12px rgba(38, 34, 30, 0.03);
   --card-shadow-sm: 0 1px 3px rgba(38, 34, 30, 0.04);
   --shadow-pop: 0 12px 30px rgba(38, 34, 30, 0.08), 0 2px 6px rgba(38, 34, 30, 0.035);
   --shadow-modal: 0 22px 56px rgba(38, 34, 30, 0.14);
-  --auth-frame-bg: #eeece8;
-  --icon-highlight: rgba(228, 123, 52, 0.12);
+  --auth-frame-bg: #f5f5f5;
+  --icon-highlight: transparent;
+  --glass-bg: rgba(255, 255, 255, 0.84);
+  --line-strong: rgba(0, 0, 0, 0.2);
+  --card-highlight: none;
+  --text-dim: var(--text-muted);
+  --miuix-segment-active-bg: var(--primary-soft);
+  --miuix-segment-active-fg: var(--primary-text);
+  --miuix-segment-active-shadow: var(--control-shadow);
+  --miuix-switch-knob: #ffffff;
+  --miuix-switch-knob-shadow: 0 1px 3px rgba(0,0,0,0.22);
+  --miuix-switch-off: rgba(120,120,128,0.32);
 }
 
 html[data-ui-style="miuix"][data-theme="dark"] {
-  --bg: #131315;
-  --card-bg: #1e1e21;
-  --sidebar-bg: rgba(30, 30, 33, 0.88);
-  --tabbar-bg: rgba(32, 32, 36, 0.88);
-  --card-border: rgba(242, 239, 235, 0.05);
-  --hairline: rgba(242, 239, 235, 0.07);
+  --bg: #121212;
+  --card-bg: #1f1f1f;
+  --sidebar-bg: rgba(13, 13, 13, 0.85);
+  --tabbar-bg: rgba(13, 13, 13, 0.88);
+  --card-border: rgba(255, 255, 255, 0.07);
+  --hairline: rgba(255, 255, 255, 0.09);
   --control-shadow: none;
-  --card-hover: #313136;
-  --nav-hover-bg: rgba(242, 239, 235, 0.055);
+  --card-hover: #292929;
+  --nav-hover-bg: rgba(255, 255, 255, 0.06);
   --brand-icon-bg: rgba(217, 132, 72, 0.15);
   --brand-icon-border: transparent;
-  --text-main: rgba(242, 239, 235, 0.86);
-  --text-sub: rgba(242, 239, 235, 0.76);
-  --text-muted: rgba(242, 239, 235, 0.64);
-  --divider: rgba(242, 239, 235, 0.065);
-  --token-bg: #28282c;
+  --text-main: rgba(255, 255, 255, 0.88);
+  --text-sub: rgba(255, 255, 255, 0.65);
+  --text-muted: rgba(255, 255, 255, 0.52);
+  --divider: rgba(255, 255, 255, 0.07);
+  --token-bg: #292929;
   --primary: #d98448;
   --on-primary: #ffffff;
   --primary-hover: #e49156;
   --primary-text: #e6a678;
   --primary-soft: rgba(217, 132, 72, 0.14);
   --primary-border: rgba(217, 132, 72, 0.28);
-  --success: #5cb37a;
-  --success-bg: rgba(92, 179, 122, 0.13);
-  --warning: #cfa452;
-  --warning-bg: rgba(207, 164, 82, 0.13);
-  --warning-border: rgba(207, 164, 82, 0.24);
-  --danger: #cc6661;
-  --on-danger: #ffffff;
-  --danger-text: #de8a85;
-  --danger-bg: rgba(204, 102, 97, 0.13);
-  --danger-border: rgba(222, 138, 133, 0.24);
+  --success: #3fb950;
+  --success-bg: rgba(63, 185, 80, 0.14);
+  --warning: #d29922;
+  --warning-bg: rgba(210, 153, 34, 0.14);
+  --warning-border: rgba(210, 153, 34, 0.28);
+  --danger: #ff7b72;
+  --on-danger: var(--text-main);
+  --danger-text: #ff7b72;
+  --danger-bg: rgba(248, 81, 73, 0.14);
+  --danger-border: rgba(248, 81, 73, 0.28);
   --terminal-bg: #17171a;
   --terminal-border: rgba(242, 239, 235, 0.07);
-  --terminal-text: rgba(255, 255, 255, 0.85);
-  --terminal-inset-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.45);
-  --scrollbar-thumb: rgba(242, 239, 235, 0.18);
-  --overlay: rgba(0, 0, 0, 0.52);
+  --terminal-text: rgba(255,255,255,0.85);
+  --terminal-inset-shadow: inset 0 1px 2px rgba(0,0,0,0.28);
+  --scrollbar-thumb: rgba(255, 255, 255, 0.15);
+  --overlay: rgba(0, 0, 0, 0.6);
   --toast-bg: rgba(40, 40, 44, 0.94);
   --card-shadow: none;
   --card-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.20);
   --shadow-pop: 0 12px 30px rgba(0, 0, 0, 0.44);
   --shadow-modal: 0 22px 58px rgba(0, 0, 0, 0.56);
-  --auth-frame-bg: #0f0f11;
-  --icon-highlight: rgba(217, 132, 72, 0.14);
+  --auth-frame-bg: #121212;
+  --icon-highlight: transparent;
   --log-info: #a6a6a6;
   --log-warn: #e8b339;
   --log-error: #ff7875;
   --log-success: #6abe39;
-  --log-terminal-bg: #17171a;
-  --log-terminal-border: rgba(242, 239, 235, 0.07);
-  --log-terminal-text: rgba(242, 239, 235, 0.85);
+  --log-terminal-bg: #141414;
+  --log-terminal-border: rgba(255,255,255,0.10);
+  --log-terminal-text: rgba(255,255,255,0.85);
+  --glass-bg: rgba(31, 31, 31, 0.84);
+  --miuix-selected-bg: #3a3d44;
+  --line-strong: rgba(255, 255, 255, 0.38);
+  --card-highlight: none;
+  --text-dim: var(--text-muted);
+  --miuix-segment-active-bg: var(--primary-soft);
+  --miuix-segment-active-fg: var(--primary-text);
+  --miuix-segment-active-shadow: var(--control-shadow);
+  --miuix-switch-knob: #ffffff;
+  --miuix-switch-knob-shadow: 0 1px 3px rgba(0,0,0,0.22);
+  --miuix-switch-off: rgba(120,120,128,0.32);
+}
+
+/* 玻璃材质（默认关闭，根节点 data-glass="on" 时启用）：色层、描边与模糊半径 */
+:root {
+  --glass-tint: rgba(255, 255, 255, 0.72);
+  --glass-stroke: rgba(255, 255, 255, 0.5);
+  --glass-blur: 20px;
+}
+html[data-theme="dark"] {
+  --glass-tint: rgba(30, 30, 33, 0.72);
+  --glass-stroke: rgba(255, 255, 255, 0.12);
 }

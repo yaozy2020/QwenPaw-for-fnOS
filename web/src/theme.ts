@@ -26,7 +26,7 @@ export const LEGACY_THEME_STORAGE_KEY = "qwenpaw_theme";
 export const UI_STYLE_STORAGE_KEY = "qwenpaw_ui_style_v1";
 
 /**
- * 旧版本只认 default / miuix，default 即飞牛原生风格。
+ * 旧版本只认 default / miuix，default 即飞牛风格。
  * 共享层把枚举收敛为 miuix / fnos，存量偏好在存储层迁移。
  */
 const LEGACY_STYLE_MIGRATION: Record<string, UiStyle> = {
@@ -95,7 +95,7 @@ function safeThemeStorage(): Storage | null {
 
 /**
  * 把存量风格偏好写回存储，使共享层读到的是新枚举。
- * 旧值 default 代表飞牛原生，迁到 fnos；未知的值按 Miuix 处理。
+ * 旧值 default 代表飞牛，迁到 fnos；未知的值按 Miuix 处理。
  */
 function migrateStoredUiStyle(storage: Storage | null): void {
   if (!storage) return;

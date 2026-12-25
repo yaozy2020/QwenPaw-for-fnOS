@@ -87,7 +87,7 @@ test("theme: uiStyle defaults to Miuix, persists both styles, and resolves Miuix
   assert.equal(parseUiStyle("miuix"), "miuix");
   assert.equal(parseUiStyle("fnos"), "fnos");
   assert.equal(parseUiStyle("unknown"), "miuix");
-  // 旧版本的 default 代表飞牛原生；枚举语义由共享层定义，
+  // 旧版本的 default 代表飞牛；枚举语义由共享层定义，
   // 存量偏好由 readUiStyle 在读取时迁移。
   assert.equal(parseUiStyle("default"), "miuix");
   assert.equal(readUiStyle({ getItem: () => "default" }), "fnos");
@@ -135,6 +135,12 @@ function runHeadThemeScript(html, { storedTheme, storedStyle, systemDark }) {
   vm.runInNewContext(script, sandbox);
   return { attrs, metaColor, storage };
 }
+
+test("theme: fnOS style label omits 原生 in zh-CN and Native in en", () => {
+  assert.equal(tFor("zh-CN", "config.uiStyleFnos"), "飞牛");
+  assert.equal(tFor("en", "config.uiStyleFnos"), "fnOS");
+  assert.equal(tFor("zh-CN", "config.uiStyleMiuix"), "Miuix");
+});
 
 test("theme: pre-bundle index head script matches runtime theme and CSS-gated uiStyle tokens", async () => {
   const html = await readFile(new URL("../src/index.html", import.meta.url), "utf8");
