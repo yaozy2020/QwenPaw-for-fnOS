@@ -253,6 +253,36 @@ pub(crate) fn persist_web_proxy(var: &Path, port: u16, public: bool) -> io::Resu
 #[cfg(test)]
 mod tests {
     #[test]
+    fn legacy_schema_one_journal_without_port_mode_recovers_and_removes_new_mode_file() {
+        let (root, ui) = fixture("legacy-no-mode-journal");
+        std::fs::write(root.join("service_port"), "18099\n").unwrap();
+        std::fs::write(root.join("service_port_mode"), "fixed:18099\n").unwrap();
+        let legacy_json = r#"{"schema":1,"port":{"bytes":[49,56,48,56,56,10],"mode":384},"log_level":{"bytes":[105,110,102,111,10],"mode":384},"desktop":{"bytes":[111,114,105,103,105,110,97,108,32,100,101,115,107,116,111,112,10],"mode":384}}"#;
+        let parsed: SettingsJournal = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.schema, 1);
+        assert!(parsed.port_mode.bytes.is_none() && parsed.port_mode.mode == 0o600);
+        std::fs::write(root.join("settings-transaction.json"), legacy_json).unwrap();
+
+        assert!(recover(&root, &ui).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(root.join("service_port")).unwrap(),
+            "18088\n"
+        );
+        assert!(
+            !root.join("service_port_mode").exists(),
+            "legacy journal rollback must remove newly added mode file"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("qwenpaw-log-level")).unwrap(),
+            "info\n"
+        );
+        assert_eq!(std::fs::read(&ui).unwrap(), b"original desktop\n");
+        assert!(!root.join("settings-transaction.json").exists());
+        assert!(!recover(&root, &ui).unwrap());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn rollback_restores_port_mode_file_together_with_port_preference() {
         let root = std::env::temp_dir().join(format!(
             "qwenpaw-settings-journal-mode-{}",

@@ -9,7 +9,7 @@
 use std::{
     collections::BTreeMap,
     io::Write as _,
-    os::unix::process::CommandExt,
+    os::unix::{fs::OpenOptionsExt, process::CommandExt},
     path::Path,
     sync::{
         atomic::{AtomicU16, Ordering},
@@ -632,15 +632,19 @@ impl KernelManager {
         )
         .map_err(|error| format!("write actual kernel port record: {error}"))?;
         if requested_port != 0 && port != requested_port {
-            if let Ok(mut log) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&self.cfg.log_file)
-            {
-                let _ = writeln!(
-                    log,
-                    "[supervisor] 指定内核端口 {requested_port} 已被占用，本次已自动回退到空闲端口 {port}（偏好保留 {requested_port}）"
-                );
+            let message = format!(
+                "[supervisor] 指定内核端口 {requested_port} 已被占用，本次已自动回退到空闲端口 {port}（偏好保留 {requested_port}）\n"
+            );
+            let supervisor_log_path = var_dir.join("supervisor.log");
+            for log_path in [Path::new(&self.cfg.log_file), supervisor_log_path.as_path()] {
+                if let Ok(mut log) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .mode(0o600)
+                    .open(log_path)
+                {
+                    let _ = log.write_all(message.as_bytes());
+                }
             }
         }
         let playwright_host = std::env::var("QWENPAW_PLAYWRIGHT_DOWNLOAD_HOST")

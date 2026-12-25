@@ -1876,6 +1876,31 @@ def case_explicit_fixed_kernel_port_survives_and_occupied_falls_back(parent, has
                     and int((fixture.var / "service_port").read_text()) == busy_fixed
                     and (fixture.var / "service_port_mode").read_text().strip() == f"fixed:{busy_fixed}",
                     "fallback actual port and retained fixed preference diverged across readers")
+            for log_name in ("qwenpaw.log", "supervisor.log"):
+                log_path = fixture.var / log_name
+                log_text = log_path.read_text(errors="replace") if log_path.exists() else ""
+                require(f"指定内核端口 {busy_fixed} 已被占用" in log_text
+                        and f"已自动回退到空闲端口 {actual}" in log_text,
+                        f"occupied fallback missing in {log_name}: {log_text[-2000:]}")
+
+
+def case_invalid_supervisor_port_fails_closed_and_zero_is_dynamic(parent, hashes):
+    for bad in ("80", "1023", "abc", "70000", "-5"):
+        with Fixture(parent, f"invalid-sup-port-{bad}", hashes) as fixture:
+            fixture.env["SUPERVISOR_PORT"] = bad
+            result = subprocess.run(
+                [str(fixture.binary), "serve"], env=fixture.env,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=10)
+            combined = result.stdout + result.stderr
+            require(result.returncode == 2 and "SUPERVISOR_PORT" in combined and bad in combined and "无效" in combined,
+                    f"invalid SUPERVISOR_PORT={bad} did not fail closed with clear error: rc={result.returncode} {combined}")
+    with Fixture(parent, "zero-sup-port-auto", hashes) as fixture:
+        fixture.env["SUPERVISOR_PORT"] = "0"
+        (fixture.var / "supervisor-port").unlink(missing_ok=True)
+        fixture.start_manager()
+        actual = int((fixture.var / "supervisor-port").read_text().strip())
+        require(actual >= 1024, f"SUPERVISOR_PORT=0 did not bind dynamic management port: {actual}")
+        fixture.stop_manager()
 
 def case_kernel_port_conflict_uses_actual_dynamic_port(parent, hashes):
     with Fixture(parent, "kernel-port-conflict", hashes) as fixture:
@@ -2749,6 +2774,8 @@ def main():
                  lambda: case_supervisor_port_conflict_uses_actual_dynamic_port(parent, hashes), failures)
         run_case("explicit SUPERVISOR_PORT binds strictly and never falls back",
                  lambda: case_explicit_supervisor_port_is_strictly_bound(parent, hashes), failures)
+        run_case("invalid SUPERVISOR_PORT fails closed and SUPERVISOR_PORT=0 binds dynamically",
+                 lambda: case_invalid_supervisor_port_fails_closed_and_zero_is_dynamic(parent, hashes), failures)
         run_case("TRIM_SERVICE_PORT=18091 is ignored for kernel loopback port",
                  lambda: case_trim_service_port_18091_is_ignored_for_kernel(parent, hashes), failures)
         run_case("legacy unproven 18091 kernel preference self-heals and config_init stays clean",

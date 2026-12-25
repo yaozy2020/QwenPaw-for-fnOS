@@ -139,6 +139,26 @@ pub fn kernel_runtime_port_hint(cfg: &Config) -> u16 {
     read_valid_port(&kernel_port_actual_path(&cfg.var_dir)).unwrap_or(cfg.kernel_port)
 }
 
+pub fn parse_supervisor_port_request(raw: Option<&str>) -> Result<u16, String> {
+    let Some(raw) = raw else {
+        return Ok(0);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "0" {
+        return Ok(0);
+    }
+    if trimmed.bytes().all(|byte| byte.is_ascii_digit()) {
+        if let Ok(port) = trimmed.parse::<u16>() {
+            if (1024..=65535).contains(&port) {
+                return Ok(port);
+            }
+        }
+    }
+    Err(format!(
+        "[Supervisor] 显式 SUPERVISOR_PORT={raw} 无效：仅支持缺省、空或 0（动态自动分配）或 1024–65535（固定端口），拒绝静默回退并失败关闭"
+    ))
+}
+
 fn parse_port(value: Option<&str>, fallback: u16) -> u16 {
     value
         .and_then(|value| value.trim().parse().ok())
@@ -186,7 +206,7 @@ fn parse_config(values: ConfigValues) -> (Config, Option<String>) {
         values.service_port_file.as_deref(),
         values.service_port_mode.as_deref(),
     );
-    let listen_port = parse_port(values.supervisor_port.as_deref(), 0);
+    let listen_port = parse_supervisor_port_request(values.supervisor_port.as_deref()).unwrap_or(0);
     let (kernel_port, warning) = if listen_port != 0 && configured_kernel_port == listen_port {
         (
             0,
@@ -266,6 +286,10 @@ impl Config {
             app_dest: env::var("TRIM_APPDEST").ok(),
             gateway_socket: env::var_os("QWENPAW_GATEWAY_SOCKET").map(PathBuf::from),
         };
+        if let Err(message) = parse_supervisor_port_request(values.supervisor_port.as_deref()) {
+            eprintln!("{message}");
+            std::process::exit(2);
+        }
         let (config, warning) = parse_config(values);
         if let Some(warning) = warning {
             eprintln!("{warning}");
@@ -378,6 +402,23 @@ mod tests {
             assert_eq!(config.web_proxy_port, Some(allowed));
         }
         assert_eq!(parse_config(ConfigValues::default()).0.listen_port, 0);
+    }
+
+    #[test]
+    fn supervisor_port_request_distinguishes_auto_fixed_and_invalid() {
+        for auto in [None, Some(""), Some("  "), Some("0")] {
+            assert_eq!(parse_supervisor_port_request(auto), Ok(0), "{auto:?}");
+        }
+        assert_eq!(parse_supervisor_port_request(Some("1024")), Ok(1024));
+        assert_eq!(parse_supervisor_port_request(Some("65535")), Ok(65535));
+        assert_eq!(parse_supervisor_port_request(Some(" 19090 ")), Ok(19090));
+        for invalid in ["1", "80", "1023", "65536", "70000", "abc", "-1", "19090x"] {
+            let err = parse_supervisor_port_request(Some(invalid)).unwrap_err();
+            assert!(
+                err.contains(invalid) && err.contains("无效") && err.contains("1024–65535"),
+                "{err}"
+            );
+        }
     }
 
     #[test]
