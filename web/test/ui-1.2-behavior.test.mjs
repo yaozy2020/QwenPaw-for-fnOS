@@ -1275,29 +1275,42 @@ browserTest("theme: uiStyle switches between fnOS native and Miuix across light/
   await page.emulateMedia({ colorScheme: 'light' });
   await page.goto(origin + prefix + '#configuration');
   await expect(page.locator('html')).toHaveAttribute('data-ui-style', 'fnos');
-  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#f6f7f9');
+  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#f5f6f8');
   await expect(page.locator('#uiStyleGroup [data-ui-style-option="fnos"]')).toHaveAttribute('aria-pressed', 'true');
   await expect(page.locator('#uiStyleGroup [data-ui-style-option="fnos"]')).toHaveText('飞牛');
 
   await page.locator('#uiStyleGroup [data-ui-style-option="miuix"]').click();
   await expect(page.locator('html')).toHaveAttribute('data-ui-style', 'miuix');
   await expect(page.locator('#uiStyleGroup [data-ui-style-option="miuix"]')).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#f4f3f0');
+  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#f5f5f5');
   assert.equal(await page.evaluate(() => localStorage.getItem('qwenpaw_ui_style_v1')), 'miuix');
 
   await page.locator('#themeToggleBtn').click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await expect(page.locator('html')).toHaveAttribute('data-ui-style', 'miuix');
-  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#131315');
+  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#121212');
 
   const other = await page.context().newPage();
   await other.route(origin + prefix, route => route.fulfill({ contentType: 'text/html', body: '<title>Sync</title>' }));
   await other.goto(origin + prefix);
   await other.evaluate(() => localStorage.removeItem('qwenpaw_ui_style_v1'));
   // 删掉存储键后回落到默认风格，共享层收敛后默认是 Miuix。
-  // 此时页面已切到深色，Miuix 深色的主题色是 #131315。
+  // 此时页面已切到深色，Miuix 深色的主题色是 #121212。
   await expect(page.locator('html')).toHaveAttribute('data-ui-style', 'miuix');
-  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#131315');
+  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#121212');
+
+  for (const style of ['miuix', 'fnos']) {
+    await other.evaluate(s => localStorage.setItem('qwenpaw_ui_style_v1', s), style);
+    for (const mode of ['light', 'dark']) {
+      await other.evaluate(m => localStorage.setItem('qwenpaw_theme_v2', m), mode);
+      await expect(page.locator('html')).toHaveAttribute('data-ui-style', style);
+      await expect(page.locator('html')).toHaveAttribute('data-theme', mode);
+      await expect.poll(() => page.evaluate(() => ({
+        meta: document.querySelector('meta[name="theme-color"]')?.getAttribute('content')?.toLowerCase(),
+        bg: getComputedStyle(document.documentElement).getPropertyValue('--bg').trim().toLowerCase(),
+      }))).toEqual({ meta: style === 'miuix' ? (mode === 'dark' ? '#121212' : '#f5f5f5') : (mode === 'dark' ? '#141518' : '#f5f6f8'), bg: style === 'miuix' ? (mode === 'dark' ? '#121212' : '#f5f5f5') : (mode === 'dark' ? '#141518' : '#f5f6f8') });
+    }
+  }
 });
 
 browserTest("i18n: follows browser English locale, toggles languages live, and syncs across tabs", async t => {
@@ -1547,6 +1560,104 @@ for (const width of [360, 375, 390, 414]) {
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("概览");
   });
 }
+
+function srgbLuminance(channel) {
+  const c = channel / 255;
+  return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+}
+
+function relativeLuminance([r, g, b]) {
+  return 0.2126 * srgbLuminance(r) + 0.7152 * srgbLuminance(g) + 0.0722 * srgbLuminance(b);
+}
+
+function contrastRatio(fg, bg) {
+  const l1 = relativeLuminance(fg);
+  const l2 = relativeLuminance(bg);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+browserTest("a11y: skip link stays visually hidden until keyboard focus and activates without changing hash route", async t => {
+  const { page } = await fixture(t, { status: runningStatus });
+  await page.goto(origin + prefix + '#configuration');
+  await expect(page.locator('html')).toHaveAttribute('data-mobile-section', 'configuration');
+  await expect(page.locator('#configuration')).toBeVisible();
+
+  const skip = page.locator('a.skip');
+  await expect(skip).toHaveAttribute('href', '#main');
+  await expect(skip).toHaveText('跳到主要内容');
+  const hiddenState = await skip.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    return { bottom: rect.bottom, display: style.display, visibility: style.visibility };
+  });
+  assert.notEqual(hiddenState.display, 'none');
+  assert.notEqual(hiddenState.visibility, 'hidden');
+  assert.ok(hiddenState.bottom <= 0, `skip link should start offscreen above viewport, got bottom=${hiddenState.bottom}`);
+
+  await page.locator('#localeToggleBtn').focus();
+  await page.keyboard.press('Shift+Tab');
+  assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('skip')), true, 'Shift+Tab before header actions lands on skip link');
+  const focusedBox = await box(skip);
+  assert.ok(focusedBox.y >= 0 && focusedBox.y + focusedBox.height <= 844, 'focused skip link is inside the viewport');
+  assert.ok(focusedBox.height >= 44, 'focused skip link touch height >= 44px');
+  const focusStyle = await skip.evaluate(el => {
+    const style = getComputedStyle(el);
+    return { outlineStyle: style.outlineStyle, outlineWidth: parseFloat(style.outlineWidth), transform: style.transform };
+  });
+  assert.notEqual(focusStyle.outlineStyle, 'none');
+  assert.ok(focusStyle.outlineWidth >= 2);
+  assert.equal(focusStyle.transform, 'none');
+
+  const historyLengthBefore = await page.evaluate(() => history.length);
+  await page.keyboard.press('Enter');
+  await expect.poll(() => page.evaluate(() => document.activeElement?.id)).toBe('main');
+  await page.waitForTimeout(100);
+  assert.equal(await page.evaluate(() => location.hash), '#configuration');
+  assert.equal(await page.evaluate(() => history.length), historyLengthBefore, 'skip activation does not push history entries');
+  await expect(page.locator('html')).toHaveAttribute('data-mobile-section', 'configuration');
+  await expect(page.locator('#configuration')).toBeVisible();
+  await expect(page.locator('#overview')).toBeHidden();
+
+  await page.evaluate(() => { location.hash = '#logs'; });
+  await expect(page.locator('html')).toHaveAttribute('data-mobile-section', 'logs');
+  await skip.focus();
+  await expect.poll(() => skip.evaluate(el => el.getBoundingClientRect().top >= 0)).toBe(true);
+  await page.keyboard.press('Enter');
+  await expect.poll(() => page.evaluate(() => document.activeElement?.id)).toBe('main');
+  await page.waitForTimeout(100);
+  assert.equal(await page.evaluate(() => location.hash), '#logs');
+  await expect(page.locator('html')).toHaveAttribute('data-mobile-section', 'logs');
+  await expect(page.locator('#logs')).toBeVisible();
+});
+
+browserTest("a11y: skip link focused colors stay readable across all four style and theme combinations", async t => {
+  for (const style of ['fnos', 'miuix']) {
+    for (const theme of ['light', 'dark']) {
+      const { page } = await fixture(t, { status: runningStatus, uiStyle: style, initScript: (mode) => {
+        localStorage.setItem('qwenpaw_theme_v2', mode);
+      }, initScriptArgs: theme });
+      await page.goto(origin + prefix + '#overview');
+      await expect(page.locator('html')).toHaveAttribute('data-ui-style', style);
+      await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+      const skip = page.locator('a.skip');
+      await skip.focus();
+      const colors = await skip.evaluate(el => {
+        const style = getComputedStyle(el);
+        const parse = (value) => value.match(/[\d.]+/g).slice(0, 3).map(Number);
+        return {
+          color: parse(style.color),
+          background: parse(style.backgroundColor),
+          outline: parse(style.outlineColor),
+          bgAlpha: (style.backgroundColor.match(/[\d.]+/g) || []).length === 4 ? Number(style.backgroundColor.match(/[\d.]+/g)[3]) : 1,
+        };
+      });
+      assert.equal(colors.bgAlpha, 1, `${style}/${theme}: skip background is opaque`);
+      assert.ok(contrastRatio(colors.color, colors.background) >= 4.5, `${style}/${theme}: skip text contrast >= 4.5`);
+      assert.ok(contrastRatio(colors.outline, colors.background) >= 3, `${style}/${theme}: skip focus ring contrast >= 3`);
+      assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor !== 'rgba(0, 0, 0, 0)'), true);
+    }
+  }
+});
 
 browserTest("header actions stay within the page at 200 percent browser zoom", async t => {
   const { page } = await fixture(t, {

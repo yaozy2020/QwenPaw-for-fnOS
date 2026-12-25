@@ -620,13 +620,13 @@ test("callback renders English copy and tracks system theme changes dynamically"
     assert.equal(elements.close.textContent, "Close");
     assert.equal(rootAttrs["data-theme"], "light");
     assert.equal(rootAttrs["data-ui-style"], "miuix");
-    assert.equal(metaAttrs.content, "#f4f3f0");
+    assert.equal(metaAttrs.content, "#f5f5f5");
 
     media.matches = true;
     assert.equal(typeof onMediaChange, "function");
     onMediaChange();
     assert.equal(rootAttrs["data-theme"], "dark");
-    assert.equal(metaAttrs.content, "#131315");
+    assert.equal(metaAttrs.content, "#121212");
   } finally {
     globalThis.fetch = originalFetch;
   }

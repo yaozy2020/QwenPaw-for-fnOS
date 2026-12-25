@@ -15,13 +15,21 @@ import { usePanel } from "./panelContext";
 import { t } from "./i18n";
 const panel = usePanel();
 const about = useTemplateRef<InstanceType<typeof AboutDialog>>('about');
+const main = useTemplateRef<HTMLElement>('main');
+
+function focusMain(): void {
+  const target = main.value;
+  if (!target) return;
+  target.focus({ preventScroll: true });
+  target.scrollIntoView({ block: 'start' });
+}
 </script>
 
 <template>
-  <a class="skip" href="#main">{{ t('app.skip') }}</a>
+  <a class="skip" href="#main" @click.prevent="focusMain">{{ t('app.skip') }}</a>
   <PanelHeader @about="about?.open()" />
   <SectionNav />
-  <main id="main" class="main-content">
+  <main id="main" ref="main" class="main-content" tabindex="-1">
     <div class="grid">
       <OverviewSection />
       <DeploymentSection />

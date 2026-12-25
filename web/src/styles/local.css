@@ -348,3 +348,39 @@ html[data-ui-style="miuix"] .about-dialog {
 html[data-ui-style="miuix"] .about-close-btn {
     border-radius: var(--r-full)
 }
+
+.skip {
+    position: fixed;
+    top: 8px;
+    left: 8px;
+    z-index: 10000;
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 8px 16px;
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-sm);
+    background: var(--card-bg);
+    color: var(--text-main);
+    box-shadow: var(--shadow-pop);
+    font-size: var(--fs-subtitle);
+    font-weight: 600;
+    line-height: 1.4;
+    text-decoration: none;
+    transform: translateY(calc(-100% - 16px))
+}
+.skip:focus,
+.skip:focus-visible {
+    transform: none;
+    outline: 3px solid var(--primary-text);
+    outline-offset: 2px
+}
+.main-content:focus {
+    outline: none
+}
+@media (max-width: 768px) {
+    html[data-ui-style] .header-actions > button,
+    html[data-ui-style] .header-actions > a {
+        min-height: 44px
+    }
+}
