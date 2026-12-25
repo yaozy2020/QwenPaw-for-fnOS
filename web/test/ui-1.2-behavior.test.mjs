@@ -56,9 +56,10 @@ async function fixture(t, options = {}) {
     ] },
     install: { success: true, upgrading: false, running: false, seq: 0, instance: "worker-a", phase: "idle" },
     logs: ["原始服务日志"],
+    supervisorLogs: ["[Supervisor] +0s token file ready", "[Supervisor] +1s failed to sync mirror", "[Supervisor] +2s listening ready"],
     installLogs: ["本任务日志"],
     clearStatus: 200,
-    posts: [], logQueries: [], liveLogQueries: [], requestPaths: [], statusPolls: 0, statusRequests: 0, portChecksSeen: [], portChecks: {},
+    posts: [], logQueries: [], liveLogQueries: [], logSources: [], clearedSources: [], requestPaths: [], statusPolls: 0, statusRequests: 0, portChecksSeen: [], portChecks: {},
     ...options,
   };
   const context = await browser.newContext({ locale: options.locale ?? "zh-CN", viewport: options.viewport, deviceScaleFactor: options.deviceScaleFactor, javaScriptEnabled: options.javaScriptEnabled, userAgent: options.userAgent });
@@ -101,7 +102,12 @@ async function fixture(t, options = {}) {
       }
       if (path === "authorized-dirs/check") return route.fulfill({ json: { success: true, path: req.postDataJSON().path, readable: true, writable: true } });
       if (path === "logs/clear") {
-        if (state.clearStatus === 200) state.logs = [];
+        const source = url.searchParams.get("source") || "kernel";
+        state.clearedSources.push(source);
+        if (state.clearStatus === 200) {
+          if (source === "supervisor") state.supervisorLogs = [];
+          else state.logs = [];
+        }
         return route.fulfill({ status: state.clearStatus, json: { success: state.clearStatus === 200, message: "删除失败" } });
       }
       if (path === "web-proxy/port") return route.fulfill({ json: { success: true, port: req.postDataJSON().port } });
@@ -140,8 +146,10 @@ async function fixture(t, options = {}) {
     }
     if (path === "logs") {
       const tail = Number(url.searchParams.get("tail"));
+      const source = url.searchParams.get("source") || "kernel";
       state.liveLogQueries.push(tail);
-      const logs = structuredClone(state.logs);
+      state.logSources.push(source);
+      const logs = structuredClone(source === "supervisor" ? state.supervisorLogs : state.logs);
       if (state.logsHeld) await state.logsHeld;
       return route.fulfill({ json: { success: true, logs: logs.slice(-tail) } });
     }
@@ -358,6 +366,70 @@ browserTest("panel: mobile overview reads no logs and opens full history on dema
   await page.locator("#mobileSectionNav [href='#configuration']").click();
   await page.evaluate(() => window.fetchLogs());
   assert.deepEqual(state.liveLogQueries, [2000]);
+});
+
+browserTest("log source switch keeps filter, SSE, export and clear on the selected source", async t => {
+  const { page, state } = await fixture(t, {
+    viewport: { width: 1280, height: 900 },
+    initScript: installStatusEventHost,
+  });
+  await page.goto(origin + prefix + "#logs");
+  await expect(page.locator(".log-file-name")).toHaveText("qwenpaw.log");
+  await expect(page.locator("#logTerminal")).toContainText("原始服务日志");
+  await openLogTools(page);
+  const sourceGroup = page.getByRole("group", { name: "日志来源" });
+  const kernelButton = sourceGroup.locator('[data-source="kernel"]');
+  const panelButton = sourceGroup.locator('[data-source="supervisor"]');
+  await expect(kernelButton).toHaveAttribute("aria-pressed", "true");
+  await expect(panelButton).toHaveAttribute("aria-pressed", "false");
+
+  await panelButton.click();
+  await expect(panelButton).toHaveAttribute("aria-pressed", "true");
+  await expect(kernelButton).toHaveAttribute("aria-pressed", "false");
+  await expect(page.locator(".log-file-name")).toHaveText("supervisor.log");
+  await expect(page.locator("#logTerminal")).toContainText("failed to sync mirror");
+  await expect(page.locator("#logTerminal")).not.toContainText("原始服务日志");
+  assert.equal(state.logSources.at(-1), "supervisor");
+
+  await openLogTools(page);
+  await page.locator("#logSearchInput").fill("failed");
+  await expect(page.locator("#logFilterCount")).toContainText("1 / 3");
+  const pendingFiltered = page.waitForEvent("download");
+  await page.locator("#exportLogsBtn").click();
+  const filteredDownload = await pendingFiltered;
+  assert.match(filteredDownload.suggestedFilename(), /^supervisor-filtered-.*\.log$/);
+  assert.equal(await readFile(await filteredDownload.path(), "utf8"), "[Supervisor] +1s failed to sync mirror\n");
+  await page.locator("#clearLogFilterBtn").click();
+  await expect(page.locator("#logFilterCount")).toHaveCount(0);
+
+  const before = state.logSources.length;
+  await page.evaluate(() => {
+    const streams = window.EventSource.instances.filter(stream => !stream.closed && String(stream.url).includes("watch=logs"));
+    for (const stream of streams) stream.emit("log-change", "1");
+  });
+  await expect.poll(() => state.logSources.length).toBeGreaterThan(before);
+  assert.equal(state.logSources.at(-1), "supervisor");
+
+  await page.locator("#clearLogsBtn").click();
+  await expect(page.locator("#modalTitle")).toHaveText("删除服务日志");
+  await expect(page.locator("#customModal")).toContainText("supervisor.log");
+  await page.locator("#modalConfirmBtn").click();
+  await expect.poll(() => state.supervisorLogs.length).toBe(0);
+  await expect(page.locator("#logTerminal")).not.toContainText("token file ready");
+  assert.deepEqual(state.logs, ["原始服务日志"]);
+  assert.deepEqual(state.clearedSources, ["supervisor"]);
+
+  await kernelButton.click();
+  await expect(page.locator(".log-file-name")).toHaveText("qwenpaw.log");
+  await expect(page.locator("#logTerminal")).toContainText("原始服务日志");
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(panelButton).toBeVisible();
+  const panelBounds = await panelButton.boundingBox();
+  assert(panelBounds && panelBounds.x >= 0 && panelBounds.x + panelBounds.width <= 390, JSON.stringify(panelBounds));
+  state.supervisorLogs.push("[Supervisor] narrow viewport ready");
+  await panelButton.click();
+  await expect(page.locator("#logTerminal")).toContainText("narrow viewport ready");
 });
 
 browserTest("panel: missing EventSource keeps navigation and fallback status updates", async t => {

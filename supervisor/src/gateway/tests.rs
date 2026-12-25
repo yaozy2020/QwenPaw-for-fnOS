@@ -756,6 +756,90 @@ async fn csrf_accepts_header_json_and_form_with_host_rewriting_and_overwrites_in
 }
 
 #[tokio::test]
+async fn log_source_query_passes_through_gateway_admin_csrf_and_source_rules() {
+    let (_dir, state, router) = fixture("gateway-log-source");
+    let supervisor_log = Path::new(&state.var_dir).join("supervisor.log");
+    fs::write(&state.kernel_log, b"kernel-gateway\n").unwrap();
+    fs::write(&supervisor_log, b"panel-gateway\n").unwrap();
+
+    let read = router
+        .clone()
+        .oneshot(request(
+            "GET",
+            &format!("{PREFIX}/api/logs?source=supervisor&tail=10"),
+            admin_headers(),
+            Body::empty(),
+            Some(peer()),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(read.status(), StatusCode::OK);
+    let body = to_bytes(read.into_body(), 4096).await.unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(value["logs"], serde_json::json!(["panel-gateway"]));
+
+    let mut non_admin = admin_headers();
+    non_admin.insert("x-trim-isadmin", HeaderValue::from_static("false"));
+    let denied = router
+        .clone()
+        .oneshot(request(
+            "GET",
+            &format!("{PREFIX}/api/logs?source=supervisor"),
+            non_admin,
+            Body::empty(),
+            Some(peer()),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+
+    let (mut no_csrf_headers, _) = csrf_headers(&state, false);
+    no_csrf_headers.remove("x-csrf-token");
+    no_csrf_headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1"));
+    let no_csrf = router
+        .clone()
+        .oneshot(request(
+            "POST",
+            &format!("{PREFIX}/api/logs/clear?source=supervisor"),
+            no_csrf_headers,
+            "{}",
+            Some(peer()),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(no_csrf.status(), StatusCode::FORBIDDEN);
+    assert_eq!(fs::read(&supervisor_log).unwrap(), b"panel-gateway\n");
+
+    for (suffix, expected_status) in [
+        ("source=invalid", StatusCode::BAD_REQUEST),
+        ("source=supervisor", StatusCode::OK),
+    ] {
+        let (mut headers, token) = csrf_headers(&state, false);
+        headers.insert("x-csrf-token", HeaderValue::from_str(&token).unwrap());
+        headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1"));
+        headers.insert(header::ORIGIN, HeaderValue::from_static("http://127.0.0.1"));
+        headers.insert(
+            header::REFERER,
+            HeaderValue::from_static("http://127.0.0.1/app/qwenpaw/"),
+        );
+        let response = router
+            .clone()
+            .oneshot(request(
+                "POST",
+                &format!("{PREFIX}/api/logs/clear?{suffix}"),
+                headers,
+                "{}",
+                Some(peer()),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected_status, "{suffix}");
+    }
+    assert_eq!(fs::read(&supervisor_log).unwrap(), b"");
+    assert_eq!(fs::read(&state.kernel_log).unwrap(), b"kernel-gateway\n");
+}
+
+#[tokio::test]
 async fn csrf_query_parameter_alone_cannot_authorize_mutation() {
     let (_dir, state, router) = fixture("gateway-csrf-query");
     for secure in [false, true] {

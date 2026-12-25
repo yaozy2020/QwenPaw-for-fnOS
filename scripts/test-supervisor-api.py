@@ -477,7 +477,65 @@ def test_logs(fixture):
     assert code == 500 and result.get("success") is False, (code, result)
     assert path.is_dir()
     path.rmdir()
-    print("PASS: log tails, install identity, clear success/failure and missing file")
+
+    sup_path = fixture.root / "var/supervisor.log"
+    code, sup_initial = fixture.request("/logs?source=supervisor&tail=2000")
+    assert code == 200 and sup_initial["success"] and sup_initial["logs"], (code, sup_initial)
+    assert all(line.startswith("[Supervisor] ") for line in sup_initial["logs"]), sup_initial
+
+    assert fixture.request("/logs/clear?source=supervisor", {})[0] == 200
+    assert sup_path.read_bytes() == b"", sup_path.read_bytes()
+    panel_lines = [f"[Supervisor] +{index}s 面板 {index}" for index in range(20)]
+    sup_path.write_text("\n".join(panel_lines) + "\n")
+    path.write_text("kernel-only\n")
+    assert fixture.request("/logs?source=supervisor&tail=5")[1] == {"success": True, "logs": panel_lines[-5:]}
+    assert fixture.request("/logs?source=kernel&tail=5")[1] == {"success": True, "logs": ["kernel-only"]}
+    for bad in ("", "unknown", "..%2F..%2Fqwenpaw.log", "/etc/passwd"):
+        for method, prefix_path in (("GET", "/logs?source="), ("POST", "/logs/clear?source=")):
+            code, _ = fixture.request(prefix_path + bad, {} if method == "POST" else None, method=method)
+            assert code == 400, (method, bad, code)
+    assert fixture.request("/logs?source=kernel&source=supervisor")[0] == 400
+    assert fixture.request("/logs?source=supervisor", include_token=False)[0] == 401
+    assert fixture.request("/logs/clear?source=supervisor", {}, include_token=False)[0] == 401
+    assert path.read_text() == "kernel-only\n" and sup_path.read_text() == "\n".join(panel_lines) + "\n"
+
+    sse_req = urllib.request.Request(
+        f"http://127.0.0.1:{fixture.sup_port}/events?watch=logs",
+        headers={"X-Supervisor-Token": TOKEN},
+    )
+    with urllib.request.urlopen(sse_req, timeout=8) as stream:
+        event = None
+        snapshot_seen = False
+        for _ in range(50):
+            raw = stream.readline()
+            assert raw, "SSE ended before initial snapshot"
+            line = raw.decode().strip()
+            if line.startswith("event:"):
+                event = line.removeprefix("event:").strip()
+            elif line.startswith("data:") and event == "snapshot":
+                snapshot_seen = True
+                break
+        assert snapshot_seen
+        time.sleep(0.2)
+        for target, marker in ((sup_path, "sse-supervisor-wake"), (path, "sse-kernel-wake")):
+            with target.open("a") as handle:
+                handle.write(marker + "\n")
+                handle.flush()
+            saw_change = False
+            while True:
+                raw = stream.readline()
+                assert raw, f"SSE ended before log-change for {marker}"
+                if raw.decode().strip() == "event: log-change":
+                    saw_change = True
+                    break
+            assert saw_change
+
+    assert fixture.request("/logs/clear?source=supervisor", {})[0] == 200
+    fixture.stop()
+    tail_bytes = sup_path.read_bytes()
+    assert tail_bytes.startswith(b"[Supervisor] ") and b"SIGTERM" in tail_bytes and b"\x00" not in tail_bytes, tail_bytes[:200]
+    assert path.read_text() == "kernel-only\nsse-kernel-wake\n"
+    print("PASS: log tails, install identity, clear success/failure, missing file, source whitelist, dual SSE and O_APPEND resume")
 
 
 def test_settings(fixture):

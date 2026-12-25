@@ -187,6 +187,8 @@ function isJsonContentType(contentType: string): boolean {
   return mediaType === "application/json" || (mediaType.startsWith("application/") && mediaType.endsWith("+json"));
 }
 
+export type LogSource = "kernel" | "supervisor";
+
 export interface ApiClient {
   readonly base: string;
   status(): Promise<ApiResult<StatusResponse>>;
@@ -205,8 +207,8 @@ export interface ApiClient {
   upgradeStatus(): Promise<ApiResult<InstallStatusResponse>>;
   upgrade(version: string, mirror: string | undefined, backup?: boolean): Promise<ApiResult<InstallStatusResponse>>;
   upgradeLogs(seq: number, instance: string): Promise<ApiResult<LogsResponse>>;
-  logs(lines: number): Promise<ApiResult<LogsResponse>>;
-  clearLogs(): Promise<ApiResult<ApiMessageResponse>>;
+  logs(lines: number, source?: LogSource): Promise<ApiResult<LogsResponse>>;
+  clearLogs(source?: LogSource): Promise<ApiResult<ApiMessageResponse>>;
 }
 
 export function createApiClient(options: ApiClientOptions): ApiClient {
@@ -259,7 +261,12 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       "kernel/install-log",
       `tail=40&seq=${encodeURIComponent(String(seq))}&instance=${encodeURIComponent(instance)}`,
     ),
-    logs: (lines) => get<LogsResponse>("logs", `tail=${lines}`),
-    clearLogs: () => post<ApiMessageResponse>("logs/clear"),
+    logs: (lines, source = "kernel") => get<LogsResponse>(
+      "logs",
+      source === "supervisor" ? `tail=${lines}&source=supervisor` : `tail=${lines}`,
+    ),
+    clearLogs: (source = "kernel") => post<ApiMessageResponse>(
+      source === "supervisor" ? "logs/clear?source=supervisor" : "logs/clear",
+    ),
   };
 }

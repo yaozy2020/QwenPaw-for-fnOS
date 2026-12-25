@@ -1,11 +1,17 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from "vue";
 import LogLines from "./LogLines.vue";
-import { matchesLogFilter, type LogLevelFilter } from "../logPanel";
+import { logSourceFileName, matchesLogFilter, type LogLevelFilter, type LogSource } from "../logPanel";
 import { usePanel } from "../panelContext";
 import { t, type MessageKey } from "../i18n";
 const panel = usePanel();
 const view = panel.logs.view;
+const sourceSpecs: { value: LogSource; labelKey: MessageKey }[] = [
+  { value: "kernel", labelKey: "logs.sourceKernel" },
+  { value: "supervisor", labelKey: "logs.sourceSupervisor" },
+];
+const sourceFileName = computed(() => logSourceFileName(view.source));
+const sourceFileTitle = computed(() => view.source === "supervisor" ? t("logs.supervisorFileTitle") : t("logs.fileTitle"));
 const levelSpecs: { value: LogLevelFilter; labelKey: MessageKey }[] = [
   { value: "all", labelKey: "logs.level.all" },
   { value: "warn", labelKey: "logs.level.warn" },
@@ -68,7 +74,7 @@ const emptyText = computed(() => {
         </h2>
       </div>
       <div class="log-source-bar">
-        <span class="log-file-name" :title="t('logs.fileTitle')">qwenpaw.log</span>
+        <span class="log-file-name" :title="sourceFileTitle">{{ sourceFileName }}</span>
         <div class="log-header-actions">
           <label class="check-label log-follow-control">
             <input type="checkbox" id="autoScrollCheck" v-model="view.autoScroll" @change="panel.logs.setAutoScroll(view.autoScroll)"> {{ t('logs.autoScroll') }}
@@ -86,6 +92,11 @@ const emptyText = computed(() => {
         </span>
       </summary>
       <div class="log-tools-content">
+        <div class="log-filter-bar">
+          <div class="log-level-group" role="group" :aria-label="t('logs.sourceAria')">
+            <button v-for="item in sourceSpecs" :key="item.value" type="button" class="btn-outline btn-xs log-level-btn" :aria-pressed="view.source === item.value" :data-source="item.value" @click="panel.logs.setSource(item.value)">{{ t(item.labelKey) }}</button>
+          </div>
+        </div>
         <div class="terminal-controls">
           <button v-if="panel.navigation.section === null" type="button" class="btn-outline btn-sm" @click="panel.logs.refresh(true)">{{ t('logs.refresh') }}</button>
           <label v-else class="check-label">

@@ -1,6 +1,7 @@
 import { nextTick, shallowReactive } from "vue";
 import { createPollingLifecycle } from "./pollingLifecycle.ts";
-import type { ApiClient, LogEntry } from "./api";
+import type { ApiClient, LogEntry, LogSource } from "./api";
+export type { LogSource };
 import { t } from "./i18n.ts";
 import { copyText } from "fnos-console-ui/clipboard";
 
@@ -77,6 +78,10 @@ export function logEntryText(entry: LogLineInput): string {
   return typeof value === "string" ? value : value.message || JSON.stringify(value);
 }
 
+export function logSourceFileName(source: LogSource): string {
+  return source === "supervisor" ? "supervisor.log" : "qwenpaw.log";
+}
+
 export function logLevel(text: string): "info" | "warn" | "error" | "success" {
   // Prefer an explicit level over words in the message. Accept common ISO and Python timestamps.
   const prefix = text.trimStart().replace(/^\[?\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?\]?\s*(?:[-|]\s*)?/, "");
@@ -110,6 +115,7 @@ export function createLogPanel({ api, showToast, confirm, errorMessage, visible 
   let followLatest = true;
   let disconnectDom: (() => void) | null = null;
   const view = shallowReactive({
+    source: "kernel" as LogSource,
     lines: [] as SequencedLogEntry[],
     exportBusy: false,
     hasError: false,
@@ -137,16 +143,17 @@ export function createLogPanel({ api, showToast, confirm, errorMessage, visible 
     const canRead = () => !destroyed && !document.hidden && (visible() || manualFallback);
     if (!canRead()) return;
     const mySeq = ++liveLogFetchSeq;
+    const source = view.source;
     const requestedTail = view.lines.length ? LOG_PAGE_SIZE : LOG_WINDOW_MAX;
     try {
-      const result = await api.logs(requestedTail);
-      if (!canRead() || mySeq !== liveLogFetchSeq) return;
+      const result = await api.logs(requestedTail, source);
+      if (!canRead() || mySeq !== liveLogFetchSeq || view.source !== source) return;
       const data = result.data;
       if (result.ok && data.success && Array.isArray(data.logs)) {
         let merged = mergeLogWindow(view.lines, data.logs, nextLogSeq);
         if (requestedTail === LOG_PAGE_SIZE && data.logs.length === LOG_PAGE_SIZE && merged.matched === 0) {
-          const complete = await api.logs(LOG_WINDOW_MAX);
-          if (!canRead() || mySeq !== liveLogFetchSeq) return;
+          const complete = await api.logs(LOG_WINDOW_MAX, source);
+          if (!canRead() || mySeq !== liveLogFetchSeq || view.source !== source) return;
           if (!complete.ok || !complete.data.success || !Array.isArray(complete.data.logs)) {
             view.hasError = true;
             return;
@@ -164,16 +171,17 @@ export function createLogPanel({ api, showToast, confirm, errorMessage, visible 
 
   async function clear(): Promise<void> {
     if (destroyed) return;
+    const source = view.source;
     const ok = await confirm({
       title: t("logs.clearTitle"),
-      message: t("logs.clearMsg"),
+      message: t("logs.clearMsg", { file: logSourceFileName(source) }),
       type: "danger",
       confirmText: t("logs.clearConfirm"),
     });
-    if (!ok || destroyed) return;
+    if (!ok || destroyed || view.source !== source) return;
     try {
-      const result = await api.clearLogs();
-      if (destroyed) return;
+      const result = await api.clearLogs(source);
+      if (destroyed || view.source !== source) return;
       if (!result.ok || result.data.success !== true) throw new Error(result.data.message || t("logs.clearFailedStatus", { status: result.status }));
       ++liveLogFetchSeq;
       view.hasError = false;
@@ -181,19 +189,20 @@ export function createLogPanel({ api, showToast, confirm, errorMessage, visible 
       render([]);
       showToast(t("logs.clearedToast"));
     } catch (error) {
-      if (!destroyed) showToast(t("logs.clearFailed", { error: errorMessage(error) }));
+      if (!destroyed && view.source === source) showToast(t("logs.clearFailed", { error: errorMessage(error) }));
     }
   }
 
   async function exportLogs(filteredEntries?: LogLineInput[]): Promise<void> {
     if (view.exportBusy) return;
+    const source = view.source;
     view.exportBusy = true;
     try {
       let entries: LogLineInput[];
       if (filteredEntries !== undefined) {
         entries = filteredEntries;
       } else {
-        const result = await api.logs(LOG_WINDOW_MAX);
+        const result = await api.logs(LOG_WINDOW_MAX, source);
         if (!result.ok || !result.data.success || !Array.isArray(result.data.logs)) {
           throw new Error(result.data.message || t("logs.readFailedStatus", { status: result.status }));
         }
@@ -207,7 +216,8 @@ export function createLogPanel({ api, showToast, confirm, errorMessage, visible 
       const url = URL.createObjectURL(new Blob([content], { type: "text/plain;charset=utf-8" }));
       const link = document.createElement("a");
       link.href = url;
-      const prefix = filteredEntries !== undefined ? "qwenpaw-filtered" : "qwenpaw";
+      const base = source === "supervisor" ? "supervisor" : "qwenpaw";
+      const prefix = filteredEntries !== undefined ? `${base}-filtered` : base;
       link.download = `${prefix}-${new Date().toISOString().replace(/[:.]/g, "-")}.log`;
       link.hidden = true;
       document.body.appendChild(link);
@@ -243,6 +253,16 @@ export function createLogPanel({ api, showToast, confirm, errorMessage, visible 
     view.autoRefresh = enable;
     if (enable && visible()) polling.start();
     else polling.stop();
+  }
+
+  function setSource(source: LogSource): void {
+    if (destroyed || (source !== "kernel" && source !== "supervisor") || view.source === source) return;
+    view.source = source;
+    ++liveLogFetchSeq;
+    view.hasError = false;
+    render([]);
+    followLatest = true;
+    void refresh();
   }
 
   async function copyLogs(entries?: LogLineInput[]): Promise<void> {
@@ -326,6 +346,7 @@ export function createLogPanel({ api, showToast, confirm, errorMessage, visible 
     },
     setAutoRefresh,
     setAutoScroll,
+    setSource,
     exportLogs,
     copyLogs,
   };

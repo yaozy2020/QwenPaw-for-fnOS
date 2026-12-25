@@ -70,7 +70,34 @@ fn read_tail_lines(
     Ok(lines)
 }
 
-/// 内核运行日志尾部(旧形状:{success, logs: [字符串数组]})。
+pub(super) fn supervisor_log_path(state: &AppState) -> std::path::PathBuf {
+    std::path::PathBuf::from(&state.var_dir).join("supervisor.log")
+}
+
+fn log_path(state: &AppState, query: Option<&str>) -> Result<std::path::PathBuf, ()> {
+    let mut source = None;
+    for field in query
+        .unwrap_or_default()
+        .split('&')
+        .filter(|field| !field.is_empty())
+    {
+        if let Some(value) = field.strip_prefix("source=") {
+            if source.is_some() {
+                return Err(());
+            }
+            source = Some(value);
+        } else if field == "source" {
+            return Err(());
+        }
+    }
+    match source.unwrap_or("kernel") {
+        "kernel" => Ok(std::path::PathBuf::from(&state.kernel_log)),
+        "supervisor" => Ok(supervisor_log_path(state)),
+        _ => Err(()),
+    }
+}
+
+/// 运行或面板日志尾部(形状:{success, logs: [字符串数组]}),source 白名单 kernel/supervisor。
 pub(super) async fn logs(
     State(state): State<AppState>,
     req: Request<axum::body::Body>,
@@ -78,6 +105,9 @@ pub(super) async fn logs(
     if !check_token(&state.token, &req) {
         return err_json(StatusCode::UNAUTHORIZED, "invalid token");
     }
+    let Ok(log_path) = log_path(&state, req.uri().query()) else {
+        return err_json(StatusCode::BAD_REQUEST, "不支持的日志来源");
+    };
     let tail = req
         .uri()
         .query()
@@ -89,7 +119,6 @@ pub(super) async fn logs(
         .flatten()
         .unwrap_or(80)
         .clamp(1, 2000);
-    let log_path = std::path::PathBuf::from(&state.kernel_log);
     let logs = tokio::task::spawn_blocking(move || tail_lines(&log_path, tail, 256 * 1024))
         .await
         .unwrap_or_default();
@@ -103,8 +132,10 @@ pub(super) async fn logs_clear(
     if !check_token(&state.token, &req) {
         return err_json(StatusCode::UNAUTHORIZED, "invalid token");
     }
+    let Ok(log_path) = log_path(&state, req.uri().query()) else {
+        return err_json(StatusCode::BAD_REQUEST, "不支持的日志来源");
+    };
     // 截断落盘移入 spawn_blocking:与全库 async 卫生纪律一致(审查 P2-7)
-    let log_path = state.kernel_log.clone();
     match tokio::task::spawn_blocking(move || std::fs::write(&log_path, "")).await {
         Ok(Ok(())) => {
             Json(json!({"success": true, "code": "logs_cleared", "message": "日志已清理"}))
@@ -318,5 +349,128 @@ mod tests {
                 assert_eq!(logs.last().unwrap(), "日志 3999");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn log_source_whitelist_isolates_reads_clears_and_oob_append_writes() {
+        use crate::api::{
+            build_router,
+            test_support::{free_port, TestDir},
+        };
+        use axum::{
+            body::{to_bytes, Body},
+            http::Request,
+        };
+        use std::io::Write;
+        use tower::ServiceExt;
+
+        let dir = TestDir::new("log-source-whitelist");
+        let state = dir.state(free_port());
+        let supervisor_log = std::path::PathBuf::from(&state.var_dir).join("supervisor.log");
+        std::fs::write(&state.kernel_log, "k1\nk2\nk3\n").unwrap();
+        std::fs::write(&supervisor_log, "s1\ns2\ns3\n").unwrap();
+        let router = build_router(state.clone());
+
+        async fn call(
+            router: &axum::Router,
+            method: &str,
+            uri: &str,
+            token: Option<&str>,
+        ) -> (u16, serde_json::Value) {
+            let mut builder = Request::builder().method(method).uri(uri);
+            if let Some(token) = token {
+                builder = builder.header("X-Supervisor-Token", token);
+            }
+            let response = router
+                .clone()
+                .oneshot(builder.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let status = response.status().as_u16();
+            let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+            (
+                status,
+                serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+            )
+        }
+
+        let token = Some(state.token.as_str());
+        for (uri, expected) in [
+            (
+                "/logs?tail=2&source=supervisor",
+                serde_json::json!(["s2", "s3"]),
+            ),
+            (
+                "/logs?source=supervisor",
+                serde_json::json!(["s1", "s2", "s3"]),
+            ),
+            (
+                "/logs?source=kernel&tail=2",
+                serde_json::json!(["k2", "k3"]),
+            ),
+            ("/logs?tail=2", serde_json::json!(["k2", "k3"])),
+        ] {
+            let (status, body) = call(&router, "GET", uri, token).await;
+            assert_eq!(status, 200, "{uri}");
+            assert_eq!(body["logs"], expected, "{uri}");
+        }
+
+        for bad in [
+            "source=",
+            "source=unknown",
+            "source=..%2F..%2Fetc%2Fpasswd",
+            "source=/etc/passwd",
+            "source=supervisor.log",
+            "source=kernel&source=supervisor",
+            "source",
+        ] {
+            for (method, base) in [("GET", "/logs?tail=5&"), ("POST", "/logs/clear?")] {
+                let uri = format!("{base}{bad}");
+                let (status, _) = call(&router, method, &uri, token).await;
+                assert_eq!(status, 400, "{method} {uri}");
+            }
+        }
+        let (status, _) = call(&router, "GET", "/logs?source=supervisor", None).await;
+        assert_eq!(status, 401);
+        let (status, _) = call(&router, "POST", "/logs/clear?source=supervisor", None).await;
+        assert_eq!(status, 401);
+        assert_eq!(
+            std::fs::read_to_string(&supervisor_log).unwrap(),
+            "s1\ns2\ns3\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&state.kernel_log).unwrap(),
+            "k1\nk2\nk3\n"
+        );
+
+        let (status, body) = call(&router, "POST", "/logs/clear", token).await;
+        assert_eq!((status, body["success"].as_bool()), (200, Some(true)));
+        assert_eq!(std::fs::read_to_string(&state.kernel_log).unwrap(), "");
+        assert_eq!(
+            std::fs::read_to_string(&supervisor_log).unwrap(),
+            "s1\ns2\ns3\n"
+        );
+
+        std::fs::write(&state.kernel_log, "kernel-kept\n").unwrap();
+        let mut appender = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&supervisor_log)
+            .unwrap();
+        appender.write_all(b"before-clear\n").unwrap();
+        let (status, body) = call(&router, "POST", "/logs/clear?source=supervisor", token).await;
+        assert_eq!((status, body["success"].as_bool()), (200, Some(true)));
+        appender.write_all(b"after-clear\n").unwrap();
+        assert_eq!(
+            std::fs::read(&supervisor_log).unwrap(),
+            b"after-clear\n",
+            "O_APPEND writer must resume at offset 0 without a NUL hole"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&state.kernel_log).unwrap(),
+            "kernel-kept\n"
+        );
+        let (status, body) = call(&router, "GET", "/logs?source=supervisor", token).await;
+        assert_eq!(status, 200);
+        assert_eq!(body["logs"], serde_json::json!(["after-clear"]));
     }
 }
