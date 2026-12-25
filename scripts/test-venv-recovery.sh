@@ -565,6 +565,12 @@ run_crash_test() (
         printf '  [FAIL] %s: 无法写入隔离初始版本\n' "$desc" >&2
         exit 1
     fi
+    if ! printf '%s\n' "$PORT_KERNEL" > "$test_dir/var/service_port" || \
+       ! printf 'fixed:%s\n' "$PORT_KERNEL" > "$test_dir/var/service_port_mode" || \
+       ! chmod 600 "$test_dir/var/service_port" "$test_dir/var/service_port_mode"; then
+        printf '  [FAIL] %s: 无法写入隔离固定内核端口偏好\n' "$desc" >&2
+        exit 1
+    fi
     if ! printf '%s\n' "$token" > "$test_dir/var/supervisor-token" || \
        ! chmod 600 "$test_dir/var/supervisor-token"; then
         printf '  [FAIL] %s: 无法创建隔离 supervisor token\n' "$desc" >&2
@@ -589,7 +595,6 @@ run_crash_test() (
     export TRIM_DATA_SHARE_PATHS="$test_dir/share"
     export TRIM_PKGETC="$test_dir/etc"
     export SUPERVISOR_PORT="$PORT_SUP"
-    export TRIM_SERVICE_PORT="$PORT_KERNEL"
     export TRIM_APPDEST="$test_dir/appdest"
     export QWENPAW_BASE_PATH_PATCH="$ROOT/patches/qwenpaw-$(<"$ROOT/patches/verified-version")-base-path"
     export SUPERVISOR_AUTOSTART=0

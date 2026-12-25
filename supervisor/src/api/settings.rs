@@ -95,7 +95,7 @@ pub(super) async fn kernel_reset_auth(
 
 #[derive(serde::Deserialize)]
 struct PortReq {
-    port: u16,
+    port: serde_json::Value,
     public: Option<bool>,
 }
 
@@ -221,24 +221,21 @@ pub(super) async fn web_proxy_port_set(
         Err(error) => return err_json(StatusCode::BAD_REQUEST, &error.to_string()),
     };
     let request = match serde_json::from_slice::<PortReq>(&body) {
-        Ok(request) if request.port == 0 || request.port >= 1024 => request,
-        Ok(_) => {
-            return err_json(
-                StatusCode::BAD_REQUEST,
-                "端口需为 0（自动分配）或 1024-65535",
-            )
-        }
+        Ok(request) => request,
         Err(error) => return err_json(StatusCode::BAD_REQUEST, &error.to_string()),
     };
-    if request.port != 0
-        && (request.port == state.kernel.port() || request.port == state.supervisor_port)
-    {
-        return err_json_code(
-            StatusCode::BAD_REQUEST,
-            "port_in_use",
-            "端口已被内核或管理器使用",
-        );
-    }
+    let new_port = match port_number(&request.port) {
+        Ok(value) => match crate::runtime_settings::validate_port(
+            value,
+            state.supervisor_port,
+            crate::runtime_settings::PortUsage::WebProxy,
+            state.kernel.port(),
+        ) {
+            Ok(port) => port,
+            Err(error) => return port_error_response(error),
+        },
+        Err(error) => return port_error_response(error),
+    };
     let Some(manager) = state.web_proxy.clone() else {
         return err_json_code(
             StatusCode::NOT_FOUND,
@@ -269,7 +266,7 @@ pub(super) async fn web_proxy_port_set(
             }
         }
     }
-    match manager.reconfigure(request.port, public).await {
+    match manager.reconfigure(new_port, public).await {
         Ok(port) => {
             state.events.invalidate();
             Json(json!({"success": true, "port": port, "code": "web_proxy_port_changed", "message": "Web 反代端口已切换"}))
@@ -279,6 +276,92 @@ pub(super) async fn web_proxy_port_set(
             StatusCode::CONFLICT,
             &format!("无法绑定 Web 反代端口，已保留原端口: {error}"),
         ),
+    }
+}
+
+fn port_error_response(
+    error: crate::runtime_settings::PortValidationError,
+) -> axum::response::Response {
+    let message = error.message();
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({
+            "ok": false,
+            "success": false,
+            "code": error.code,
+            "port": error.port,
+            "error": message,
+            "message": message,
+        })),
+    )
+        .into_response()
+}
+
+fn port_number(
+    value: &serde_json::Value,
+) -> Result<u64, crate::runtime_settings::PortValidationError> {
+    if let Some(number) = value.as_u64() {
+        return Ok(number);
+    }
+    Err(crate::runtime_settings::PortValidationError {
+        code: crate::runtime_settings::INVALID_PORT_RANGE_CODE,
+        port: value
+            .as_str()
+            .unwrap_or(&value.to_string())
+            .chars()
+            .take(32)
+            .collect(),
+    })
+}
+
+pub(super) async fn port_check(
+    State(state): State<AppState>,
+    req: Request<axum::body::Body>,
+) -> axum::response::Response {
+    if !check_token(&state.token, &req) {
+        return err_json(StatusCode::UNAUTHORIZED, "invalid token");
+    }
+    let mut port_raw: Option<&str> = None;
+    let mut usage = crate::runtime_settings::PortUsage::Kernel;
+    let mut target_valid = true;
+    if let Some(query) = req.uri().query() {
+        for pair in query.split('&') {
+            let Some((key, value)) = pair.split_once('=') else {
+                continue;
+            };
+            match key {
+                "port" => port_raw = Some(value),
+                "target" if value == "kernel" => usage = crate::runtime_settings::PortUsage::Kernel,
+                "target" if value == "web-proxy" => {
+                    usage = crate::runtime_settings::PortUsage::WebProxy
+                }
+                "target" => target_valid = false,
+                _ => {}
+            }
+        }
+    }
+    if !target_valid {
+        return err_json(
+            StatusCode::BAD_REQUEST,
+            "预检端口目标无效：target 需为 kernel 或 web-proxy",
+        );
+    }
+    let Some(raw) = port_raw else {
+        return port_error_response(crate::runtime_settings::PortValidationError {
+            code: crate::runtime_settings::INVALID_PORT_RANGE_CODE,
+            port: "缺失".into(),
+        });
+    };
+    match crate::runtime_settings::validate_port_text(
+        raw,
+        state.supervisor_port,
+        usage,
+        state.kernel.port(),
+    ) {
+        Ok(port) => {
+            Json(json!({"ok": true, "success": true, "valid": true, "port": port})).into_response()
+        }
+        Err(error) => port_error_response(error),
     }
 }
 
@@ -305,16 +388,37 @@ async fn settings_request(
         Ok(body) => body,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, &e.to_string()),
     };
+    let value: serde_json::Value = match serde_json::from_slice(&body) {
+        Ok(value) => value,
+        Err(e) => return err_json(StatusCode::BAD_REQUEST, &e.to_string()),
+    };
+    if port_only && value.get("port").is_none_or(serde_json::Value::is_null) {
+        return err_json(StatusCode::BAD_REQUEST, "缺少 port 字段");
+    }
+    if let Some(raw_port) = value.get("port").filter(|value| !value.is_null()) {
+        let number = match port_number(raw_port) {
+            Ok(number) => number,
+            Err(error) => return port_error_response(error),
+        };
+        if let Err(error) = crate::runtime_settings::validate_port(
+            number,
+            state.supervisor_port,
+            crate::runtime_settings::PortUsage::Kernel,
+            state.kernel.port(),
+        ) {
+            return port_error_response(error);
+        }
+    }
     let patch = if port_only {
-        match serde_json::from_slice::<PortReq>(&body) {
-            Ok(req) => crate::runtime_settings::SettingsPatch {
-                port: Some(req.port),
-                log_level: None,
-            },
-            Err(e) => return err_json(StatusCode::BAD_REQUEST, &e.to_string()),
+        crate::runtime_settings::SettingsPatch {
+            port: value
+                .get("port")
+                .and_then(serde_json::Value::as_u64)
+                .map(|v| v as u16),
+            log_level: None,
         }
     } else {
-        match serde_json::from_slice::<crate::runtime_settings::SettingsPatch>(&body) {
+        match serde_json::from_value::<crate::runtime_settings::SettingsPatch>(value) {
             Ok(patch) => patch,
             Err(e) => return err_json(StatusCode::BAD_REQUEST, &e.to_string()),
         }
@@ -478,6 +582,188 @@ mod tests {
         .await;
         assert_eq!(response.status(), StatusCode::OK);
         assert!(events.has_changed().unwrap());
+    }
+
+    #[tokio::test]
+    async fn port_precheck_and_writes_return_distinct_codes_without_side_effects() {
+        use tower::ServiceExt;
+
+        async fn call(
+            router: &axum::Router,
+            method: &str,
+            uri: &str,
+            token: Option<&str>,
+            body: Option<serde_json::Value>,
+        ) -> (StatusCode, serde_json::Value) {
+            let mut builder = Request::builder().method(method).uri(uri);
+            if let Some(token) = token {
+                builder = builder.header("X-Supervisor-Token", token);
+            }
+            if body.is_some() {
+                builder = builder.header("content-type", "application/json");
+            }
+            let request = builder
+                .body(axum::body::Body::from(
+                    body.map(|value| value.to_string()).unwrap_or_default(),
+                ))
+                .unwrap();
+            let response = router.clone().oneshot(request).await.unwrap();
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            let value = serde_json::from_slice(&bytes).unwrap_or(json!({}));
+            (status, value)
+        }
+
+        let dir = TestDir::new("port-precheck");
+        let kernel_port = crate::api::test_support::free_port();
+        let state = dir.state(kernel_port);
+        std::fs::write(
+            state.var_dir.clone() + "/service_port",
+            format!("{kernel_port}\n"),
+        )
+        .unwrap();
+        let before_pref = std::fs::read(state.var_dir.clone() + "/service_port").unwrap();
+        let router = crate::api::build_router(state.clone());
+        let supervisor_port = state.supervisor_port;
+        let token = state.token.as_str();
+
+        let (status, body) = call(
+            &router,
+            "GET",
+            &format!("/port/check?port={supervisor_port}&target=kernel"),
+            Some(token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["code"], "supervisor_port_in_use", "{body}");
+        let message = body["message"].as_str().unwrap();
+        assert!(message.contains(&format!(
+            "端口 {supervisor_port} 已被管理控制台占用，请改用 0 或空闲端口"
+        )));
+        assert!(
+            !message.contains('(') && !message.contains(',') && !message.contains(')'),
+            "{message}"
+        );
+
+        let (status, body) = call(
+            &router,
+            "GET",
+            "/port/check?port=80&target=kernel",
+            Some(token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["code"], "invalid_port_range", "{body}");
+
+        let (status, body) = call(
+            &router,
+            "GET",
+            &format!("/port/check?port={kernel_port}&target=web-proxy"),
+            Some(token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["code"], "kernel_port_in_use", "{body}");
+
+        let (status, _) = call(
+            &router,
+            "GET",
+            &format!("/port/check?port={kernel_port}&target=kernel"),
+            Some(token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        assert_eq!(
+            call(
+                &router,
+                "GET",
+                "/port/check?port=0&target=kernel",
+                None,
+                None
+            )
+            .await
+            .0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            call(
+                &router,
+                "POST",
+                "/port/check?port=0&target=kernel",
+                Some(token),
+                Some(json!({"port": 0}))
+            )
+            .await
+            .0,
+            StatusCode::METHOD_NOT_ALLOWED
+        );
+
+        let free_port = crate::api::test_support::free_port_other_than(supervisor_port);
+        let _guard = state.core.begin_operation().unwrap();
+        let (status, body) = call(
+            &router,
+            "GET",
+            &format!("/port/check?port={free_port}&target=kernel"),
+            Some(token),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "precheck must not take operation mutex: {body}"
+        );
+        drop(_guard);
+
+        for (path, payload, expected_code) in [
+            (
+                "/port",
+                json!({"port": supervisor_port}),
+                "supervisor_port_in_use",
+            ),
+            ("/port", json!({"port": 80}), "invalid_port_range"),
+            ("/port", json!({"port": 70000}), "invalid_port_range"),
+            (
+                "/settings",
+                json!({"port": supervisor_port}),
+                "supervisor_port_in_use",
+            ),
+            (
+                "/web-proxy/port",
+                json!({"port": supervisor_port, "public": false}),
+                "supervisor_port_in_use",
+            ),
+            (
+                "/web-proxy/port",
+                json!({"port": kernel_port, "public": false}),
+                "kernel_port_in_use",
+            ),
+            (
+                "/web-proxy/port",
+                json!({"port": 1, "public": false}),
+                "invalid_port_range",
+            ),
+        ] {
+            let (status, body) = call(&router, "POST", path, Some(token), Some(payload)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{path} {body}");
+            assert_eq!(body["code"], expected_code, "{path} {body}");
+        }
+
+        assert_eq!(
+            std::fs::read(state.var_dir.clone() + "/service_port").unwrap(),
+            before_pref
+        );
+        assert!(!std::path::Path::new(&state.var_dir)
+            .join("settings-transaction.json")
+            .exists());
+        assert_eq!(state.kernel.port(), kernel_port);
     }
 
     #[tokio::test]

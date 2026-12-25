@@ -8,7 +8,8 @@
 
 use std::{
     collections::BTreeMap,
-    os::unix::process::CommandExt,
+    io::Write as _,
+    os::unix::{fs::OpenOptionsExt, process::CommandExt},
     path::Path,
     sync::{
         atomic::{AtomicU16, Ordering},
@@ -621,16 +622,30 @@ impl KernelManager {
         )?;
         let requested_port = self.port();
         let port = available_loopback_port(requested_port)?;
-        if port != requested_port {
-            let var_dir = Path::new(&self.cfg.pid_file)
-                .parent()
-                .ok_or_else(|| "kernel PID path has no var directory".to_string())?;
-            crate::install::atomic_write_0600(
-                &var_dir.join("service_port").to_string_lossy(),
-                &format!("{port}\n"),
-            )
-            .map_err(|error| format!("write dynamic kernel port: {error}"))?;
-            self.set_port(port);
+        let var_dir = Path::new(&self.cfg.pid_file)
+            .parent()
+            .ok_or_else(|| "kernel PID path has no var directory".to_string())?;
+        self.set_port(port);
+        crate::install::atomic_write_0600(
+            &var_dir.join("kernel_port_actual").to_string_lossy(),
+            &format!("{port}\n"),
+        )
+        .map_err(|error| format!("write actual kernel port record: {error}"))?;
+        if requested_port != 0 && port != requested_port {
+            let message = format!(
+                "[supervisor] 指定内核端口 {requested_port} 已被占用，本次已自动回退到空闲端口 {port}（偏好保留 {requested_port}）\n"
+            );
+            let supervisor_log_path = var_dir.join("supervisor.log");
+            for log_path in [Path::new(&self.cfg.log_file), supervisor_log_path.as_path()] {
+                if let Ok(mut log) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .mode(0o600)
+                    .open(log_path)
+                {
+                    let _ = log.write_all(message.as_bytes());
+                }
+            }
         }
         let playwright_host = std::env::var("QWENPAW_PLAYWRIGHT_DOWNLOAD_HOST")
             .ok()

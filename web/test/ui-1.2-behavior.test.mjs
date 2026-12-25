@@ -58,7 +58,7 @@ async function fixture(t, options = {}) {
     logs: ["原始服务日志"],
     installLogs: ["本任务日志"],
     clearStatus: 200,
-    posts: [], logQueries: [], liveLogQueries: [], requestPaths: [], statusPolls: 0, statusRequests: 0,
+    posts: [], logQueries: [], liveLogQueries: [], requestPaths: [], statusPolls: 0, statusRequests: 0, portChecksSeen: [], portChecks: {},
     ...options,
   };
   const context = await browser.newContext({ locale: options.locale ?? "zh-CN", viewport: options.viewport, deviceScaleFactor: options.deviceScaleFactor, javaScriptEnabled: options.javaScriptEnabled, userAgent: options.userAgent });
@@ -146,6 +146,17 @@ async function fixture(t, options = {}) {
       return route.fulfill({ json: { success: true, logs: logs.slice(-tail) } });
     }
     if (path === "mirror") return route.fulfill({ json: { success: true, mirror: state.mirror ?? "" } });
+    if (path === "port/check") {
+      const port = Number(url.searchParams.get("port"));
+      const target = url.searchParams.get("target");
+      state.portChecksSeen.push({ method: req.method(), port, target });
+      const custom = state.portChecks?.[`${target}:${port}`];
+      if (custom) {
+        if (custom.networkError) return route.abort("internetdisconnected");
+        return route.fulfill({ status: custom.status ?? 200, json: custom.body });
+      }
+      return route.fulfill({ json: { ok: true, success: true, valid: true, port } });
+    }
     return route.fulfill({ status: 404, json: { success: false } });
   });
   return { page, state };
@@ -2595,6 +2606,120 @@ browserTest("mobile section switches preserve the active install poll and never 
   const polls = state.statusPolls;
   await expect.poll(() => state.statusPolls).toBeGreaterThan(polls);
   assert.equal(state.posts.filter(post => post.path === "kernel/install").length, 1);
+});
+
+browserTest("port modals keep empty and out-of-range input open inline without precheck or POST", async t => {
+  const { page, state } = await fixture(t, { status: runningStatus });
+  await page.goto(origin + prefix + "#configuration");
+  await expect(page.locator("#btnChangeServicePort")).toBeEnabled();
+  await page.locator("#btnChangeServicePort").click();
+  const input = page.locator("#modalInput");
+  for (const bad of ["", "80", "1023", "65536", "abc"]) {
+    await input.fill(bad);
+    await page.locator("#modalConfirmBtn").click();
+    await expect(page.locator("#customModal")).toHaveClass(/active/);
+    await expect(page.locator("#modalFieldError")).toBeVisible();
+    await expect(page.locator("#modalFieldError")).toContainText("端口无效");
+    await expect(input).toHaveAttribute("aria-invalid", "true");
+  }
+  assert.deepEqual(state.portChecksSeen, []);
+  assert.equal(state.posts.filter(post => post.path === "port").length, 0);
+  await page.locator("#modalCancelBtn").click();
+  await expect(page.locator("#customModal")).not.toHaveClass(/active/);
+
+  await page.getByRole("button", { name: "修改反代端口" }).click();
+  await input.fill("100");
+  await page.locator("#modalConfirmBtn").click();
+  await expect(page.locator("#customModal")).toHaveClass(/active/);
+  await expect(page.locator("#modalFieldError")).toContainText("端口无效");
+  assert.deepEqual(state.portChecksSeen, []);
+  assert.equal(state.posts.filter(post => post.path === "web-proxy/port").length, 0);
+});
+
+browserTest("precheck business conflicts show bilingual port hints and never reach confirm dialog or POST", async t => {
+  const supervisorConflictPort = 19331;
+  const { page, state } = await fixture(t, {
+    status: runningStatus,
+    portChecks: {
+      [`kernel:${supervisorConflictPort}`]: {
+        status: 400,
+        body: { ok: false, success: false, code: "supervisor_port_in_use", port: String(supervisorConflictPort), message: "中文后端文案" },
+      },
+      "web-proxy:19332": {
+        status: 400,
+        body: { ok: false, success: false, code: "kernel_port_in_use", port: "19332", message: "中文后端文案" },
+      },
+    },
+  });
+  await page.goto(origin + prefix + "#configuration");
+  await expect(page.locator("#btnChangeServicePort")).toBeEnabled();
+  await page.locator("#btnChangeServicePort").click();
+  await page.locator("#modalInput").fill(String(supervisorConflictPort));
+  await page.locator("#modalConfirmBtn").click();
+  await expect(page.locator("#toast")).toContainText(`端口 ${supervisorConflictPort} 已被管理控制台占用，请改用 0 或空闲端口`);
+  await expect(page.locator("#customModal")).not.toHaveClass(/active/);
+  assert.deepEqual(state.portChecksSeen, [{ method: "GET", port: supervisorConflictPort, target: "kernel" }]);
+  assert.equal(state.posts.length, 0);
+
+  await page.getByRole("button", { name: "修改反代端口" }).click();
+  await page.locator("#modalInput").fill("19332");
+  await page.locator("#modalConfirmBtn").click();
+  await expect(page.locator("#toast")).toContainText("端口 19332 已被 QwenPaw 内核占用，请改用 0 或空闲端口");
+  await expect(page.locator("#customModal")).not.toHaveClass(/active/);
+  assert.equal(state.posts.length, 0);
+});
+
+browserTest("precheck network failure and 503 give honest retry hint without claiming port invalid", async t => {
+  const { page, state } = await fixture(t, {
+    status: runningStatus,
+    portChecks: {
+      "kernel:19333": { networkError: true },
+      "kernel:19334": { status: 503, body: { success: false, message: "内部中文错误" } },
+    },
+  });
+  await page.goto(origin + prefix + "#configuration");
+  await expect(page.locator("#btnChangeServicePort")).toBeEnabled();
+  for (const port of [19333, 19334]) {
+    await page.locator("#btnChangeServicePort").click();
+    await page.locator("#modalInput").fill(String(port));
+    await page.locator("#modalConfirmBtn").click();
+    await expect(page.locator("#toast")).toContainText(`暂时无法校验端口 ${port}`);
+    await expect(page.locator("#toast")).not.toContainText("已被管理控制台占用");
+    await expect(page.locator("#customModal")).not.toHaveClass(/active/);
+  }
+  assert.equal(state.posts.length, 0);
+});
+
+browserTest("English UI localizes precheck conflict and retry messages without Chinese fallback", async t => {
+  const { page } = await fixture(t, {
+    locale: "en-US",
+    status: runningStatus,
+    portChecks: {
+      "kernel:19335": { status: 400, body: { ok: false, success: false, code: "supervisor_port_in_use", message: "端口已被管理控制台占用" } },
+      "kernel:19336": { networkError: true },
+    },
+  });
+  await page.goto(origin + prefix + "#configuration");
+  await expect(page.locator("#btnChangeServicePort")).toBeEnabled();
+  await page.locator("#btnChangeServicePort").click();
+  await expect(page.locator("#modalInput")).toBeVisible();
+  await page.locator("#modalInput").fill("80");
+  await page.locator("#modalConfirmBtn").click();
+  const inlineEn = await page.locator("#modalFieldError").textContent();
+  assert.ok(inlineEn && /port/i.test(inlineEn) && !/[\u4e00-\u9fff]/.test(inlineEn), inlineEn);
+  await page.locator("#modalCancelBtn").click();
+
+  for (const [port, expected] of [
+    [19335, "Port 19335 is already in use by the management console. Use 0 or another available port instead."],
+    [19336, "Could not verify port 19336 right now. Check the connection and try again later (no port settings were changed)."],
+  ]) {
+    await page.locator("#btnChangeServicePort").click();
+    await page.locator("#modalInput").fill(String(port));
+    await page.locator("#modalConfirmBtn").click();
+    await expect(page.locator("#toast")).toHaveText(expected);
+    assert.equal(/[\u4e00-\u9fff]/.test(await page.locator("#toast").textContent()), false);
+    await expect(page.locator("#customModal")).not.toHaveClass(/active/);
+  }
 });
 
 browserTest("previously retired service ports pass validation and submit", async t => {

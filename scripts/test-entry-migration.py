@@ -392,6 +392,8 @@ def run(binary, wheel, panel):
         if panel: shutil.copyfile(panel, dest/'www/index.html')
         else: (dest/'www/index.html').write_text('<html>management fixture</html>')
         key=secrets.token_hex(32); tf=var/'supervisor-token'; tf.write_text(key); tf.chmod(0o600)
+        (var/'service_port').write_text('0\n'); (var/'service_port_mode').write_text('auto:0\n')
+        for name in ('service_port', 'service_port_mode'): (var/name).chmod(0o600)
         with contextlib.ExitStack() as stack:
             sockets=[stack.enter_context(socket.socket()) for _ in range(2)]
             for s in sockets: s.bind(('127.0.0.1',0))
@@ -400,7 +402,7 @@ def run(binary, wheel, panel):
         (root/'report.html').write_bytes(b'<html>preview</html>')
         probe_mode = root/'probe-mode'
         probe_mode.write_text('normal')
-        env=dict(fixture_env(),FIXTURE_PROBE_MODE=str(probe_mode),FIXTURE_VERSION=VERSION,FIXTURE_CONSOLE=str(PAYLOAD/'payload/console'),FIXTURE_STATIC_TEST=str(ROOT/'scripts/test-console-static.py'),TRIM_PKGHOME=str(home),TRIM_PKGVAR=str(var),TRIM_PKGETC=str(etc),TRIM_DATA_SHARE_PATHS=str(share),TRIM_APPDEST=str(dest),TRIM_SERVICE_PORT=str(kernel),SUPERVISOR_PORT=str(manage),QWENPAW_WEB_PROXY_PORT=str(proxy),QWENPAW_WEB_PROXY_PUBLIC='1' if panel else '0',SUPERVISOR_AUTOSTART='1',QWENPAW_GATEWAY_SOCKET=str(var/'app.sock'),QWENPAW_DISABLE_KEYRING='true',QWENPAW_SECRET_DIR=str(root/'fixture-secrets'),PYTHONPATH=os.pathsep.join((str(lib),sysconfig.get_path('purelib'),os.environ.get('PYTHONPATH',''))),PYTHONDONTWRITEBYTECODE='1')
+        env=dict(fixture_env(),FIXTURE_PROBE_MODE=str(probe_mode),FIXTURE_VERSION=VERSION,FIXTURE_CONSOLE=str(PAYLOAD/'payload/console'),FIXTURE_STATIC_TEST=str(ROOT/'scripts/test-console-static.py'),TRIM_PKGHOME=str(home),TRIM_PKGVAR=str(var),TRIM_PKGETC=str(etc),TRIM_DATA_SHARE_PATHS=str(share),TRIM_APPDEST=str(dest),SUPERVISOR_PORT=str(manage),QWENPAW_WEB_PROXY_PORT=str(proxy),QWENPAW_WEB_PROXY_PUBLIC='1' if panel else '0',SUPERVISOR_AUTOSTART='1',QWENPAW_GATEWAY_SOCKET=str(var/'app.sock'),QWENPAW_DISABLE_KEYRING='true',QWENPAW_SECRET_DIR=str(root/'fixture-secrets'),PYTHONPATH=os.pathsep.join((str(lib),sysconfig.get_path('purelib'),os.environ.get('PYTHONPATH',''))),PYTHONDONTWRITEBYTECODE='1')
         fixture_uid=1000 if os.geteuid()==0 else os.geteuid()
         if os.geteuid()==0:
             for path in (root,*root.rglob('*')): os.lchown(path,fixture_uid,fixture_uid)
@@ -431,7 +433,7 @@ def run(binary, wheel, panel):
                         if snapshot['running']:
                             actual = snapshot['port']
                             assert 1024 <= actual <= 65535 and actual not in (manage, proxy), actual
-                            assert actual == int((var/'service_port').read_text())
+                            assert actual == int((var/'kernel_port_actual').read_text())
                             status, body, _ = req(actual, 'GET', PREFIX+'/api/version')
                             if status == 200 and json.loads(body)['version'] == VERSION:
                                 kernel = actual
@@ -598,10 +600,12 @@ def run(binary, wheel, panel):
                 assert admin(reset, {'password':'fixture'}) == 503 and account_digest()==before
                 record.write_bytes(snapshot)
                 legacy.write_bytes(b'broken legacy verifier')
-                saved_port = kernel
                 p.terminate(); assert p.wait(timeout=25)==0
                 p=start(); ready(p); check_native(proxy)
-                assert kernel == saved_port, ('free kernel port not reused', kernel, saved_port)
+                status_code, status_raw, _ = req(manage, 'GET', '/status', headers={'x-supervisor-token': key})
+                assert status_code == 200 and json.loads(status_raw)['port'] == kernel, ('restart status port mismatch', status_code, kernel)
+                assert (var/'service_port').read_text() == '0\n' and (var/'service_port_mode').read_text() == 'auto:0\n', 'auto preference must stay 0 after restart'
+                assert int((var/'kernel_port_actual').read_text()) == kernel, ('runtime port record mismatch', kernel)
                 assert legacy.read_bytes()==b'broken legacy verifier'
                 legacy.write_bytes(original_legacy)
                 assert req(proxy,'GET',PREFIX+'/api/fixture',headers=h)[0]==401

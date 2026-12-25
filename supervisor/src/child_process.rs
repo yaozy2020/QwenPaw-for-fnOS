@@ -1,7 +1,7 @@
 //! fnOS 的回调环境只在当前操作内有效。按子进程职责过滤，避免修改并发线程的环境。
 use std::{env, path::Path, process::Command};
 
-// service 和 serve 会重新加载 Config，仍需平台提供的安装布局和端口。
+// service 和 serve 会重新加载 Config，仍需平台提供的安装布局与查询凭据；端口只认落盘偏好。
 const SERVICE_ENV: &[&[u8]] = &[
     b"TRIM_APPDEST",
     b"TRIM_PKGVAR",
@@ -11,7 +11,6 @@ const SERVICE_ENV: &[&[u8]] = &[
     b"TRIM_DATA_ACCESSIBLE_PATHS",
     // 仅管理服务通过本机开放接口查询应用授权。受管内核仍清除所有平台变量。
     b"TRIM_API_TOKEN",
-    b"TRIM_SERVICE_PORT",
 ];
 
 pub(crate) fn service(executable: &Path) -> Command {

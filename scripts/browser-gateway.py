@@ -485,7 +485,7 @@ class GatewayFixture:
                 "installLog": str(self.var / "qwenpaw-upgrade.log.pip"),
                 "kernelLog": str(self.var / "qwenpaw.log"), "mirror": str(self.mirror_file),
                 "pin": str(self.var / "qwenpaw-version"),
-                "servicePort": str(self.var / "service_port"), "uiConfig": str(self.ui_path),
+                "servicePort": str(self.var / "kernel_port_actual"), "uiConfig": str(self.ui_path),
                 "webProxyPort": str(self.var / "web_proxy_port"), "venv": str(self.home / "venv"),
             },
         }
@@ -553,7 +553,10 @@ class GatewayFixture:
                         f"test input changed during browser run: {path}")
             runtime_ports = {self.app_port}
             try:
-                runtime_ports.add(int((self.var / "service_port").read_text().strip()))
+                runtime_file = self.var / "kernel_port_actual"
+                if not runtime_file.exists():
+                    runtime_file = self.var / "service_port"
+                runtime_ports.add(int(runtime_file.read_text().strip()))
             except (OSError, ValueError):
                 errors.append("could not verify the final isolated test-runtime port")
             if self.web_proxy_setting == "0":

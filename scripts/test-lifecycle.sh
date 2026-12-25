@@ -217,8 +217,8 @@ if [ "$INIT_READY" -eq 1 ]; then
     out6a="$(env -i PATH="$PATH" HOME="$T" TMPDIR="$T" TRIM_PKGVAR="${T}/cfg_var1" TRIM_APPDEST="$INIT_DEST" \
         SUPERVISOR_PORT="$INIT_SUP_PORT" TRIM_SERVICE_PORT="$INIT_SERVICE_PORT" \
         bash "$ROOT/cmd/config_init")"
-    if echo "$out6a" | grep -q "wizard_port=0" && echo "$out6a" | grep -q "service_port=0" && echo "$out6a" | grep -q "wizard_log_level=info"; then
-        ok "config_init 默认回显正常 (wizard_port/service_port/wizard_log_level)"
+    if echo "$out6a" | grep -qx "wizard_port=0" && ! echo "$out6a" | grep -q "^service_port=" && echo "$out6a" | grep -qx "wizard_log_level=info"; then
+        ok "config_init 默认回显正常 (wizard_port=0 且不输出保留 service_port)"
     else
         bad "config_init 默认回显异常: $out6a"
     fi
@@ -230,9 +230,9 @@ if [ "$INIT_READY" -eq 1 ]; then
     out6b="$(env -i PATH="$PATH" HOME="$T" TMPDIR="$T" TRIM_PKGVAR="${T}/cfg_var2" TRIM_APPDEST="$INIT_DEST" \
         SUPERVISOR_PORT="$INIT_SUP_PORT" TRIM_SERVICE_PORT="$INIT_SERVICE_PORT" \
         bash "$ROOT/cmd/config_init")"
-    if echo "$out6b" | grep -q "wizard_port=${INIT_SERVICE_PORT}" \
-        && echo "$out6b" | grep -q "service_port=${INIT_SERVICE_PORT}" \
-        && echo "$out6b" | grep -q "wizard_log_level=trace"; then
+    if echo "$out6b" | grep -qx "wizard_port=${INIT_SERVICE_PORT}" \
+        && ! echo "$out6b" | grep -q "^service_port=" \
+        && echo "$out6b" | grep -qx "wizard_log_level=trace"; then
         ok "config_init 动态端口与日志级别回显正常 (避免设置弹窗覆盖重置)"
     else
         bad "config_init 自定义回显异常: $out6b"
@@ -1017,6 +1017,7 @@ PYPORTS
         L_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
         if [ -z "$L_TOKEN" ] \
             || ! printf '%s\n' "$L_TOKEN" > "${L_VAR}/supervisor-token" \
+            || ! printf '%s\n' "$L_KERNEL_PORT" > "${L_VAR}/service_port" \
             || ! chmod 600 "${L_VAR}/supervisor-token" \
             || ! touch "${L_VAR}/config-restart.lock" "${L_VAR}/supervisor.lock"; then
             bad "无法初始化隔离 token/生命周期锁文件"

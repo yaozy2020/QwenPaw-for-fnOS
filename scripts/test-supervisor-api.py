@@ -39,6 +39,21 @@ def free_port():
         return sock.getsockname()[1]
 
 
+def uds_request(fixture, payload):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.settimeout(90)
+        client.connect(str(fixture.root / "var/supervisor-control.sock"))
+        client.sendall(json.dumps(payload).encode() + b"\n")
+        data = bytearray()
+        while not data.endswith(b"\n"):
+            chunk = client.recv(4096)
+            if not chunk:
+                break
+            data.extend(chunk)
+    assert data.endswith(b"\n"), f"truncated UDS response: {bytes(data)!r}"
+    return json.loads(data)
+
+
 def read_process(pid):
     try:
         raw = Path(f"/proc/{pid}/stat").read_text()
@@ -187,7 +202,7 @@ class Fixture:
             if self.process.poll() is not None:
                 raise AssertionError((self.root / "process.log").read_text())
             info = read_process(self.process.pid)
-            if info is None or Path(info[0][2]) != self.binary:
+            if info is None or Path(info[0][2]) != self.binary.resolve():
                 return False
             self.process_identity = info[0]
             if not info[3]:
@@ -342,6 +357,49 @@ def test_authentication_and_methods(fixture):
     print(f"PASS: {len(routes)} routes reject missing/wrong tokens and wrong methods with zero fixture side effects")
 
 
+def test_port_validation_and_precheck(fixture):
+    fixture.start()
+    assert fixture.request("/start", {})[0] == 200
+    wait_for(lambda: fixture.request("/status")[1]["running"])
+    kernel_port = fixture.request("/status")[1]["port"]
+    pref_before = (fixture.root / "var/service_port").read_bytes()
+
+    def get(path, token=TOKEN, include_token=True):
+        return fixture.request(path, method="GET", token=token, include_token=include_token)
+
+    assert get("/port/check?port=0&target=kernel", include_token=False)[0] == 401
+    assert get("/port/check?port=0&target=kernel", token="wrong-token")[0] == 401
+    assert fixture.request("/port/check?port=0&target=kernel", {}, method="POST")[0] == 405
+
+    code, body = get(f"/port/check?port={fixture.sup_port}&target=kernel")
+    assert code == 400 and body["code"] == "supervisor_port_in_use", (code, body)
+    assert body["message"] == f"端口 {fixture.sup_port} 已被管理控制台占用，请改用 0 或空闲端口"
+    code, body = get("/port/check?port=80&target=kernel")
+    assert code == 400 and body["code"] == "invalid_port_range", (code, body)
+    assert "（" in body["message"] and "(" not in body["message"]
+    code, body = get(f"/port/check?port={kernel_port}&target=web-proxy")
+    assert code == 400 and body["code"] == "kernel_port_in_use", (code, body)
+    assert get(f"/port/check?port={kernel_port}&target=kernel")[0] == 200
+    assert get("/port/check?port=0&target=kernel")[0] == 200
+
+    for path, payload, expected in [
+        ("/port", {"port": fixture.sup_port}, "supervisor_port_in_use"),
+        ("/port", {"port": 1}, "invalid_port_range"),
+        ("/port", {"port": 70000}, "invalid_port_range"),
+        ("/settings", {"port": fixture.sup_port}, "supervisor_port_in_use"),
+        ("/web-proxy/port", {"port": fixture.sup_port, "public": False}, "supervisor_port_in_use"),
+        ("/web-proxy/port", {"port": kernel_port, "public": False}, "kernel_port_in_use"),
+        ("/web-proxy/port", {"port": 1023, "public": False}, "invalid_port_range"),
+    ]:
+        code, body = fixture.request(path, payload)
+        assert code == 400 and body["code"] == expected and body["success"] is False, (path, code, body)
+
+    assert (fixture.root / "var/service_port").read_bytes() == pref_before
+    assert not (fixture.root / "var/settings-transaction.json").exists()
+    assert fixture.request("/status")[1]["port"] == kernel_port
+    print("PASS: read-only GET /port/check and write port error codes are distinct, full-width and side-effect free")
+
+
 def test_auth_status(fixture):
     fixture.start()
     response_file = fixture.root / "home/venv/.qwenpaw-test-runtime-auth-response"
@@ -463,14 +521,16 @@ def test_settings(fixture):
 
 def test_automatic_and_custom_ports(fixture):
     fixture.env["QWENPAW_WEB_PROXY_PORT"] = "0"
-    port_file = fixture.root / "var/service_port"
+    pref_file = fixture.root / "var/service_port"
+    actual_file = fixture.root / "var/kernel_port_actual"
     for initial in (0, fixture.sup_port):
-        port_file.write_text(f"{initial}\n")
+        pref_file.write_text(f"{initial}\n")
         fixture.start()
         assert fixture.request("/start", {})[0] == 200
         actual = fixture.request("/status")[1]["port"]
         assert actual >= 1024 and actual != fixture.sup_port
-        assert int(port_file.read_text()) == actual, ("stale kernel port", initial, port_file.read_text(), actual)
+        assert int(pref_file.read_text()) == initial, ("preference overwritten", initial, pref_file.read_text())
+        assert int(actual_file.read_text()) == actual
         if initial == 0:
             fixture.stop()
     proxy = fixture.request("/web-proxy/port")[1]["port"]
@@ -481,11 +541,29 @@ def test_automatic_and_custom_ports(fixture):
         actual = status["port"]
         assert actual >= 1024 and status["running"], status
         assert requested == 0 or actual == requested
-        assert result['port'] == actual == int(port_file.read_text())
+        assert result['port'] == actual
+        assert int(pref_file.read_text()) == requested
+        assert int(actual_file.read_text()) == actual
+        assert uds_request(fixture, {"operation": "runtime-health"})["runtime"]["port"] == actual
         assert fixture.request('/web-proxy/port')[1]['port'] == proxy
         for endpoint in (actual, proxy):
             with urllib.request.urlopen(f"http://127.0.0.1:{endpoint}/api/version", timeout=2) as response:
                 assert json.load(response)["version"] == "1.0.0"
+
+    code, result = fixture.request("/settings", {"port": 0})
+    assert code == 200 and result["success"], result
+    auto_port = result["port"]
+    assert auto_port >= 1024 and fixture.request("/status")[1]["port"] == auto_port
+    assert int(pref_file.read_text()) == 0 and int(actual_file.read_text()) == auto_port
+    assert uds_request(fixture, {"operation": "runtime-health"})["runtime"]["port"] == auto_port
+    with urllib.request.urlopen(f"http://127.0.0.1:{proxy}/api/version", timeout=2) as response:
+        assert json.load(response)["version"] == "1.0.0"
+
+    uds_settings = uds_request(fixture, {"port": 0})
+    assert uds_settings.get("success") is True and uds_settings["status"] == 200, uds_settings
+    uds_port = uds_settings["port"]
+    assert uds_port >= 1024 and fixture.request("/status")[1]["port"] == uds_port
+    assert int(pref_file.read_text()) == 0 and int(actual_file.read_text()) == uds_port
 
     for requested in (free_port(), 0):
         code, result = fixture.request("/web-proxy/port", {"port": requested, "public": False})
@@ -508,19 +586,24 @@ def test_automatic_and_custom_ports(fixture):
             assert code == 200 and result["success"], (path, result)
             actual = (fixture.request("/status")[1] if path == "/port" else result)["port"]
             assert actual != requested and actual >= 1024
+            if path == "/port":
+                assert int(pref_file.read_text()) == requested
+                assert int(actual_file.read_text()) == actual
+                assert f"指定端口 {requested} 已被占用" in result["message"] or f"{requested}" in result["message"], result
+                assert uds_request(fixture, {"operation": "runtime-health"})["runtime"]["port"] == actual
         with socket.create_connection(("127.0.0.1", requested), timeout=1):
             pass
     main_entry = json.loads(fixture.ui.read_text())[".url"]["qwenpaw.main"]
     assert "port" not in main_entry and main_entry["gatewaySocket"] == "app.sock"
     fixture.stop()
     shared = free_port()
-    port_file.write_text(f"{shared}\n")
+    pref_file.write_text(f"{shared}\n")
     fixture.env.update(QWENPAW_WEB_PROXY_PORT=str(shared), SUPERVISOR_AUTOSTART="1")
     fixture.start()
     proxy = fixture.request("/web-proxy/port")[1]["port"]
     assert proxy == shared, ("web proxy port changed", shared, proxy)
     actual = fixture.request("/status")[1]["port"]
-    assert actual == int(port_file.read_text()) and actual != shared, ("kernel and proxy share a port", actual, shared)
+    assert int(actual_file.read_text()) == actual and int(pref_file.read_text()) == shared and actual != shared, ("kernel and proxy port separation failed", actual, shared)
 
     def routed_version():
         try:
@@ -808,6 +891,7 @@ def main():
                 ("settings", test_settings),
                 ("automatic-ports", test_automatic_and_custom_ports),
                 ("auth-methods", test_authentication_and_methods),
+                ("port-validation", test_port_validation_and_precheck),
                 ("auth-status", test_auth_status),
                 ("logs", test_logs),
                 ("settings-crash", test_settings_crash_recovery),

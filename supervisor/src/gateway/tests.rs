@@ -418,6 +418,7 @@ const WRITE_ROUTES: &[&str] = &[
 ];
 const READ_ROUTES: &[&str] = &[
     "authorized-dirs/available",
+    "port/check",
     "status",
     "events",
     "logs",
@@ -514,6 +515,48 @@ fn csrf_headers(state: &AppState, secure: bool) -> (HeaderMap, String) {
         headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
     }
     (headers, token)
+}
+
+#[tokio::test]
+async fn gateway_forwards_port_check_query_with_admin_gate_and_no_side_effects() {
+    let (_dir, state, router) = fixture("gateway-port-precheck");
+    for (query, status, code) in [
+        (
+            format!("port={}&target=kernel", state.supervisor_port),
+            StatusCode::BAD_REQUEST,
+            Some("supervisor_port_in_use"),
+        ),
+        (
+            "port=80&target=web-proxy".into(),
+            StatusCode::BAD_REQUEST,
+            Some("invalid_port_range"),
+        ),
+        ("port=19360&target=kernel".into(), StatusCode::OK, None),
+    ] {
+        let response = router
+            .clone()
+            .oneshot(request(
+                "GET",
+                &format!("{PREFIX}/api/port/check?{query}"),
+                admin_headers(),
+                Body::empty(),
+                Some(peer()),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status, "{query}");
+        let payload: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        if let Some(code) = code {
+            assert_eq!(payload["code"], code, "{query} {payload}");
+        } else {
+            assert_eq!(payload["success"], true, "{payload}");
+        }
+        assert!(!Path::new(&state.var_dir).join("service_port").exists());
+        assert!(!Path::new(&state.var_dir)
+            .join("settings-transaction.json")
+            .exists());
+    }
 }
 
 #[tokio::test]
@@ -4228,6 +4271,11 @@ fn shutdown_timeout_stops_kernel_even_while_an_operation_is_unsettled() {
     let binary = std::env::current_exe().unwrap();
     drop(supervisor_reservation);
     chown_fixture_to_package(&dir.0);
+    fs::write(
+        Path::new(&var).join("service_port"),
+        format!("{kernel_port}\n"),
+    )
+    .unwrap();
     let mut child_command = if unsafe { libc::geteuid() } == 0 {
         let mut command = Command::new("setpriv");
         command.args([
@@ -4255,7 +4303,6 @@ fn shutdown_timeout_stops_kernel_even_while_an_operation_is_unsettled() {
         .env("TRIM_PKGETC", &etc)
         .env("TRIM_DATA_SHARE_PATHS", &share)
         .env("TRIM_APPDEST", &target)
-        .env("TRIM_SERVICE_PORT", kernel_port.to_string())
         .env("SUPERVISOR_PORT", supervisor_port.to_string())
         .env("SUPERVISOR_AUTOSTART", "0")
         .env("QWENPAW_WEB_PROXY_PORT", "off")
@@ -4453,6 +4500,7 @@ fn assert_web_proxy_startup(
     let supervisor_port = supervisor_reservation.local_addr().unwrap().port();
     let binary = std::env::current_exe().unwrap();
     chown_fixture_to_package(&dir.0);
+    fs::write(var.join("service_port"), format!("{kernel_port}\n")).unwrap();
     let mut command = if unsafe { libc::geteuid() } == 0 {
         let mut command = Command::new("setpriv");
         command.args([
@@ -4480,7 +4528,6 @@ fn assert_web_proxy_startup(
         .env("TRIM_PKGETC", &etc)
         .env("TRIM_DATA_SHARE_PATHS", &share)
         .env("TRIM_APPDEST", &target)
-        .env("TRIM_SERVICE_PORT", kernel_port.to_string())
         .env("SUPERVISOR_PORT", supervisor_port.to_string())
         .env("SUPERVISOR_AUTOSTART", "0")
         .env("QWENPAW_GATEWAY_SOCKET", &gateway)

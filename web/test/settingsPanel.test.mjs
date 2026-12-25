@@ -11,8 +11,12 @@ const response = (port = 43126, publicAccess = false) => ({ ok: true, data: { po
 
 function fixture(t, api, showModal = async () => true) {
   const messages = [];
+  const apiWithDefaults = {
+    checkPort: async () => ({ ok: true, status: 200, data: { success: true, valid: true } }),
+    ...api,
+  };
   const panel = createSettingsPanel({
-    api, service: { reachable: true, servicePort: "8088" }, showModal,
+    api: apiWithDefaults, service: { reachable: true, servicePort: "8088" }, showModal,
     showToast: message => messages.push(message), errorMessage: String,
     fetchStatus() {}, fetchLogs() {}, fetchVersionList: async () => true,
   });
@@ -155,4 +159,118 @@ test("destroyed settings panel ignores late reads and cannot restart them", asyn
   assert.notEqual(panel.state.proxyReadState, "loading");
   await panel.fetchWebProxyPort();
   assert.equal(reads, 1);
+});
+
+test("empty string modal result is treated as invalid input rather than cancel", async t => {
+  const { panel, messages } = fixture(t, {
+    changePort: async () => { throw new Error("must not write"); },
+  }, async () => "");
+  await panel.changeServicePort();
+  assert.deepEqual(messages, ["端口无效：请输入 0（自动分配）或 1024–65535 之间的端口"]);
+});
+
+for (const scenario of [
+  {
+    name: "business conflict",
+    reply: { ok: false, status: 400, data: { success: false, code: "supervisor_port_in_use", message: "后端中文" } },
+    expected: "端口 19331 已被管理控制台占用，请改用 0 或空闲端口",
+  },
+  {
+    name: "kernel conflict on proxy",
+    reply: { ok: false, status: 400, data: { success: false, code: "kernel_port_in_use", message: "后端中文" } },
+    expected: "端口 19331 已被 QwenPaw 内核占用，请改用 0 或空闲端口",
+  },
+  {
+    name: "range code",
+    reply: { ok: false, status: 400, data: { success: false, code: "invalid_port_range", message: "后端中文" } },
+    expected: "端口 19331 无效，请填写 0（自动分配）或 1024–65535 之间的端口",
+  },
+  {
+    name: "http 503 non-port error",
+    reply: { ok: false, status: 503, data: { success: false, message: "中文内部错误" } },
+    expected: "暂时无法校验端口 19331，请检查连接并稍后重试（未修改端口配置）",
+  },
+]) {
+  test(`precheck ${scenario.name} stops before confirm dialog and write POST`, async t => {
+    const modalCalls = [];
+    const checks = [];
+    const posts = [];
+    const { panel, messages } = fixture(t, {
+      checkPort: async (port, target) => { checks.push([port, target]); return scenario.reply; },
+      changePort: async (port) => { posts.push(port); return { ok: true, data: { success: true } }; },
+      changeWebProxyPort: async (port) => { posts.push(port); return { ok: true, data: { success: true, port } }; },
+    }, async (opts) => {
+      modalCalls.push(opts);
+      return modalCalls.length === 1 ? "19331" : true;
+    });
+    await panel.changeServicePort();
+    assert.deepEqual(checks, [[19331, "kernel"]]);
+    assert.equal(modalCalls.length, 1);
+    assert.deepEqual(posts, []);
+    assert.deepEqual(messages, [scenario.expected]);
+  });
+}
+
+test("network rejection in precheck gives honest retry hint without entering confirm dialog", async t => {
+  let modalCount = 0;
+  const { panel, messages } = fixture(t, {
+    checkPort: async () => { throw new Error("network down"); },
+    changePort: async () => { throw new Error("must not POST"); },
+  }, async () => { modalCount++; return "19332"; });
+  await panel.changeServicePort();
+  assert.equal(modalCount, 1);
+  assert.deepEqual(messages, ["暂时无法校验端口 19332，请检查连接并稍后重试（未修改端口配置）"]);
+});
+
+test("precheck success opens confirm dialog and preserves write POST and refresh contract", async t => {
+  const calls = [];
+  const modalTitles = [];
+  const { panel } = fixture(t, {
+    checkPort: async (port, target) => { calls.push(["check", port, target]); return { ok: true, status: 200, data: { success: true, valid: true } }; },
+    changePort: async (port) => { calls.push(["post", port]); return { ok: true, status: 200, data: { success: true, message: "ok" } }; },
+  }, async (opts) => { modalTitles.push(opts.title); return modalTitles.length === 1 ? "19333" : true; });
+  await panel.changeServicePort();
+  assert.deepEqual(calls, [["check", 19333, "kernel"], ["post", 19333]]);
+  assert.equal(modalTitles.length, 2);
+});
+
+test("stale precheck response after panel destroy cannot open confirm dialog", async t => {
+  const held = deferred();
+  let modalCount = 0;
+  const { panel } = fixture(t, { checkPort: () => held.promise }, async () => { modalCount++; return "19334"; });
+  const pending = panel.changeServicePort();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  panel.destroy();
+  held.resolve({ ok: true, status: 200, data: { success: true, valid: true } });
+  await pending;
+  assert.equal(modalCount, 1);
+});
+
+test("web proxy precheck passes web-proxy target and blocks write on conflict", async t => {
+  const calls = [];
+  let modalCount = 0;
+  const { panel, messages } = fixture(t, {
+    webProxyPort: async () => response(43126, false),
+    checkPort: async (port, target) => { calls.push([port, target]); return { ok: false, status: 400, data: { success: false, code: "kernel_port_in_use", message: "中文" } }; },
+    changeWebProxyPort: async () => { throw new Error("must not POST"); },
+  }, async () => { modalCount++; return "43127"; });
+  await panel.fetchWebProxyPort();
+  await panel.changeWebProxyPort();
+  assert.deepEqual(calls, [[43127, "web-proxy"]]);
+  assert.equal(modalCount, 1);
+  assert.deepEqual(messages, ["端口 43127 已被 QwenPaw 内核占用，请改用 0 或空闲端口"]);
+});
+
+test("web proxy precheck enforces port 0 auto and conflict success flow", async t => {
+  const calls = [];
+  let modalCount = 0;
+  const { panel } = fixture(t, {
+    webProxyPort: async () => response(43126, true),
+    checkPort: async (port, target) => { calls.push(["check", port, target]); return { ok: true, status: 200, data: { success: true } }; },
+    changeWebProxyPort: async (port, pub) => { calls.push(["post", port, pub]); return { ok: true, status: 200, data: { success: true, port: port || 44321 } }; },
+  }, async () => { modalCount++; return modalCount === 1 ? "0" : true; });
+  await panel.fetchWebProxyPort();
+  await panel.changeWebProxyPort();
+  assert.deepEqual(calls, [["check", 0, "web-proxy"], ["post", 0, true]]);
+  assert.equal(panel.state.proxyPort, 44321);
 });

@@ -259,8 +259,9 @@ check_forbidden_tools() {
 }
 
 check_error_log() {
-    local label="$1"
-    if [ -s "$TEMP_LOGFILE" ] && ! grep -Fq '0123456789abcdef0123456789abcdef' "$TEMP_LOGFILE"; then
+    local label="$1" expected="${2:-}"
+    if [ -s "$TEMP_LOGFILE" ] && ! grep -Fq '0123456789abcdef0123456789abcdef' "$TEMP_LOGFILE" \
+        && { [ -z "$expected" ] || grep -Fq "$expected" "$TEMP_LOGFILE"; }; then
         ok "$label: 错误写入 TRIM_TEMP_LOGFILE，未泄漏测试令牌"
     else
         bad "$label: TRIM_TEMP_LOGFILE 缺少错误或包含令牌"
@@ -470,7 +471,7 @@ rc=0
 run_env bash "$PKG/cmd/config_init" > "$T/config-init.out" 2>&1 || rc=$?
 if [ "$rc" -eq 0 ] \
     && grep -Fxq "wizard_port=$INITIAL_PORT" "$T/config-init.out" \
-    && grep -Fxq "service_port=$INITIAL_PORT" "$T/config-init.out" \
+    && ! grep -q "^service_port=" "$T/config-init.out" \
     && grep -Fxq 'wizard_log_level=trace' "$T/config-init.out"; then
     ok 'config-init 原生无损回显动态端口与 trace'
 else
@@ -519,10 +520,10 @@ check_forbidden_tools
 
 for invalid in port-low port-reserved-supervisor port-high log-level; do
     case "$invalid" in
-        port-low) port_value=80; level_value= ;;
-        port-reserved-supervisor) port_value="$SUP_PORT"; level_value= ;;
-        port-high) port_value=65536; level_value= ;;
-        log-level) port_value=; level_value=verbose ;;
+        port-low) port_value=80; level_value=; expected_msg="端口无效：端口 80 超出有效范围" ;;
+        port-reserved-supervisor) port_value="$SUP_PORT"; level_value=; expected_msg="端口 $SUP_PORT 已被管理控制台占用，请改用 0 或空闲端口" ;;
+        port-high) port_value=65536; level_value=; expected_msg="端口无效：端口 65536 超出有效范围" ;;
+        log-level) port_value=; level_value=verbose; expected_msg="日志级别无效" ;;
     esac
     before="$(config_snapshot)" || { bad "无法读取 $invalid 前配置快照"; break; }
     : > "$TEMP_LOGFILE"
@@ -537,7 +538,7 @@ for invalid in port-low port-reserved-supervisor port-high log-level; do
         bad "非法输入 $invalid 未满足失败/零写入/零启动: rc=$rc"
         show_output "$T/callback-$invalid.out"
     fi
-    check_error_log "非法输入 $invalid"
+    check_error_log "非法输入 $invalid" "$expected_msg"
     check_forbidden_tools
 done
 
