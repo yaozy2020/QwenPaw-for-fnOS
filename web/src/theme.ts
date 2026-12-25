@@ -81,8 +81,8 @@ export function nextThemeMode(mode: ThemeMode, systemDark: boolean): Theme {
 }
 
 export function themeColorFor(theme: Theme, style: UiStyle = "miuix"): string {
-  if (style === "miuix") return theme === "dark" ? "#131315" : "#f4f3f0";
-  return theme === "dark" ? "#141518" : "#f6f7f9";
+  if (style === "miuix") return theme === "dark" ? "#121212" : "#f5f5f5";
+  return theme === "dark" ? "#141518" : "#f5f6f8";
 }
 
 function safeThemeStorage(): Storage | null {
