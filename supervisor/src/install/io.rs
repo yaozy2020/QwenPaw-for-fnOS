@@ -258,6 +258,8 @@ fn managed_tmp_name(name: &str) -> bool {
         "qwenpaw-log-level",
         "qwenpaw-version",
         "service_port",
+        "service_port_mode",
+        "kernel_port_actual",
         "settings-transaction.json",
         "shutdown-generation.json",
         "supervisor-token",

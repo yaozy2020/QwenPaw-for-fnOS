@@ -118,6 +118,21 @@ fn platform_handoff() -> bool {
     ) && env::var_os("TRIM_API_TOKEN").is_some_and(|token| !token.is_empty())
 }
 
+fn wizard_port_argument(
+    wizard_port: Option<String>,
+    upgrading: bool,
+    stored_preference: bool,
+) -> String {
+    let raw = wizard_port.unwrap_or_default();
+    if raw.trim().is_empty() && (upgrading || stored_preference) {
+        String::new()
+    } else if raw.trim().is_empty() {
+        "0".into()
+    } else {
+        raw
+    }
+}
+
 fn install_callback(cfg: &Config, existing: bool) -> Result<(), String> {
     let upgrading = env::var("TRIM_APP_STATUS").is_ok_and(|status| status == "UPGRADE");
     if upgrading {
@@ -129,7 +144,11 @@ fn install_callback(cfg: &Config, existing: bool) -> Result<(), String> {
             return Ok(());
         }
     }
-    let port = env::var("wizard_port").unwrap_or_else(|_| "0".into());
+    let port = wizard_port_argument(
+        env::var("wizard_port").ok(),
+        upgrading,
+        crate::config::service_port_path(&cfg.var_dir).is_file(),
+    );
     let log_level = env::var("wizard_log_level").unwrap_or_default();
     let patch = configure_patch(&port, &log_level, crate::config::current_listen_port(cfg))?;
     if !upgrading {
@@ -775,6 +794,8 @@ fn secure_upgrade_permissions(
         "fnos-init-token",
         "supervisor-token",
         "supervisor-port",
+        "service_port_mode",
+        "kernel_port_actual",
         "qwenpaw-version",
         "supervisor.lock",
         ".qwenpaw-lifecycle.lock",
@@ -918,6 +939,8 @@ fn is_private_var_file(name: &str) -> bool {
     name == "fnos-init-token"
         || name == "supervisor-token"
         || name == "supervisor-port"
+        || name == "service_port_mode"
+        || name == "kernel_port_actual"
         || name == "qwenpaw-version"
         || name == "supervisor-control.sock"
         || name.ends_with(".lock")
@@ -1078,9 +1101,7 @@ fn first_line_without_ascii_whitespace(path: &Path) -> Option<String> {
 
 fn config_init(var_dir: &str) -> (String, Vec<String>) {
     let var = Path::new(var_dir);
-    let port = first_line_without_ascii_whitespace(&var.join("service_port"))
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| "0".into());
+    let port = crate::config::kernel_port_preference(var_dir).to_string();
     let mut diagnostics = Vec::new();
     let level = match first_line_without_ascii_whitespace(&var.join("qwenpaw-log-level"))
         .unwrap_or_default()
@@ -1101,7 +1122,7 @@ fn config_init(var_dir: &str) -> (String, Vec<String>) {
         }
     };
     (
-        format!("wizard_port={port}\nservice_port={port}\nwizard_log_level={level}\n"),
+        format!("wizard_port={port}\nwizard_log_level={level}\n"),
         diagnostics,
     )
 }
@@ -1308,6 +1329,8 @@ mod tests {
         let private = [
             var.join("supervisor-token"),
             var.join("supervisor-port"),
+            var.join("service_port_mode"),
+            var.join("kernel_port_actual"),
             var.join("qwenpaw-version"),
             var.join("settings-transaction.json"),
             var.join("web-proxy-transaction.json"),
@@ -1422,6 +1445,31 @@ mod tests {
     }
 
     #[test]
+    fn wizard_port_argument_preserves_stored_fixed_preference_on_missing_or_blank_wizard() {
+        assert_eq!(
+            wizard_port_argument(None, true, true),
+            "",
+            "upgrade without wizard_port must keep stored fixed preference"
+        );
+        assert_eq!(
+            wizard_port_argument(Some("".into()), false, true),
+            "",
+            "blank wizard_port with stored preference must keep stored preference"
+        );
+        assert_eq!(wizard_port_argument(None, false, false), "0");
+        assert_eq!(
+            wizard_port_argument(Some("19321".into()), true, true),
+            "19321"
+        );
+        assert_eq!(wizard_port_argument(Some("0".into()), true, true), "0");
+        let patch = configure_patch("", "", 19090).unwrap();
+        assert!(
+            patch.is_none(),
+            "blank port with no other changes must not patch settings"
+        );
+    }
+
+    #[test]
     fn config_init_preserves_all_supported_log_levels_without_rewriting_files() {
         let var = temp_var("config-init");
         fs::create_dir_all(&var).unwrap();
@@ -1433,7 +1481,7 @@ mod tests {
             let (output, diagnostics) = config_init(var.to_str().unwrap());
             assert_eq!(
                 output,
-                format!("wizard_port=18088\nservice_port=18088\nwizard_log_level={level}\n")
+                format!("wizard_port=18088\nwizard_log_level={level}\n")
             );
             assert!(diagnostics.is_empty());
             assert_eq!(fs::read_to_string(&path).unwrap(), saved);
@@ -1529,19 +1577,13 @@ mod tests {
         let var = temp_var("config-defaults");
         fs::create_dir_all(&var).unwrap();
         let (output, diagnostics) = config_init(var.to_str().unwrap());
-        assert_eq!(
-            output,
-            "wizard_port=0\nservice_port=0\nwizard_log_level=info\n"
-        );
+        assert_eq!(output, "wizard_port=0\nwizard_log_level=info\n");
         assert!(diagnostics.is_empty());
 
         fs::write(var.join("service_port"), "\n19090\n").unwrap();
         fs::write(var.join("qwenpaw-log-level"), "verbose\n").unwrap();
         let (output, diagnostics) = config_init(var.to_str().unwrap());
-        assert_eq!(
-            output,
-            "wizard_port=0\nservice_port=0\nwizard_log_level=info\n"
-        );
+        assert_eq!(output, "wizard_port=0\nwizard_log_level=info\n");
         assert_eq!(diagnostics.len(), 1);
         assert!(diagnostics[0].contains("verbose"));
         fs::remove_dir_all(var).unwrap();

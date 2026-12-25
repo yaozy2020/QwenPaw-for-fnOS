@@ -8,6 +8,7 @@
 
 use std::{
     collections::BTreeMap,
+    io::Write as _,
     os::unix::process::CommandExt,
     path::Path,
     sync::{
@@ -621,16 +622,26 @@ impl KernelManager {
         )?;
         let requested_port = self.port();
         let port = available_loopback_port(requested_port)?;
-        if port != requested_port {
-            let var_dir = Path::new(&self.cfg.pid_file)
-                .parent()
-                .ok_or_else(|| "kernel PID path has no var directory".to_string())?;
-            crate::install::atomic_write_0600(
-                &var_dir.join("service_port").to_string_lossy(),
-                &format!("{port}\n"),
-            )
-            .map_err(|error| format!("write dynamic kernel port: {error}"))?;
-            self.set_port(port);
+        let var_dir = Path::new(&self.cfg.pid_file)
+            .parent()
+            .ok_or_else(|| "kernel PID path has no var directory".to_string())?;
+        self.set_port(port);
+        crate::install::atomic_write_0600(
+            &var_dir.join("kernel_port_actual").to_string_lossy(),
+            &format!("{port}\n"),
+        )
+        .map_err(|error| format!("write actual kernel port record: {error}"))?;
+        if requested_port != 0 && port != requested_port {
+            if let Ok(mut log) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&self.cfg.log_file)
+            {
+                let _ = writeln!(
+                    log,
+                    "[supervisor] 指定内核端口 {requested_port} 已被占用，本次已自动回退到空闲端口 {port}（偏好保留 {requested_port}）"
+                );
+            }
         }
         let playwright_host = std::env::var("QWENPAW_PLAYWRIGHT_DOWNLOAD_HOST")
             .ok()

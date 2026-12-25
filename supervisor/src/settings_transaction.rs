@@ -10,6 +10,15 @@ struct FileImage {
     mode: u32,
 }
 
+impl Default for FileImage {
+    fn default() -> Self {
+        Self {
+            bytes: None,
+            mode: 0o600,
+        }
+    }
+}
+
 impl FileImage {
     fn read(path: &Path) -> io::Result<Self> {
         match std::fs::read(path) {
@@ -64,6 +73,8 @@ impl FileImage {
 struct SettingsJournal {
     schema: u32,
     port: FileImage,
+    #[serde(default)]
+    port_mode: FileImage,
     log_level: FileImage,
     desktop: FileImage,
 }
@@ -95,6 +106,7 @@ impl SettingsTransaction {
         let journal = SettingsJournal {
             schema: 1,
             port: FileImage::read(&var_dir.join("service_port"))?,
+            port_mode: FileImage::read(&var_dir.join("service_port_mode"))?,
             log_level: FileImage::read(&var_dir.join("qwenpaw-log-level"))?,
             desktop: FileImage::read(ui_config)?,
         };
@@ -122,6 +134,10 @@ impl SettingsTransaction {
         let mut errors = Vec::new();
         for (image, path) in [
             (&self.journal.port, self.var_dir.join("service_port")),
+            (
+                &self.journal.port_mode,
+                self.var_dir.join("service_port_mode"),
+            ),
             (
                 &self.journal.log_level,
                 self.var_dir.join("qwenpaw-log-level"),
@@ -236,6 +252,38 @@ pub(crate) fn persist_web_proxy(var: &Path, port: u16, public: bool) -> io::Resu
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rollback_restores_port_mode_file_together_with_port_preference() {
+        let root = std::env::temp_dir().join(format!(
+            "qwenpaw-settings-journal-mode-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let ui = root.join("ui.json");
+        std::fs::write(&ui, "{}").unwrap();
+        std::fs::write(root.join("service_port"), "18091\n").unwrap();
+        std::fs::write(root.join("service_port_mode"), "fixed:18091\n").unwrap();
+        let tx = SettingsTransaction::begin(&root, &ui).unwrap();
+        crate::install::atomic_write_0600(root.join("service_port").to_str().unwrap(), "0\n")
+            .unwrap();
+        crate::install::atomic_write_0600(
+            root.join("service_port_mode").to_str().unwrap(),
+            "auto:0\n",
+        )
+        .unwrap();
+        tx.rollback().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("service_port")).unwrap(),
+            "18091\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("service_port_mode")).unwrap(),
+            "fixed:18091\n"
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     use super::*;
     use std::path::PathBuf;
 

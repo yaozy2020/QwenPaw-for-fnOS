@@ -441,6 +441,9 @@ fn inspect_with_probe(
 
 fn listener_ready(cfg: &Config) -> Result<bool, String> {
     let listen_port = crate::config::current_listen_port(cfg);
+    if listen_port == 0 {
+        return Ok(false);
+    }
     let address = SocketAddr::from(([127, 0, 0, 1], listen_port));
     let mut stream = match TcpStream::connect_timeout(&address, HTTP_TIMEOUT) {
         Ok(stream) => stream,
@@ -479,13 +482,16 @@ fn listener_ready(cfg: &Config) -> Result<bool, String> {
 }
 
 fn http_status_ready(cfg: &Config) -> Result<bool, String> {
+    let listen_port = crate::config::current_listen_port(cfg);
+    if listen_port == 0 {
+        return Ok(false);
+    }
     let token = fs::read_to_string(&cfg.token_file)
         .map_err(|error| format!("read supervisor token: {error}"))?;
     let token = token.trim();
     if token.len() < 32 || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
         return Err("supervisor token is missing or invalid".into());
     }
-    let listen_port = crate::config::current_listen_port(cfg);
     let address = SocketAddr::from(([127, 0, 0, 1], listen_port));
     let mut stream = match TcpStream::connect_timeout(&address, HTTP_TIMEOUT) {
         Ok(stream) => stream,
@@ -696,7 +702,7 @@ pub(crate) fn stop_uninstall_kernel(cfg: &Config) -> Result<(), String> {
             etc_dir: cfg.etc_dir.clone(),
             log_level: cfg.kernel_log_level.clone(),
         },
-        cfg.kernel_port,
+        crate::config::kernel_runtime_port_hint(cfg),
     );
     kernel.stop_for_uninstall()
 }
@@ -1201,6 +1207,13 @@ pub fn doctor_json(cfg: &Config) -> String {
             (None, None, Some(reason.as_str()))
         }
     };
+    let listen_port = match &manager {
+        ManagerStatus::Ready { .. } => {
+            let port = crate::config::current_listen_port(cfg);
+            (port != 0).then_some(port)
+        }
+        _ => None,
+    };
     serde_json::json!({
         "schema": 1,
         "gateway": gateway_status(cfg, pid),
@@ -1208,6 +1221,7 @@ pub fn doctor_json(cfg: &Config) -> String {
             "state": manager.state_name(),
             "pid": pid,
             "starttime": starttime,
+            "port": listen_port,
             "error": error
         },
         "paths": {
@@ -1569,16 +1583,22 @@ mod tests {
             token_file: token_file.to_string_lossy().into_owned(),
             supervisor_pid_file: pid_path.to_string_lossy().into_owned(),
             supervisor_log: var.join("supervisor.log").to_string_lossy().into_owned(),
-            listen_port: port,
+            listen_port: 0,
             auto_start: false,
             gateway_socket: None,
         };
+        fs::write(
+            crate::config::supervisor_port_path(&cfg.var_dir),
+            format!("{port}\n"),
+        )
+        .unwrap();
         let report: serde_json::Value = serde_json::from_str(&doctor_json(&cfg)).unwrap();
         assert!(!server.join().unwrap());
         assert_eq!(
             report["manager"]["state"], "ready",
             "doctor report: {report}"
         );
+        assert_eq!(report["manager"]["port"], port);
         assert_eq!(fs::read_to_string(&pid_path).unwrap(), format!("{pid}\n"));
         assert_eq!(
             fs::read_to_string(&starttime_path).unwrap(),
@@ -1609,13 +1629,16 @@ mod tests {
             token_file: var.join("supervisor-token").to_string_lossy().into_owned(),
             supervisor_pid_file: var.join("supervisor.pid").to_string_lossy().into_owned(),
             supervisor_log: var.join("supervisor.log").to_string_lossy().into_owned(),
-            listen_port: crate::api::test_support::free_port(),
+            listen_port: 0,
             auto_start: false,
             gateway_socket: None,
         };
         let report: serde_json::Value = serde_json::from_str(&doctor_json(&cfg)).unwrap();
         assert_eq!(report["manager"]["state"], "not_running");
+        assert!(report["manager"]["port"].is_null());
         assert!(!root.exists());
+        assert_eq!(super::listener_ready(&cfg), Ok(false));
+        assert_eq!(super::http_status_ready(&cfg), Ok(false));
     }
 
     #[test]

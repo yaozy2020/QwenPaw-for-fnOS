@@ -122,6 +122,12 @@ fn serve() {
             std::process::exit(1);
         }
     };
+    let port_path = crate::config::supervisor_port_path(&cfg.var_dir);
+    match std::fs::remove_file(&port_path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => panic!("remove stale management port record: {error}"),
+    }
     let gateway_socket = gateway::socket_path_from_config(&cfg)
         .and_then(|path| {
             path.map(|path| gateway::bind(&path).map_err(|error| error.to_string()))
@@ -156,7 +162,7 @@ fn serve() {
             etc_dir: cfg.etc_dir.clone(),
             log_level: cfg.kernel_log_level.clone(),
         },
-        cfg.kernel_port,
+        crate::config::kernel_runtime_port_hint(&cfg),
     ));
     let events = Events::new();
     let events_for_install = events.clone();
@@ -286,8 +292,19 @@ fn serve() {
     };
     logf("token file ready");
 
+    match crate::config::migrate_legacy_kernel_port_preference(&cfg.var_dir) {
+        Ok(true) => logf("已将无显式来源证明的遗留内核端口 18091 迁移为自动分配偏好"),
+        Ok(false) => {}
+        Err(error) => logf(&format!(
+            "迁移遗留内核端口偏好失败（内存已按自动处理）: {error}"
+        )),
+    }
+
     let previous_shutdown_clean = service::previous_shutdown_clean(&cfg);
     recover_before_registration(&cfg, &kernel, &install, logf.as_ref());
+    if !kernel.status_now().running {
+        kernel.set_port(crate::config::kernel_port_preference(&cfg.var_dir));
+    }
 
     let self_pid = std::process::id();
     let self_starttime = std::fs::read_to_string(format!("/proc/{self_pid}/stat"))
@@ -326,13 +343,14 @@ fn serve() {
             rt.block_on(tokio::net::TcpListener::bind(("127.0.0.1", 0)))
                 .unwrap_or_else(|error| panic!("bind dynamic management port: {error}"))
         }
-        Err(error) => panic!("bind 127.0.0.1:{requested_port}: {error}"),
+        Err(error) => panic!(
+            "bind 127.0.0.1:{requested_port} 失败：管理回环端口 {requested_port} 不可用或被占用（{error}）；显式 SUPERVISOR_PORT 固定绑定拒绝自动退避，请释放该端口或更换 SUPERVISOR_PORT 后重试"
+        ),
     };
     let listen_port = listener
         .local_addr()
         .unwrap_or_else(|error| panic!("read management listener address: {error}"))
         .port();
-    let port_path = crate::config::supervisor_port_path(&cfg.var_dir);
     crate::install::atomic_write_0600(&port_path.to_string_lossy(), &format!("{listen_port}\n"))
         .unwrap_or_else(|error| panic!("write management port: {error}"));
     let addr = format!("127.0.0.1:{listen_port}");

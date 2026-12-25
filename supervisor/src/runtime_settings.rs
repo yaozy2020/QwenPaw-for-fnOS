@@ -78,10 +78,11 @@ pub async fn apply(core: &ManagementCore, patch: SettingsPatch) -> ApplyOutcome 
     }
 
     let old_port = core.kernel.port();
+    let old_pref = crate::config::kernel_port_preference(&core.var_dir);
     let old_level = core.kernel.log_level();
-    let new_port = patch.port.unwrap_or(old_port);
+    let new_port = patch.port.unwrap_or(old_pref);
     let new_level = patch.log_level.unwrap_or_else(|| old_level.clone());
-    let restart = old_port != new_port || old_level != new_level;
+    let restart = old_pref != new_port || old_level != new_level;
     let installed = {
         let kernel = Arc::clone(&core.kernel);
         match tokio::task::spawn_blocking(move || kernel.installed()).await {
@@ -117,7 +118,8 @@ pub async fn apply(core: &ManagementCore, patch: SettingsPatch) -> ApplyOutcome 
             return outcome(Err(failed(message)), false, true);
         }
     }
-    core.kernel.set_port(new_port);
+    core.kernel
+        .set_port(if restart { new_port } else { old_port });
     if let Err(error) = core.kernel.set_log_level(&new_level) {
         return outcome(Err(failed(error)), false, restart);
     }
@@ -125,11 +127,20 @@ pub async fn apply(core: &ManagementCore, patch: SettingsPatch) -> ApplyOutcome 
     let result = async {
         let var = core.var_dir.clone();
         let level = new_level.clone();
+        let write_mode = patch.port.is_some();
+        let mode_line = if new_port == 0 {
+            format!("auto:{new_port}\n")
+        } else {
+            format!("fixed:{new_port}\n")
+        };
         tokio::task::spawn_blocking(move || {
             crate::install::atomic_write_0600(
                 &format!("{var}/service_port"),
                 &format!("{new_port}\n"),
             )?;
+            if write_mode {
+                crate::install::atomic_write_0600(&format!("{var}/service_port_mode"), &mode_line)?;
+            }
             crate::install::atomic_write_0600(
                 &format!("{var}/qwenpaw-log-level"),
                 &format!("{level}\n"),
@@ -158,14 +169,23 @@ pub async fn apply(core: &ManagementCore, patch: SettingsPatch) -> ApplyOutcome 
     .await;
 
     let result = match result {
-        Ok(()) => Ok(if !restart {
-            "配置已同步,无需重启"
-        } else if installed {
-            "配置已更新,内核健康检查通过"
-        } else {
-            "配置已保存,内核尚未安装"
+        Ok(()) => {
+            let mut message: String = if !restart {
+                "配置已同步,无需重启"
+            } else if installed {
+                "配置已更新,内核健康检查通过"
+            } else {
+                "配置已保存,内核尚未安装"
+            }
+            .into();
+            if restart && installed && new_port != 0 && core.kernel.port() != new_port {
+                let actual = core.kernel.port();
+                message = format!(
+                    "{message}；指定端口 {new_port} 已被占用，已自动回退到空闲端口 {actual}"
+                );
+            }
+            Ok(message)
         }
-        .into()),
         Err(error) => {
             if restart {
                 core.kernel.stop().await;
@@ -383,6 +403,89 @@ mod tests {
         let outcome = apply(&core, SettingsPatch::default()).await;
         assert_eq!(outcome.result.unwrap(), "配置未更改");
         assert!(!outcome.notify_observers);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn failed_restart_after_dynamic_allocation_restores_actual_file_and_memory_port() {
+        let (root, core, _old_server) = fixture("dynamic-rollback", true);
+        let _kernel = crate::api::test_support::KernelGuard(Arc::clone(&core.kernel));
+        core.kernel.set_port(0);
+        std::fs::write(root.join("var/service_port"), "0\n").unwrap();
+        core.kernel.spawn().unwrap();
+        let dynamic_old = core.kernel.port();
+        assert!(dynamic_old >= 1024);
+        assert_eq!(
+            std::fs::read_to_string(root.join("var/service_port")).unwrap(),
+            "0\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("var/kernel_port_actual")).unwrap(),
+            format!("{dynamic_old}\n")
+        );
+
+        let target = crate::api::test_support::free_port_other_than(dynamic_old);
+        let applied = apply(
+            &core,
+            SettingsPatch {
+                port: Some(target),
+                log_level: None,
+            },
+        )
+        .await;
+        assert!(applied.result.is_err());
+        assert_eq!(core.kernel.port(), dynamic_old);
+        assert_eq!(
+            std::fs::read_to_string(root.join("var/service_port")).unwrap(),
+            "0\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("var/kernel_port_actual")).unwrap(),
+            format!("{dynamic_old}\n")
+        );
+        core.kernel.stop().await;
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn auto_preference_stays_zero_and_records_actual_runtime_port() {
+        let (root, core, _server) = fixture("auto-pref", false);
+        let python = root.join("home/venv/bin/python3");
+        std::fs::write(
+            &python,
+            "#!/usr/bin/python3\nimport sys\nfrom http.server import BaseHTTPRequestHandler, HTTPServer\nif '-c' in sys.argv:\n    print('2.3.0'); sys.exit(0)\nport = int(sys.argv[sys.argv.index('--port') + 1])\nclass H(BaseHTTPRequestHandler):\n    def do_GET(self):\n        body = b'{\"version\":\"2.3.0\"}'\n        self.send_response(200); self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)\n    def log_message(self, *a):\n        pass\nHTTPServer(('127.0.0.1', port), H).serve_forever()\n",
+        )
+        .unwrap();
+        let _kernel = crate::api::test_support::KernelGuard(Arc::clone(&core.kernel));
+        let applied = apply(
+            &core,
+            SettingsPatch {
+                port: Some(0),
+                log_level: None,
+            },
+        )
+        .await;
+        applied.result.unwrap();
+        let actual = core.kernel.port();
+        assert!(
+            actual >= 1024,
+            "kernel did not pick an actual dynamic port: {actual}"
+        );
+        assert_eq!(core.kernel.status_now().port, actual);
+        assert_eq!(
+            std::fs::read_to_string(root.join("var/service_port")).unwrap(),
+            "0\n",
+            "auto preference must remain 0 rather than being overwritten by runtime port"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("var/kernel_port_actual")).unwrap(),
+            format!("{actual}\n")
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("var/service_port_mode")).unwrap(),
+            "auto:0\n"
+        );
+        core.kernel.stop().await;
         std::fs::remove_dir_all(root).unwrap();
     }
 

@@ -4228,6 +4228,11 @@ fn shutdown_timeout_stops_kernel_even_while_an_operation_is_unsettled() {
     let binary = std::env::current_exe().unwrap();
     drop(supervisor_reservation);
     chown_fixture_to_package(&dir.0);
+    fs::write(
+        Path::new(&var).join("service_port"),
+        format!("{kernel_port}\n"),
+    )
+    .unwrap();
     let mut child_command = if unsafe { libc::geteuid() } == 0 {
         let mut command = Command::new("setpriv");
         command.args([
@@ -4255,7 +4260,6 @@ fn shutdown_timeout_stops_kernel_even_while_an_operation_is_unsettled() {
         .env("TRIM_PKGETC", &etc)
         .env("TRIM_DATA_SHARE_PATHS", &share)
         .env("TRIM_APPDEST", &target)
-        .env("TRIM_SERVICE_PORT", kernel_port.to_string())
         .env("SUPERVISOR_PORT", supervisor_port.to_string())
         .env("SUPERVISOR_AUTOSTART", "0")
         .env("QWENPAW_WEB_PROXY_PORT", "off")
@@ -4453,6 +4457,7 @@ fn assert_web_proxy_startup(
     let supervisor_port = supervisor_reservation.local_addr().unwrap().port();
     let binary = std::env::current_exe().unwrap();
     chown_fixture_to_package(&dir.0);
+    fs::write(var.join("service_port"), format!("{kernel_port}\n")).unwrap();
     let mut command = if unsafe { libc::geteuid() } == 0 {
         let mut command = Command::new("setpriv");
         command.args([
@@ -4480,7 +4485,6 @@ fn assert_web_proxy_startup(
         .env("TRIM_PKGETC", &etc)
         .env("TRIM_DATA_SHARE_PATHS", &share)
         .env("TRIM_APPDEST", &target)
-        .env("TRIM_SERVICE_PORT", kernel_port.to_string())
         .env("SUPERVISOR_PORT", supervisor_port.to_string())
         .env("SUPERVISOR_AUTOSTART", "0")
         .env("QWENPAW_GATEWAY_SOCKET", &gateway)

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import contextlib
 from contextlib import contextmanager
 import hashlib
 import json
@@ -497,7 +498,10 @@ class Fixture:
                 return None
             if not any(identity_matches(item, expected) for item in self.runtime_identities):
                 self.runtime_identities.append(info)
-            actual_port = int((self.var / "service_port").read_text().strip())
+            actual_path = self.var / "kernel_port_actual"
+            if not actual_path.exists():
+                actual_path = self.var / "service_port"
+            actual_port = int(actual_path.read_text().strip())
             with urllib.request.urlopen(
                     f"http://127.0.0.1:{actual_port}/api/version", timeout=1) as response:
                 payload = json.loads(response.read())
@@ -1345,7 +1349,7 @@ def case_upgrade_launches(parent, hashes, *, current=False):
         manager = fixture.manager_identity()
         kernel = fixture.wait_kernel()
         service_keys = {b"TRIM_APPDEST", b"TRIM_PKGVAR", b"TRIM_PKGHOME", b"TRIM_PKGETC",
-                        b"TRIM_DATA_SHARE_PATHS", b"TRIM_SERVICE_PORT"}
+                        b"TRIM_DATA_SHARE_PATHS"}
         for role, info, expected_keys in (("manager", manager, service_keys), ("kernel", kernel, set())):
             keys = {entry.split(b"=", 1)[0] for entry in info["environ"]
                     if entry.startswith((b"TRIM_", b"wizard_"))}
@@ -1718,20 +1722,160 @@ def case_existing_data_skips_init(parent, hashes, marker):
                 "existing-data recovery did not honor the exact pin")
 
 
+def free_non_ephemeral_port(excluded=()):
+    low, high = map(int, Path("/proc/sys/net/ipv4/ip_local_port_range").read_text().split())
+    for candidate in range(18000, min(low - 1, 32000)):
+        if candidate in excluded or candidate == 18091:
+            continue
+        try:
+            with socket.socket() as probe:
+                probe.bind(("127.0.0.1", candidate))
+            return candidate
+        except OSError:
+            continue
+    raise AssertionError("no free non-ephemeral loopback port available")
+
+
 def case_supervisor_port_conflict_uses_actual_dynamic_port(parent, hashes):
     with Fixture(parent, "supervisor-port-conflict", hashes) as fixture:
         fixture.env.pop("SUPERVISOR_PORT", None)
-        with socket.socket() as occupied:
-            occupied.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            occupied.bind(("127.0.0.1", 18091))
-            occupied.listen()
+        stale_port = free_non_ephemeral_port((fixture.supervisor_port,))
+        (fixture.var / "supervisor-port").write_text(f"{stale_port}\n")
+        with contextlib.ExitStack() as stack:
+            probe = socket.socket()
+            try:
+                probe.bind(("127.0.0.1", 18091))
+            except OSError:
+                probe.close()
+            else:
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                probe.listen()
+                stack.enter_context(probe)
             fixture.start_manager()
             actual = int((fixture.var / "supervisor-port").read_text().strip())
-            require(actual != 18091, "supervisor retained an occupied default port")
-            with socket.create_connection(("127.0.0.1", actual), timeout=1):
-                pass
+            require(actual not in (18091, stale_port),
+                    f"supervisor bound 18091 or stale recorded port {stale_port}: {actual}")
+            token = (fixture.var / "supervisor-token").read_text().strip()
+            request = urllib.request.Request(
+                f"http://127.0.0.1:{actual}/status",
+                headers={"X-Supervisor-Token": token})
+            with urllib.request.urlopen(request, timeout=3) as response:
+                require(json.load(response).get("success") is True,
+                        "dynamic management port did not serve authenticated status")
+            code, doctor_out = fixture.command([str(fixture.binary), "doctor", "--json"])
+            require(code == 0, f"doctor failed on dynamic management port: {doctor_out}")
+            doctor = json.loads(doctor_out)
+            require(doctor["manager"].get("port") == actual and doctor["manager"]["state"] == "ready",
+                    f"doctor did not report the actual management port {actual}: {doctor}")
             fixture.stop_manager()
+            mode = stat.S_IMODE((fixture.var / "supervisor-port").stat().st_mode)
+            require(mode == 0o600, f"management port file mode is {oct(mode)}, expected 0o600")
 
+
+def case_explicit_supervisor_port_is_strictly_bound(parent, hashes):
+    with Fixture(parent, "supervisor-explicit-port", hashes) as fixture:
+        stale_port = free_port((fixture.supervisor_port,))
+        (fixture.var / "supervisor-port").write_text(f"{stale_port}\n")
+        fixture.start_manager()
+        actual = int((fixture.var / "supervisor-port").read_text().strip())
+        require(actual == fixture.supervisor_port,
+                f"explicit SUPERVISOR_PORT {fixture.supervisor_port} was not bound: {actual}")
+        fixture.stop_manager()
+
+        occupied_port = free_port()
+        with socket.socket() as occupied:
+            occupied.bind(("127.0.0.1", occupied_port))
+            occupied.listen()
+            env = dict(fixture.env, SUPERVISOR_PORT=str(occupied_port))
+            try:
+                result = subprocess.run(
+                    [str(fixture.binary), "serve"], env=env,
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=15)
+            except subprocess.TimeoutExpired:
+                raise AssertionError("explicit occupied SUPERVISOR_PORT unexpectedly kept running")
+            require(result.returncode != 0 and f"bind 127.0.0.1:{occupied_port}" in result.stdout,
+                    f"explicit occupied SUPERVISOR_PORT did not fail on strict bind: rc={result.returncode} {result.stdout}")
+
+
+def case_trim_service_port_18091_is_ignored_for_kernel(parent, hashes):
+    with Fixture(parent, "trim-service-port-pollution", hashes) as fixture:
+        fixture.create_runtime("2.3.1")
+        fixture.pin.write_text("2.3.1\n")
+        (fixture.var / "service_port").unlink()
+        fixture.env["TRIM_SERVICE_PORT"] = "18091"
+        fixture.env["wizard_port"] = "0"
+        fixture.start_manager(expect_kernel=True)
+        actual = int((fixture.var / "kernel_port_actual").read_text().strip())
+        require(actual >= 1024 and actual != 18091,
+                f"TRIM_SERVICE_PORT=18091 polluted kernel actual port: {actual}")
+        require(fixture.runtime_health()["port"] == actual,
+                "kernel health did not report the actual non-18091 port")
+        pref_path = fixture.var / "service_port"
+        require(not pref_path.exists() or pref_path.read_text().strip() == "0",
+                "TRIM_SERVICE_PORT=18091 persisted a kernel preference")
+
+
+def case_legacy_18091_preference_self_heals_and_config_init_clean(parent, hashes):
+    with Fixture(parent, "legacy-18091-self-heal", hashes) as fixture:
+        fixture.create_runtime("2.3.1")
+        fixture.pin.write_text("2.3.1\n")
+        (fixture.var / "service_port").write_text("18091\n")
+        (fixture.var / "service_port_mode").unlink(missing_ok=True)
+        fixture.env["TRIM_SERVICE_PORT"] = "18091"
+        fixture.env["wizard_port"] = "18091"
+        fixture.start_manager(expect_kernel=True)
+        actual = int((fixture.var / "kernel_port_actual").read_text().strip())
+        require(actual >= 1024 and actual != 18091,
+                f"legacy 18091 preference did not auto-migrate to dynamic kernel port: {actual}")
+        require((fixture.var / "service_port").read_text().strip() == "0",
+                "legacy 18091 preference file was not migrated to 0")
+        require((fixture.var / "service_port_mode").read_text().strip() == "auto:0",
+                "migration did not write auto:0 mode record")
+        code, out = fixture.command([str(fixture.binary), "platform", "config-init"])
+        require(code == 0 and "wizard_port=0\n" in out
+                and not any(line.startswith("service_port=") for line in out.splitlines()),
+                f"config_init leaked service_port or stale 18091: rc={code} {out}")
+
+
+def case_explicit_fixed_kernel_port_survives_and_occupied_falls_back(parent, hashes):
+    with Fixture(parent, "fixed-pref-upgrade-occupied", hashes) as fixture:
+        fixture.create_runtime("2.3.1")
+        fixture.pin.write_text("2.3.1\n")
+        fixed = free_non_ephemeral_port((fixture.supervisor_port, fixture.service_port))
+        (fixture.var / "service_port").write_text(f"{fixed}\n")
+        fixture.env["wizard_port"] = str(fixed)
+        fixture.start_manager(expect_kernel=True)
+        applied = fixture.control_request({"port": fixed})
+        require(applied.get("port") == fixed and applied.get("status") == 200,
+                f"explicit fixed port UDS settings failed: {applied}")
+        require((fixture.var / "service_port_mode").read_text().strip() == f"fixed:{fixed}",
+                "explicit fixed setting did not persist fixed mode record")
+
+        # Missing wizard_port during platform configure must preserve stored fixed preference.
+        fixture.env.pop("wizard_port", None)
+        fixture.env["wizard_log_level"] = "debug"
+        code, output = fixture.command([str(fixture.binary), "platform", "configure"])
+        require(code == 0, f"platform configure without wizard_port failed: {output}")
+        require((fixture.var / "service_port").read_text().strip() == str(fixed)
+                and fixture.runtime_health()["port"] == fixed,
+                "missing wizard_port overwrote explicit fixed preference")
+
+        busy_fixed = free_non_ephemeral_port((fixed, fixture.supervisor_port))
+        with socket.socket() as occupied:
+            occupied.bind(("127.0.0.1", busy_fixed))
+            occupied.listen()
+            applied = fixture.control_request({"port": busy_fixed})
+            actual = int(applied.get("port", 0))
+            require(applied.get("status") == 200 and actual >= 1024 and actual != busy_fixed,
+                    f"occupied fixed kernel setting did not fall back: {applied}")
+            require(f"指定端口 {busy_fixed} 已被占用" in applied.get("message", "")
+                    and f"已自动回退到空闲端口 {actual}" in applied.get("message", ""),
+                    f"settings response did not disclose port fallback reason: {applied}")
+            require(fixture.runtime_health()["port"] == actual
+                    and int((fixture.var / "kernel_port_actual").read_text()) == actual
+                    and int((fixture.var / "service_port").read_text()) == busy_fixed
+                    and (fixture.var / "service_port_mode").read_text().strip() == f"fixed:{busy_fixed}",
+                    "fallback actual port and retained fixed preference diverged across readers")
 
 def case_kernel_port_conflict_uses_actual_dynamic_port(parent, hashes):
     with Fixture(parent, "kernel-port-conflict", hashes) as fixture:
@@ -1742,10 +1886,12 @@ def case_kernel_port_conflict_uses_actual_dynamic_port(parent, hashes):
             occupied.bind(("127.0.0.1", fixture.service_port))
             occupied.listen()
             fixture.start_manager(expect_kernel=True)
-            actual = int((fixture.var / "service_port").read_text().strip())
+            actual = int((fixture.var / "kernel_port_actual").read_text().strip())
             require(actual != fixture.service_port, "kernel retained an occupied port")
             require(fixture.runtime_health()["port"] == actual,
                     "kernel status did not use the dynamically assigned port")
+            require(int((fixture.var / "service_port").read_text()) == fixture.service_port,
+                    "occupied fixed port overwrote user preference")
 
 
 def case_kernel_auto_port_uses_actual_dynamic_port(parent, hashes):
@@ -1753,15 +1899,24 @@ def case_kernel_auto_port_uses_actual_dynamic_port(parent, hashes):
         fixture.create_runtime("2.3.1")
         fixture.pin.write_text("2.3.1\n")
         (fixture.var / "service_port").write_text("0\n")
-        fixture.env["TRIM_SERVICE_PORT"] = "0"
+        fixture.env["TRIM_SERVICE_PORT"] = "18091"
         fixture.env["wizard_port"] = "0"
         fixture.start_manager(expect_kernel=True)
-        actual = int((fixture.var / "service_port").read_text().strip())
-        require(actual > 0, "automatic kernel port did not persist an actual port")
-        require(fixture.runtime_health()["port"] == actual,
+        first = int((fixture.var / "kernel_port_actual").read_text().strip())
+        require(first >= 1024 and first != 18091, "automatic kernel port did not persist an actual port")
+        require(fixture.runtime_health()["port"] == first,
                 "kernel status did not use the automatically assigned port")
-        with socket.create_connection(("127.0.0.1", actual), timeout=1):
+        require((fixture.var / "service_port").read_text().strip() == "0",
+                "auto preference was overwritten by first actual port")
+        with socket.create_connection(("127.0.0.1", first), timeout=1):
             pass
+        fixture.stop_manager()
+        fixture.start_manager(expect_kernel=True)
+        second = int((fixture.var / "kernel_port_actual").read_text().strip())
+        require(second >= 1024 and second != 18091, "restarted auto kernel lost dynamic actual port")
+        require(fixture.runtime_health()["port"] == second
+                and int((fixture.var / "service_port").read_text()) == 0,
+                "restart did not propagate actual P2 with auto preference")
 
 
 def case_kernel_install_uses_actual_port(parent, hashes, occupied):
@@ -1778,7 +1933,9 @@ def case_kernel_install_uses_actual_port(parent, hashes, occupied):
             require(code == 0, f"kernel install with port {requested} failed: {output}")
             task = fixture.wait_task()
             require(task["phase"] == "done", f"kernel install did not commit: {task}")
-            actual = int((fixture.var / "service_port").read_text().strip())
+            actual = int((fixture.var / "kernel_port_actual").read_text().strip())
+            require(int((fixture.var / "service_port").read_text()) == requested,
+                    "kernel install overwrote requested preference")
             require(actual >= 1024 and actual != fixture.service_port,
                     f"kernel install did not allocate an available port: {actual}")
             require(fixture.runtime_health()["port"] == actual,
@@ -2069,7 +2226,7 @@ UPGRADE_VAR_RUNTIME = frozenset({
     "install.pid", "shutdown-generation.json", "qwenpaw-config.log", "supervisor.log",
     "qwenpaw.log", "qwenpaw-upgrade.log", "qwenpaw-upgrade.log.pip", "pip-cache", "uv-cache", "uv-cache-v2",
     "fnos-init-token", "pip-mirror", "pip-mirror-1.8.0", "settings-transaction.json", "web-proxy-transaction.json",
-    "auth-reset.json", "kernel-uninstall.json",
+    "auth-reset.json", "kernel-uninstall.json", "service_port_mode", "kernel_port_actual",
 })
 
 
@@ -2588,8 +2745,16 @@ def main():
                  lambda: case_start_fails_closed_without_target_binary(parent, hashes), failures)
         run_case("platform configure reports output from a supervisor that exits before readiness",
                  lambda: case_early_supervisor_exit_reports_new_log_output(parent, hashes), failures)
-        run_case("occupied default supervisor port uses and reports a dynamic loopback port",
+        run_case("unpinned supervisor port ignores stale file and binds a dynamic loopback port",
                  lambda: case_supervisor_port_conflict_uses_actual_dynamic_port(parent, hashes), failures)
+        run_case("explicit SUPERVISOR_PORT binds strictly and never falls back",
+                 lambda: case_explicit_supervisor_port_is_strictly_bound(parent, hashes), failures)
+        run_case("TRIM_SERVICE_PORT=18091 is ignored for kernel loopback port",
+                 lambda: case_trim_service_port_18091_is_ignored_for_kernel(parent, hashes), failures)
+        run_case("legacy unproven 18091 kernel preference self-heals and config_init stays clean",
+                 lambda: case_legacy_18091_preference_self_heals_and_config_init_clean(parent, hashes), failures)
+        run_case("explicit fixed kernel preference survives missing wizard_port and occupied fallback is disclosed",
+                 lambda: case_explicit_fixed_kernel_port_survives_and_occupied_falls_back(parent, hashes), failures)
         run_case("occupied kernel port uses and reports a dynamic loopback port",
                  lambda: case_kernel_port_conflict_uses_actual_dynamic_port(parent, hashes), failures)
         run_case("automatic kernel port uses and reports an actual loopback port",

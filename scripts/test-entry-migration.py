@@ -431,7 +431,7 @@ def run(binary, wheel, panel):
                         if snapshot['running']:
                             actual = snapshot['port']
                             assert 1024 <= actual <= 65535 and actual not in (manage, proxy), actual
-                            assert actual == int((var/'service_port').read_text())
+                            assert actual == int((var/'kernel_port_actual').read_text())
                             status, body, _ = req(actual, 'GET', PREFIX+'/api/version')
                             if status == 200 and json.loads(body)['version'] == VERSION:
                                 kernel = actual
