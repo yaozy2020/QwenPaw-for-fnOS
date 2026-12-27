@@ -582,6 +582,10 @@ fn relative_payload_path(value: &str) -> Result<&Path, String> {
             | "plugins/channel_ingress.py"
             | "remote_access/enrollment.py"
             | "remote_access/operation_dispatcher.py"
+            | "providers/anthropic_provider.py"
+            | "providers/gemini_provider.py"
+            | "providers/adapters/anthropic.py"
+            | "providers/model_error_policy.py"
     );
     if !(valid_root || extra_client)
         || !value.contains('/')
@@ -1394,6 +1398,7 @@ mod tests {
         for relative in [
             "app/_app.py",
             "browser/control_link/chrome/ws_handler.py",
+            "browser/control_link/playwright/adapter.py",
             "cli/http.py",
             "agents/tools/agent_management.py",
             "utils/startup_display.py",
@@ -1419,6 +1424,10 @@ mod tests {
             "plugins/channel_ingress.py",
             "remote_access/enrollment.py",
             "remote_access/operation_dispatcher.py",
+            "providers/anthropic_provider.py",
+            "providers/gemini_provider.py",
+            "providers/adapters/anthropic.py",
+            "providers/model_error_policy.py",
         ] {
             assert_eq!(
                 relative_payload_path(relative).unwrap(),
@@ -1434,8 +1443,247 @@ mod tests {
             "config/other.py",
             "plugins/other.py",
             "remote_access/other.py",
+            "providers/other.py",
+            "providers/adapters/gemini.py",
+            "providers/adapters/openai.py",
+            "providers/anthropic_provider.py.bak",
+            "providers/gemini_provider.py.orig",
+            "providers/model_error_policy.py.pyc",
+            "providers/anthropic_provider.py/child.py",
         ] {
-            assert!(relative_payload_path(other).is_err());
+            assert!(relative_payload_path(other).is_err(), "{other}");
+        }
+    }
+
+    const LAZY_SDK_PROVIDER_FILES: [&str; 4] = [
+        "providers/anthropic_provider.py",
+        "providers/gemini_provider.py",
+        "providers/adapters/anthropic.py",
+        "providers/model_error_policy.py",
+    ];
+
+    fn write_lazy_sdk_fixture(root: &Path, package: &Path, version: &str) {
+        let mut files = Vec::new();
+        for relative in LAZY_SDK_PROVIDER_FILES.into_iter().chain(std::iter::once(
+            "browser/control_link/playwright/adapter.py",
+        )) {
+            let official = format!("official {relative}\n");
+            let patched = format!("patched {relative}\n");
+            let payload_path = root.join("payload").join(relative);
+            let target_path = package.join(relative);
+            fs::create_dir_all(payload_path.parent().unwrap()).unwrap();
+            fs::create_dir_all(target_path.parent().unwrap()).unwrap();
+            fs::write(&payload_path, patched.as_bytes()).unwrap();
+            fs::write(&target_path, official.as_bytes()).unwrap();
+            files.push(serde_json::json!({
+                "path": relative,
+                "original_sha256": sha256(official.as_bytes()),
+                "sha256": sha256(patched.as_bytes()),
+            }));
+        }
+        let manifest = serde_json::json!({
+            "schema_version": 1,
+            "base_version": version,
+            "files": files,
+        });
+        fs::write(
+            root.join("manifest.json"),
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn assert_lazy_sdk_targets(package: &Path, content_prefix: &str) {
+        for relative in LAZY_SDK_PROVIDER_FILES.into_iter().chain(std::iter::once(
+            "browser/control_link/playwright/adapter.py",
+        )) {
+            assert_eq!(
+                fs::read(package.join(relative)).unwrap(),
+                format!("{content_prefix} {relative}\n").as_bytes(),
+                "{relative}"
+            );
+        }
+    }
+
+    #[test]
+    fn applies_lazy_sdk_provider_paths_and_preserves_version_gating() {
+        let verified = crate::version::verified_kernel_version();
+        for version in [verified, "2.3.0", "2.3.0.post1", "2.3.1"] {
+            let (root, venv, package) = fixture(&format!("lazy-sdk-{version}"));
+            write_lazy_sdk_fixture(&root, &package, version);
+            let patch = BasePathPatch::from_root(&root, &InstallChannel::Exact(version.into()))
+                .unwrap()
+                .unwrap();
+            assert!(patch.apply(&venv).is_ok());
+            assert_lazy_sdk_targets(&package, "patched");
+            assert!(active(&venv));
+            let _ = fs::remove_dir_all(root.parent().unwrap());
+        }
+
+        let (root, _venv, package) = fixture("lazy-sdk-version-gate");
+        write_lazy_sdk_fixture(&root, &package, verified);
+        assert!(BasePathPatch::from_root(&root, &InstallChannel::Latest)
+            .unwrap()
+            .is_none());
+        for version in ["2.3.1b2", "2.3.1b3", "9.9.9"] {
+            assert!(
+                BasePathPatch::from_root(&root, &InstallChannel::Exact(version.into()))
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        assert!(
+            BasePathPatch::from_root(&root, &InstallChannel::Exact("2.3.1".into())).is_err(),
+            "manifest base_version must match the channel"
+        );
+
+        for version in ["2.3.0.post1", "2.3.1"] {
+            let shipping = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("../patches/qwenpaw-{version}-base-path"));
+            assert!(
+                BasePathPatch::from_root(&shipping, &InstallChannel::Exact(version.into()))
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        let _ = fs::remove_dir_all(root.parent().unwrap());
+    }
+
+    #[test]
+    fn rejects_provider_near_miss_traversal_and_delete_manifest_paths() {
+        for (index, bad) in [
+            "providers/other.py",
+            "providers/adapters/gemini.py",
+            "providers/adapters/openai.py",
+            "providers/anthropic_provider.py.bak",
+            "providers/gemini_provider.py.orig",
+            "providers/model_error_policy.py.pyc",
+            "providers/anthropic_provider.py/child.py",
+            "providers/sub/anthropic_provider.py",
+            "providers//anthropic_provider.py",
+            "providers/./anthropic_provider.py",
+            "providers/../providers/anthropic_provider.py",
+            "providers/adapters/../../escape.py",
+            "../providers/anthropic_provider.py",
+            "/providers/anthropic_provider.py",
+            "providers\\anthropic_provider.py",
+            "providers/adapters/..\\anthropic.py",
+            "providers/anthropic_provider.py:evil",
+            "providers/adapters/anthropic.py\n",
+            "providers/",
+            "providers",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (root, venv, package) = fixture(&format!("lazy-bad-path-{index}"));
+            write_lazy_sdk_fixture(&root, &package, "2.3.0");
+            edit_manifest(&root, |manifest| {
+                manifest["files"][0]["path"] = serde_json::json!(bad);
+            });
+            assert!(
+                BasePathPatch::from_root(&root, &InstallChannel::Exact("2.3.0".into())).is_err(),
+                "{bad}"
+            );
+            assert!(!active(&venv));
+            let _ = fs::remove_dir_all(root.parent().unwrap());
+        }
+
+        let (root, _venv, package) = fixture("lazy-provider-delete");
+        write_lazy_sdk_fixture(&root, &package, "2.3.0");
+        edit_manifest(&root, |manifest| {
+            manifest["delete_files"] = serde_json::json!([{
+                "path": "providers/anthropic_provider.py",
+                "original_sha256": sha256(b"official providers/anthropic_provider.py\n"),
+            }]);
+        });
+        assert!(BasePathPatch::from_root(&root, &InstallChannel::Exact("2.3.0".into())).is_err());
+        let _ = fs::remove_dir_all(root.parent().unwrap());
+    }
+
+    #[test]
+    fn rejects_unlisted_or_tampered_provider_files_before_touching_package() {
+        for problem in ["extra-payload", "tampered-payload", "tampered-target"] {
+            let (root, venv, package) = fixture(&format!("lazy-{problem}"));
+            write_lazy_sdk_fixture(&root, &package, "2.3.0");
+            let patch = load_patch(&root);
+            match problem {
+                "extra-payload" => fs::write(
+                    root.join("payload/providers/unlisted.py"),
+                    b"not in manifest",
+                )
+                .unwrap(),
+                "tampered-payload" => fs::write(
+                    root.join("payload/providers/gemini_provider.py"),
+                    b"tampered payload",
+                )
+                .unwrap(),
+                _ => fs::write(
+                    package.join("providers/adapters/anthropic.py"),
+                    b"locally modified",
+                )
+                .unwrap(),
+            }
+
+            assert!(patch.apply(&venv).is_err(), "{problem}");
+            for relative in LAZY_SDK_PROVIDER_FILES.into_iter().chain(std::iter::once(
+                "browser/control_link/playwright/adapter.py",
+            )) {
+                let expected = if problem == "tampered-target"
+                    && relative == "providers/adapters/anthropic.py"
+                {
+                    "locally modified".to_string()
+                } else {
+                    format!("official {relative}\n")
+                };
+                assert_eq!(
+                    fs::read(package.join(relative)).unwrap(),
+                    expected.as_bytes(),
+                    "{problem}: {relative}"
+                );
+            }
+            assert!(!active(&venv));
+            let _ = fs::remove_dir_all(root.parent().unwrap());
+        }
+
+        let (root, _venv, package) = fixture("lazy-extra-at-preflight");
+        write_lazy_sdk_fixture(&root, &package, "2.3.0");
+        fs::write(root.join("payload/providers/adapters/extra.py"), b"extra").unwrap();
+        assert!(BasePathPatch::from_root(&root, &InstallChannel::Exact("2.3.0".into())).is_err());
+        let _ = fs::remove_dir_all(root.parent().unwrap());
+    }
+
+    #[test]
+    fn rejects_symlinked_provider_target_chain_without_touching_outside_files() {
+        use std::os::unix::fs::symlink;
+        for relative in [
+            "providers",
+            "providers/adapters",
+            "providers/adapters/anthropic.py",
+        ] {
+            let (root, venv, package) =
+                fixture(&format!("lazy-link-{}", relative.replace('/', "-")));
+            write_lazy_sdk_fixture(&root, &package, "2.3.0");
+            let patch = load_patch(&root);
+            let target = package.join(relative);
+            let outside = root
+                .parent()
+                .unwrap()
+                .join(format!("outside-{}", relative.replace('/', "-")));
+            fs::rename(&target, &outside).unwrap();
+            symlink(&outside, &target).unwrap();
+
+            assert!(patch.apply(&venv).is_err(), "{relative}");
+            assert!(fs::symlink_metadata(&target)
+                .unwrap()
+                .file_type()
+                .is_symlink());
+            assert_eq!(
+                fs::read(package.join("providers/adapters/anthropic.py")).unwrap(),
+                b"official providers/adapters/anthropic.py\n"
+            );
+            assert!(!active(&venv));
+            let _ = fs::remove_dir_all(root.parent().unwrap());
         }
     }
 

@@ -46,6 +46,33 @@ def validate_patch_counts(files, delete_files):
         raise ValueError("base-path patch delete list is invalid")
 
 
+PATCH_PAYLOAD_ROOTS = {"app", "browser", "cli", "console", "pawapp"}
+PATCH_EXTRA_FILES = {
+    "agents/tools/agent_management.py", "utils/startup_display.py",
+    "agents/memory/proactive/proactive_responder.py", "envs/store.py",
+    "tauri/entry.py", "utils/runtime_api.py", "channel_protocol/models.py",
+    "official_channels/voice-0.1.0.zip", "official_channels/voice-0.1.2.zip",
+    "official_channels/voice-0.1.4.zip", "config/config.py", "config/utils.py",
+    "envs/registry.py", "plugins/_channel_ingress.py", "plugins/channel_ingress.py",
+    "remote_access/enrollment.py", "remote_access/operation_dispatcher.py",
+    "providers/anthropic_provider.py", "providers/gemini_provider.py",
+    "providers/adapters/anthropic.py", "providers/model_error_policy.py",
+}
+
+
+def validate_patch_payload_path(relative):
+    if not isinstance(relative, str):
+        raise ValueError(f"base-path patch payload path is invalid: {relative!r}")
+    parts = relative.split("/")
+    if ((parts[0] not in PATCH_PAYLOAD_ROOTS and relative not in PATCH_EXTRA_FILES)
+            or len(parts) < 2 or len(relative) > 4096
+            or any(part in {"", ".", ".."} for part in parts)
+            or "\\" in relative or ":" in relative
+            or any(ord(char) < 32 or 127 <= ord(char) <= 159 for char in relative)):
+        raise ValueError(f"base-path patch payload path is invalid: {relative!r}")
+    return relative
+
+
 outer_files = {
     "app.tgz", "LICENSE", "ICON.PNG", "ICON_256.PNG", "manifest",
     "config/privilege", "config/resource",
@@ -79,11 +106,7 @@ for base_version, directory, patch_manifest_bytes, source_files in shipping_payl
     app_files.add(f"{patch_root}/console-storage")
     compressed = gzip_originals(patch_manifest)
     for entry in patch_manifest["files"]:
-        relative = entry["path"]
-        parts = relative.split("/")
-        if ((parts[0] not in {"app", "browser", "cli", "console", "pawapp"} and "/".join(parts) not in {"agents/tools/agent_management.py", "utils/startup_display.py", "agents/memory/proactive/proactive_responder.py", "envs/store.py", "tauri/entry.py", "utils/runtime_api.py", "channel_protocol/models.py", "official_channels/voice-0.1.0.zip", "official_channels/voice-0.1.2.zip", "official_channels/voice-0.1.4.zip", "config/config.py", "config/utils.py", "envs/registry.py", "plugins/_channel_ingress.py", "plugins/channel_ingress.py", "remote_access/enrollment.py", "remote_access/operation_dispatcher.py"}) or len(parts) < 2
-                or any(part in {"", ".", ".."} for part in parts) or "\\" in relative):
-            raise ValueError(f"base-path patch payload path is invalid: {relative!r}")
+        relative = validate_patch_payload_path(entry["path"])
         if not re.fullmatch(r"[0-9a-f]{64}", entry["sha256"]):
             raise ValueError(f"invalid base-path patch digest: {relative!r}")
         if entry["original_sha256"] is not None and not re.fullmatch(
@@ -546,6 +569,69 @@ def test_patch_console_compression():
     print("audit: compression SELF-TEST PASSED (binary positive, 8 sidecar negatives, aggregation, missing Node)")
 
 
+def test_patch_payload_paths():
+    expected_extra = {
+        "agents/tools/agent_management.py", "utils/startup_display.py",
+        "agents/memory/proactive/proactive_responder.py", "envs/store.py",
+        "tauri/entry.py", "utils/runtime_api.py", "channel_protocol/models.py",
+        "official_channels/voice-0.1.0.zip", "official_channels/voice-0.1.2.zip",
+        "official_channels/voice-0.1.4.zip", "config/config.py", "config/utils.py",
+        "envs/registry.py", "plugins/_channel_ingress.py", "plugins/channel_ingress.py",
+        "remote_access/enrollment.py", "remote_access/operation_dispatcher.py",
+        "providers/anthropic_provider.py", "providers/gemini_provider.py",
+        "providers/adapters/anthropic.py", "providers/model_error_policy.py",
+    }
+    assert PATCH_EXTRA_FILES == expected_extra, "patch extra-client allowlist drifted"
+    positives = sorted(expected_extra) + [
+        "app/_app.py",
+        "browser/control_link/chrome/ws_handler.py",
+        "browser/control_link/playwright/adapter.py",
+        "cli/http.py",
+        "console/index.html",
+    ]
+    for relative in positives:
+        assert validate_patch_payload_path(relative) == relative, relative
+    negatives = [
+        "providers/other.py",
+        "providers/adapters/gemini.py",
+        "providers/adapters/openai.py",
+        "providers/anthropic_provider.py.bak",
+        "providers/gemini_provider.py.orig",
+        "providers/model_error_policy.py.pyc",
+        "providers/anthropic_provider.py/child.py",
+        "providers/sub/anthropic_provider.py",
+        "providers//anthropic_provider.py",
+        "providers/./anthropic_provider.py",
+        "providers/../providers/anthropic_provider.py",
+        "providers/adapters/../../escape.py",
+        "../providers/anthropic_provider.py",
+        "/providers/anthropic_provider.py",
+        "providers\\anthropic_provider.py",
+        "providers/adapters/..\\anthropic.py",
+        "providers/anthropic_provider.py:evil",
+        "providers/adapters/anthropic.py\n",
+        "providers/",
+        "providers",
+        "",
+        "app/" + "a" * 4096,
+        None,
+        123,
+    ]
+    for relative in negatives:
+        try:
+            validate_patch_payload_path(relative)
+        except ValueError:
+            continue
+        raise AssertionError(f"unsafe patch payload path accepted: {relative!r}")
+    for _version, _patch_root, _manifest_bytes, manifest in patches:
+        for entry in manifest["files"]:
+            validate_patch_payload_path(entry["path"])
+    print(
+        f"audit: patch path SELF-TEST PASSED ({len(positives)} positive, "
+        f"{len(negatives)} negative, {len(patches)} shipping manifests)"
+    )
+
+
 SIGNATURE_FILES = {
     "META-INF/checksums.json",
     "META-INF/developer.crt",
@@ -759,6 +845,7 @@ if fpk_path == "--self-test":
             continue
         raise AssertionError("invalid patch counts must fail closed")
     print("    [ OK ] patch count self-test: independent limits and invalid counts")
+    test_patch_payload_paths()
     test_lifecycle_wrappers()
     test_safe_members_modes()
     test_desktop_entries()
