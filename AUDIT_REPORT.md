@@ -3,9 +3,9 @@
 > ⚠️ 本文件由 `scripts/gen-audit.py` 自动生成，请勿手工编辑。
 > 数据源：manifest / cmd / wizard / app / supervisor Gateway testdata / .github / git tags。
 
-## 当前版本：v1.8.2
+## 当前版本：v1.8.3
 
-- **生成时间**：2026-12-26 14:17:16 +0800
+- **生成时间**：2026-12-27 15:03:25 +0800
 - **应用名**：qwenpaw
 - **显示名**：QwenPaw
 - **依赖**：nodejs_v24:python312
@@ -51,8 +51,8 @@
 
 - 上游子路径支持（PR #8719）已包含在该正式基线中，本清单为 fnOS 适配，安装时按本版清单校验。
 - Console 使用 `2.3.1.post1` 的随包适配资源。
-- 完整清单含后端和预构建 Console 共 925 个文件，去重压缩前合计 55,062,568 字节。
-- manifest SHA256：`473609db2ae67496e74233194431ff2dd715d8c6a869b626ba412e20a174460c`
+- 完整清单含后端和预构建 Console 共 930 个文件，去重压缩前合计 55,162,182 字节。
+- manifest SHA256：`3ae4afaa1b03b90a2620f3198fc2e9d363610c7ee71059b60b9866867f7fc3ce`
 
 ### QwenPaw 2.3.0.post1
 

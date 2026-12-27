@@ -1,6 +1,6 @@
 # 管理层现行契约
 
-本文对应 1.8.2 工作树，记录接口和运行行为。发布状态、送审包与已执行验证见[当前交接](session-handoff-2026-11-04.md)，架构与测试选择见[架构与验证](management-refactor-plan.md)。历史方案不作为现行契约。
+本文对应 1.8.3 工作树，记录接口和运行行为。发布状态、送审包与已执行验证见[当前交接](session-handoff-2026-11-04.md)，架构与测试选择见[架构与验证](management-refactor-plan.md)。历史方案不作为现行契约。
 
 ## 入口与管理核心
 
@@ -101,6 +101,9 @@
 - 安装在独立 staging/rollback venv 中进行。事务临时文件只移除普通文件或符号链接本身，再 create_new，拒绝其他类型；持久化提交决定区分恢复分支。未提交失败先停新实例、还原环境和 pin、恢复旧服务；恢复不完整保留证据并阻断写操作。
 - `2.3.1.post1`、`2.3.1`、`2.3.0.post1` 分别使用完整 Console、后端、bootstrap.lock 和 requirements.lock，清单校验路径与哈希；补丁根或锁缺失不能降级安装。锁内唯一 `qwenpaw==目标` 必须匹配，uv 仅接收锁并 `--require-hashes`，引导用 `--no-deps`。`2.3.1.post1` 的 `base_path.py` 与上游官方文件一致、不重复入载荷，其余后端只打包 fnOS 私有差异。其他版本（含不再随包适配的 beta）保持既有依赖解析，不宣称全锁。
 - 补丁应用时逐文件核验载荷与目标。内容哈希和权限 `0644` 均匹配的普通文件保留原件，其余通过核验的变更写入 staging venv 内独占创建的 `.qwenpaw-patch-tmp`。拒绝复用同名目录或链接。所有源、目标及删除项通过预检后才在同一文件系统内逐个改名替换。删除旧文件前再次核验，最后写入补丁指纹。失败由外层 venv 事务恢复，未通过预检时不改包内目标。不在内存中保留整套解压后的 Console。
+- **1.8.3 起 `2.3.1.post1` 延迟 SDK 适配**：仅 post1 随包载荷延后导入 `anthropic`、`google.genai` 和 `playwright.async_api`，覆盖 `providers/anthropic_provider.py`、`providers/gemini_provider.py`、`providers/adapters/anthropic.py`、`providers/model_error_policy.py` 及 `browser/control_link/playwright/adapter.py` 五个后端文件（清单由 925 增至 930 项）。导入服务或上述 provider 模块本身不导入这三个 SDK；provider 的连接检查、模型拉取与多模态探测等路径把 SDK 导入和 HTTP 客户端 `_client` 构造经 `run_sync_io` 放入工作线程。Anthropic 适配器 `_request_client` 仅在 `_qp_cached_client is None` 时用 `run_sync_io(import_module, "anthropic")` 在工作线程完成首次 SDK 导入，随后的 `_get_or_create_client()` 仍在调用线程同步构造 `AsyncAnthropic`；`model_error_policy` 只读取已载入 `sys.modules` 的 anthropic 做异常细分，不因错误分类主动导入 SDK。工作线程预加载不覆盖常规模型实例初始化：`AnthropicModel.__init__` 调用的上游 `AnthropicChatModel.__init__` 在调用线程同步导入 `anthropic` 并构造客户端，Gemini 模型工厂 `_GeminiChatModelCompat.__new__` 在初始化时同步导入 `google.genai.types`；首次初始化 Anthropic 或 Gemini 模型、首次启动浏览器功能仍需承担相应首次加载耗时，不保证所有首次使用路径都不阻塞。
+- **补丁路径门禁与版本边界**：上述 4 个 provider 路径仅以精确文件项加入 Rust `relative_payload_path` 的 `extra_client` 与 `audit-fpk.sh` 的 `PATCH_EXTRA_FILES`；`providers` 不作为整目录放行根，`browser/control_link/playwright/adapter.py` 仍由既有 `browser` 根放行，近似路径、遍历/越界、provider 删除项及未列出的 `providers/*` 仍拒绝。`2.3.1` 与 `2.3.0.post1` 随包载荷、三版依赖锁、版本钉及 `patches/verified-version`、`patches/retained-versions` 均未改变；Beta 仍不随包适配、不推荐、不预选。
+- **外壳升级应用补丁规则**：新 post1 清单的补丁指纹不同于旧 925 文件清单指纹，且清单未声明 `equivalent_runtime_fingerprints`，因此已装 post1 不会因旧指纹被当作等价而跳过更新。`TRIM_APP_STATUS=UPGRADE` 下安装回调仍提交空 `SettingsPatch` 保留端口/日志偏好与已保存下载源，补丁检查与启动交给升级回调按原版本钉事务执行；5 个新增覆盖文件的 `original_sha256` 对应官方 wheel 原文件，已按旧清单安装的环境满足覆盖前置条件，已匹配哈希与权限的其余文件跳过写入。仅目标版本精确为 `1.8.0` 时执行一次性切换腾讯云（`pending_upgrade_mirror`），升级至 `1.8.3` 不重复换源。`manifest` 平台声明仍为 `x86`（x86_64），本次不含 ARM64 打包或支持声明。
 - uv 固定复制模式与 `var/uv-cache-v2`，按 UID 隔离，旧缓存保留；补丁文件不得写穿缓存。新缓存首次需下载。已知官方/历史摘要可接受，未知修改拒绝覆盖；旧资源只在 staging 按 delete_files 清单核验清理。各版保留各自的删除清单；Rust 与 FPK 审计均限制为最多 12,288 条，安装清单总字节上限仍为 4 MiB。
 - 环境继承由 `child_process.rs` 在构造命令时控制。平台回调读取本次 `TRIM_APP_STATUS`、`TRIM_TEMP_LOGFILE`、身份和向导参数。启动 `service`、`serve` 时，在 `TRIM_*` 和 `wizard_*` 中只保留 `TRIM_APPDEST`、`TRIM_PKGVAR`、`TRIM_PKGHOME`、`TRIM_PKGETC`、`TRIM_DATA_SHARE_PATHS`、`TRIM_DATA_ACCESSIBLE_PATHS` 和 `TRIM_API_TOKEN`（内核端口来源仅为落盘偏好，不含 `TRIM_SERVICE_PORT`）。最后一项仅供本机飞牛授权查询，不持久化，不进入前端、日志或受管内核。创建 venv、运行 pip/uv、探测 Python 与内核、执行 init/app 时两类变量全部移除。过滤不改写父进程或既有会话。
 - `RuntimeAdapter` 固定 argv 管理 venv、pip、CLI 及限定探针，不承担 Python 管理策略。激活前重定位 console-script shebang；真实 venv 验证覆盖 sys.prefix、import、脚本执行及后续 pip。
