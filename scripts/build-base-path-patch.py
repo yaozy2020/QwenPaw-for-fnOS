@@ -55,6 +55,13 @@ EXTRA_CLIENTS = ("agents/tools/agent_management.py", "utils/startup_display.py",
 POST1_FILES = ("app/fnos_entry.py", "cli/auto.py", "cli/cron_cmd.py", "cli/doctor_checks.py",
                "cli/plugin_commands.py", "cli/process_utils.py", "cli/agents_cmd.py", "cli/app_cmd.py",
                "cli/channels_cmd.py", "cli/chats_cmd.py", "cli/skills_cmd.py", *EXTRA_CLIENTS)
+POST1_LAZY_SDK_FILES = (
+    "providers/anthropic_provider.py",
+    "providers/gemini_provider.py",
+    "providers/adapters/anthropic.py",
+    "providers/model_error_policy.py",
+    "browser/control_link/playwright/adapter.py",
+)
 PREVIOUS_SHA256 = {
     "app/_app.py": ["38541ce134eb38f7ec64a82125365400cc2f3ca69ea5aef86b6f1ba42500877c"],
     "app/base_path.py": ["d4a4091d8a9832b6cb09ab3985c69b0927c5817570dbf31ba79638e7513687f1"],
@@ -81,7 +88,10 @@ def safe_relative(value, console_only=False):
     if (
         len(value) > 4096
         or len(parts) < 2
-        or (parts[0] not in allowed_roots and (console_only or value not in EXTRA_CLIENTS + PR8719_RUNTIME_FILES))
+        or (
+            parts[0] not in allowed_roots
+            and (console_only or value not in EXTRA_CLIENTS + PR8719_RUNTIME_FILES + POST1_LAZY_SDK_FILES)
+        )
         or any(part in ("", ".", "..") for part in parts)
         or any(char in value for char in ("\\", ":"))
         or any(ord(char) < 32 or 127 <= ord(char) <= 159 for char in value)
@@ -242,6 +252,7 @@ def main():
             *backend_files,
             *(POST1_FILES if args.version != "2.3.0" else ()),
             *(PR8719_RUNTIME_FILES if args.version in {"2.3.1", "2.3.1.post1"} else ()),
+            *(POST1_LAZY_SDK_FILES if args.version == "2.3.1.post1" else ()),
         ):
             patched_path = source / "src/qwenpaw" / relative
             original_name = f"qwenpaw/{relative}"
