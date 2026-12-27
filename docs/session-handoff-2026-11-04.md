@@ -20,7 +20,7 @@
 | 1.8.0 | **已上架**（2026-12-19 用户确认）。post1 登录清理及健康检查诊断的签名、包内复验见下节 |
 | 1.8.1 | 未单独发布；该批未发布变更已合并入当前开发版本 1.8.3 |
 | 1.8.2 | 未单独发布；该批未发布变更（Miuix/飞牛双风格、首装引导、日志来源切换、端口回退与升级保留、响应速度优化、移动端修复，以及 2026-12-27 内核安装 60 秒健康窗口、提前退出快速回滚与 `supervisor.log` 记录 `err`）已合并入当前开发版本 1.8.3。前序签名包 `47c4fc3f…`（监督者 `d6af8a26…`）**从未在线提交开发者中心**，不含健康窗口修复与 1.8.3 延迟 SDK 适配，不再作为送审候选；其签名、包级与 VM4 证据仅对该历史包有效，见下方历史小节 |
-| 1.8.3 | 当前开发版本（`manifest` 为 1.8.3），累计未发布的 1.8.1、1.8.2 批次，并为 `2.3.1.post1` 随包适配合入延迟导入 Anthropic、Gemini、Playwright SDK（930 文件载荷、安装器与 FPK 审计精确路径门禁、轻量及真实 SDK 回归）。**尚未签名、未送审、未发布，未做真机验收**；下方 1.8.2 历史小节中的「当前最新」「送审提交指引」等措辞均只针对当时的 1.8.2 物料，不得据此上传 `47c4fc3f…` |
+| 1.8.3 | 当前开发版本（`manifest` 为 1.8.3），累计未发布的 1.8.1、1.8.2 批次，并为 `2.3.1.post1` 随包适配合入延迟导入 Anthropic、Gemini、Playwright SDK（930 文件载荷、安装器与 FPK 审计精确路径门禁、轻量及真实 SDK 回归）。**尚未签名、未送审、未发布，未做真机验收**；下方 1.8.2 历史小节中的「当前最新」「唯一候选」「送审提交指引」及 334/385/397 字旧 changelog 上传或粘贴表述**均已废止**，仅针对当时的 1.8.2 历史物料，严禁据此上传 `47c4fc3f…` |
 
 > **发布状态订正（2026-12-19）**：1.8.0 已上架。本文档其余「未送审」「尚未送审」表述记录的是
 > 各自签名包在其构建日期时的状态，属于历史证据，按项目约定保留不改；判断当前发布状态
@@ -32,7 +32,7 @@
 
 ## 1.8.3 版本推进与 post1 延迟 SDK 适配（2026-12-27，未签名、未送审、未发布）
 
-本节记录当前开发版本。下方 1.8.2 各节的标题与正文均保留当时原文，其中的版本号、changelog 字数、文件数和「未随包」等表述均指历史时点；该本地候选补丁自 1.8.3 起进入 `2.3.1.post1` 随包载荷。
+本节记录当前开发版本。下方 1.8.2 各节的标题与正文均保留当时原文，其中的版本号、changelog 字数（334/385/397 字）、「当前最新」「唯一候选」、送审上传指引、文件数和「未随包」等表述均指历史时点，其中旧包上传与旧日志粘贴操作**均已废止、禁止执行**；当前唯一可核对的工作树日志全文为本节 393 字版本（正式送审仍须以新构建包内 `manifest` 复核）。该本地候选补丁自 1.8.3 起进入 `2.3.1.post1` 随包载荷。
 
 ### 版本与累计更新日志
 
@@ -49,7 +49,7 @@
 
 ### 升级应用规则核对
 
-- `pending_upgrade_mirror` 仅在目标版本精确为 `1.8.0` 时切换腾讯云；升级至 `1.8.3` 保留已选下载源且不生成 `pip-mirror-1.8.0` 标记。`UPGRADE` 下 `install_callback` 提交空 `SettingsPatch`，保留版本钉、端口偏好、日志级别与登录方式。`wizard/upgrade` 已提示更新适配补丁时可能需联网下载原版本，本次未改向导文件。
+- `pending_upgrade_mirror` 仅在目标版本精确为 `1.8.0` 时切换腾讯云；升级至 `1.8.3` 保留已选下载源且不生成 `pip-mirror-1.8.0` 标记。`UPGRADE` 下 `install_callback` 不采用环境 `wizard_port`/`wizard_log_level`：版本钉为随包适配 `Exact` 或补丁待更新时提前返回（记录「已识别适配内核，延至升级回调检查并启动」），不提交空 `SettingsPatch`；仅其余未提前返回的 `UPGRADE` 分支提交空 `SettingsPatch`。两条路径均保留版本钉、端口偏好、日志级别、已保存下载源与登录方式，补丁检查与启动由升级回调按原版本钉事务执行。`wizard/upgrade` 已提示更新适配补丁时可能需联网下载原版本，本次未改向导文件。
 - 旧 post1 补丁标记因清单指纹不同且不在 `equivalent_runtime_fingerprints` 中，`BasePathPatch::needs_apply` 返回真，升级回调按原版本钉进入既有安装事务更新适配。5 个新增覆盖项的 `original_sha256` 对应官方 wheel 原文件，满足覆盖前置条件；内容哈希与权限 `0644` 已匹配的文件跳过写入。本地缓存缺失原版本 wheel 时需从已选 HTTPS 源下载，失败按未提交事务回滚环境与版本钉并恢复旧服务。上述升级逻辑已核对源码，尚未在 1.8.3 安装包上做真机升级实测。
 
 ### 已执行的验证
@@ -72,7 +72,7 @@
 
 ## 1.8.2 低性能设备兼容和启动验证（2026-12-27，开发工作树）
 
-本节接续下方健康窗口修复。`manifest` 版本仍为 1.8.2，本次编辑后的 changelog 为 397 字。旧签名包 `47c4fc3f…` 不含本轮源码。后续送审须重新构建、签名，核对包内及平台更新日志，并对包内 musl 程序做审计、黑盒和真机验收。本次没有安装到实体 NAS。
+本节接续下方健康窗口修复，属 1.8.2 历史工作树记录。当时 `manifest` 版本为 1.8.2、changelog 为 397 字（**已废止**：397 字仅为历史时点字数，不得作为当前更新日志使用或据本节直接送审；当前开发版本为 1.8.3，有效日志以顶部 1.8.3 节 393 字全文及最终打包 `manifest` 为准）。旧签名包 `47c4fc3f…` 不含本轮源码，且其上传指引已废止；后续送审须基于 1.8.3 重新构建、签名，核对包内及平台更新日志，并对包内 musl 程序做审计、黑盒和真机验收。本次没有安装到实体 NAS。
 
 - 就绪检查以实际版本为准，不按 CPU 型号分支。安装、设置重启、旧服务恢复、初始化后重启和升级后版本核对，每个检查窗口 60 秒。安装进度显示 `starting_secs`，等待期间暂停重复读 pip 日志。手动及自动启动的 `startup` 用于显示进程就绪情况，观察超时保留进程和入口。关停和进程换代会使旧观察作废。具体时序及结果查询见[管理契约](management-contract-inventory.md)。
 - 管理面板端口修改采用异步受理，按监督者实例和序号查询终态。断线、任务被替换或状态无法确认时不重复写入。旧客户端的同步设置路径仍保留。测试运行时的暂停夹具改为 90 秒，避免与 60 秒健康期限竞争。断连后第 25 秒仍检查配置事务和操作锁。
@@ -85,7 +85,7 @@
 - **独立按需导入实验，未随包**。只针对 `2.3.1.post1` 的本地候选 `build/validation/low-spec/qwenpaw-2.3.1.post1-lazy-sdk.patch`，SHA256 `7d14bc3cb4a893755f225710fdc38aa0b89ff1ee55fa086cd0b20edfaa920401`。延迟导入 Anthropic、Gemini 和 Playwright，保留同一进程，在异步连接检查和浏览器首次启动路径用现有工作线程加载。上述宿主单逻辑核、私有网络、Python 3.12.4、官方 wheel 加本地适配 Python 和 Console，直接启动 `qwenpaw app`，每 50 ms 采样至受管进程监听的回环 HTTP 返回精确版本。两组各 3 次新字节码目录、3 次复用字节码目录，启动时间中位数分别为 8.63 → 6.02 秒、3.80 → 2.63 秒。就绪时进程峰值 RSS 分别为 293264 → 226700 KiB、273252 → 207188 KiB。未清 OS 页缓存。补丁重放后相关上游用例 123 项通过，另测首次导入的线程与事件循环响应、真实 SDK 客户端构造和 Playwright 驱动启停，未连真实模型服务或打开浏览器页面。见 `verified-http.log`、`replay.log`、`check_first_use.py`。首次使用仍需支付导入成本。此补丁仅在本地验证目录，未变更 `patches/`、依赖锁或版本钉，不能把该组改善计入随包效果。
 - **导入和缓存对照**。同宿主热页缓存，使用官方未打补丁的 wheel 和完整锁，只导入 CLI 与应用模块，不监听 HTTP。首次按需生成字节码为 7.912 秒（1 次），之后中位 3.835 秒（4 次），全量预编译后中位 3.827 秒（5 次）。全量预编译在本卷 64 KiB 分配单元下额外占用约 729 MB，强制单路 uv 安装的空缓存中位耗时从 1.98 秒增至 6.11 秒。保留按需 `.pyc`、uv 默认并发和复制模式。该组差值反映缓存条件，不能算作代码提速。原始数据在 `build/validation/j5-perf/`。
 - **虚拟机回归**。`06aa49d7…` 对应的 GNU 监督者和测试程序在 QEMU TCG、Debian 6.1、1 核与 2 核各 2048 MiB 下，各通过 6 个指定用例。包括设置提交、失败回滚、关停中断、进程换代、20 秒与 40 秒就绪及超过 60 秒回滚的组合用例、真实 UDS 网关断连后保留操作锁。使用受控测试服务，网关客户端 UID 0，监督者 UID 1000。宿主单 UID 命名空间无法执行该网关用例，故在独立虚拟机完成。四次最终运行均正常关机，详见 `build/validation/j5-vm/logs/summary-final-validation-r3.json`。未在该虚拟机运行完整官方内核或模拟真实 NAS 磁盘。
-- **合并回归**。独立环境中监督者 554 个不同测试、测试运行时 15 项、面板 409 项通过。管理 API 15 组、平台回调 98 个场景、配置回调、生命周期、真实 venv 契约、锁定依赖安装及 7 个 SIGKILL 恢复点通过。模拟进程提前退出约 0.3 秒触发 `kernel_exited`，存活无 HTTP 时 60.0 秒、81 轮触发 `health_timeout`，均回滚。下节 119 轮为降频前记录。面板原始大小 412171 字节，gzip 125499 字节，Brotli 106452 字节，均符合预算。Rust fmt、严格 Clippy、前端类型检查、构建、仓库预检、严格 lint、版本同步与审计检查通过。日志位于 `build/validation/j5/logs/`。
+- **合并回归**。独立环境中监督者 554 个不同测试、测试运行时 15 项、面板 409 项通过（对应 `web-release.log`；监督者 554 项由 `units-merged.log` 的 553 项加 `quota-merged.log` 的 1 项 root 专项组成）。管理 API 15 组、平台回调 98 个场景、配置回调、生命周期、真实 venv 契约、锁定依赖安装及 7 个 SIGKILL 恢复点通过。模拟进程提前退出约 0.3 秒触发 `kernel_exited`，存活无 HTTP 时 60.0 秒、81 轮触发 `health_timeout`，均回滚。下节 119 轮为降频前记录。面板原始大小 412171 字节，gzip 125499 字节，Brotli 106452 字节，均符合预算。Rust fmt、严格 Clippy、前端类型检查、构建、仓库预检、严格 lint、版本同步与审计检查通过。日志位于 `build/validation/j5/logs/`。
 - **架构边界**。运行环境按编译目标选择 x86_64 或 aarch64 的系统动态库目录，两个分支有单测。当前 `manifest` 仍为 x86。ARM64 仍需核验 fnOS 应用架构与依赖、Rust musl 交叉构建、ELF 审计、uv 引导制品及完整依赖的 ARM64 哈希锁，并在对应硬件实测安装、重启、升级与回滚。未将 x86 结果外推为 J5005 或 ARM 真机验收。
 
 ## 1.8.2 内核慢启动健康检查窗口与失败日志修复（2026-12-27，源码已改，未重签未送审）
@@ -94,10 +94,10 @@
 - **代码改动**（均在工作树，未 commit）：
   - `supervisor/src/install/process.rs`：`probe_version` 改为可选 `overall_deadline` + `cancelled` + `exited` 三路停止条件，`HealthFailureKind` 区分 `Cancelled` / `Deadline` / `Exited` / `AttemptsExhausted`（修复 `wait_for_version_deadline_at` 原先借用 `cancelled=true` 表达截止时间的语义混用）。保留每轮先等 500ms（10×50ms 可取消切片）再探测的节奏；单次 `connect_timeout`、读写超时与响应读取总预算均封顶到剩余截止时间，截止时刻后完成的响应不判成功。`process_exit_monitor(pid)` 在构造时读取一次 `procfs::process_identity` 固定 `starttime`，之后只在 `IdentityStatus::Gone`（含僵尸）或 `Reused` 时报告退出详情，`Alive`/`Unknown` 不误报；`pid <= 0` 时不启用监测。成功仍要求 HTTP 200 且 JSON 字符串 `version` 与目标精确一致。
   - `supervisor/src/install/mod.rs`：新增 `pub(crate) const INSTALL_HEALTH_TIMEOUT: Duration = Duration::from_secs(60)`；安装路径捕获 `on_success()` 返回的内核 PID 并创建 `process_exit_monitor`，以 `Starting` 后 `Instant::now() + 60s` 的明确截止时间调用 `wait_for_version_deadline_monitored`。错误分类：取消仍由 `check_cancelled` 进入 `Phase::Cancelled`（`安装已被停止`）；`Exited` 报 `内核包已安装，但内核进程启动后提前退出 (kernel_exited): ...`；其余健康失败报 `内核包已安装，但在 60 秒启动健康检查期限内未就绪 (health_timeout): ...`。`on_stop` → 环境/版本钉回滚 → `on_restore`、互斥、精确版本钉校验、`health_checked`/`commit` 持久化顺序全部保持原契约。
-  - `supervisor/src/kernel.rs` `wait_healthy`：轮询期间同样传入 `process_exit_monitor(pid)`（`on_success` 后立即构造，覆盖元数据探测之后的等待期），手动启动、设置重启与原服务恢复遇到内核中途退出时提前失败，不再空等满 10 秒。
+  - `supervisor/src/kernel.rs` `wait_healthy`：轮询期间同样传入 `process_exit_monitor(pid)`（`on_success` 后立即构造，覆盖元数据探测之后的等待期），`wait_healthy` 调用方（设置重启、初始化后重启及失败恢复、原服务恢复）遇到内核中途退出时提前失败，不再空等满健康检查窗口；手动启动、手动重启与自动启动走 `spawn_observed` 异步观察，不调用阻塞式 `wait_healthy`。
   - `supervisor/src/main.rs`：新增 `install_log_field` / `format_install_log`，安装 `on_change` 统一写 `[Supervisor] install seq=... phase=... fetched=... msg=... err=...`（`snap.recovery_error` 非空时追加 `recovery_error=...`）。各字段将控制字符替换为空格并 trim、按 UTF-8 边界经 `truncate_utf8` 截断（`msg` 512、`err` 2048、`recovery_error` 1024 字节）；单行写入 `supervisor.log`，包含 `health_timeout` 或 `kernel_exited` 的完整脱敏健康诊断，不含响应正文。
   - `scripts/test-runtime-venv-contract.py`：`VERSIONS` 增加 `4.0.0`。3.0.0（安装成功但 `app` 退出码 23）改为断言 `kernel_exited` 快速回滚（错误含 `kernel_exited`/`提前退出`/`检查地址`/`已尝试`/`退出详情`，不含 `health_timeout`，健康诊断耗时 `<10s`）；新增 4.0.0（`app` 打印标记后 `time.sleep(3600)` 存活但不监听 HTTP）断言走满 60 秒期限后 `health_timeout` 回滚（含 `60 秒`/`健康检查已超过截止时间`/`连接内核失败`/`检查地址`，耗时 `60.0 <= x < 70.0`，轮次 `>30`）。两者均核对回滚后恢复 `2.0.0` generation、`init` 计数不变、用户数据逐字节不变；新增 `supervisor.log` 断言所有 `phase=Failed` 安装行 `err=` 非空且分别包含两类失败详情。`wait_install_terminal` 轮询上限 120s→180s。
-  - 文档与日志：`docs/management-contract-inventory.md` 更新健康检查/期限/日志契约；`README.md` 1.8.2 更新日志增加对应条目；`manifest changelog` 增加「内核安装健康检查期限明确为 60 秒，内核进程提前退出时立即停止等待并回滚，面板日志记录具体失败详情。」当前 `manifest changelog` 全文（385 字，下前序签名包内日志不一致属预期，重打包后应逐字一致）：
+  - 文档与日志：`docs/management-contract-inventory.md` 更新健康检查/期限/日志契约；`README.md` 1.8.2 更新日志增加对应条目；`manifest changelog` 增加「内核安装健康检查期限明确为 60 秒，内核进程提前退出时立即停止等待并回滚，面板日志记录具体失败详情。」当时工作树 `manifest changelog` 全文（385 字；**已废止**：仅为 1.8.2 中间历史快照，字数与全文均不得作为当前送审日志粘贴，当前以顶部 1.8.3 节 393 字版本及最终打包 `manifest` 为准）：
 
     `v1.8.2 控制台、日志、端口与内核适配更新。界面风格可选「Miuix」或「飞牛」，统一配色与样式并修复冷启动主题闪烁，改善移动端触控体验。首装引导与版本管理分开，安装内核统一在「部署版本」卡操作。日志支持切换查看内核日志与面板日志，筛选、导出与清空作用于当前日志。内核固定端口被占用时自动回退到空闲端口并保留原端口偏好，端口冲突提示更明确。内核安装健康检查期限明确为 60 秒，内核进程提前退出时立即停止等待并回滚，面板日志记录具体失败详情。正式基线适配 QwenPaw 2.3.1.post1（含上游子路径支持），保留 2.3.1 与 2.3.0.post1 完整适配，不再随包适配 2.3.1b2、2.3.1b3。优化管理接口与独立反代响应速度。 【升级提示】需 fnOS 1.2.1200 或更高版本。本次升级保留当前内核版本、已选下载源、端口偏好和登录方式。`
 
@@ -112,15 +112,15 @@
   - `test-venv-recovery.sh`（test-hooks 监督者 `3a1e396d…` + 普通 test-runtime `7808c9c8…`）：7/7 真实 SIGKILL 注入点全部命中并恢复通过，`ALL 7 CRASH INJECTION TESTS PASSED`（rc=0，20.8s，`venv-recovery-clean.log`）。如实记录：首轮同一块 shell 把普通 release 的 `QWENPAW_TEST_SUP_BIN` 导出给了该脚本，违反「故障注入不传普通版 `QWENPAW_TEST_SUP_BIN`」规则，导致 30s 等不到注入点（安装正常 `done`）；停止该错误运行、确认无残留进程后取消该环境变量按脚本默认 test-hooks 路径重跑，方得上述 7/7 通过，首轮结果不计通过。
 - **仓库静态门禁**：`scripts/preflight.sh`、`STRICT_CI=1 bash scripts/lint.sh`、`scripts/sync-version.py --check`、`scripts/gen-audit.py --check`、`git diff --check` 在最终文档状态下全部 rc=0。`lint.sh` 的 shellcheck 0.10.0 使用本地已缓存且 SHA-256 命中钉住值 `f35ae15a…deb` 的二进制（`build/validation/compat-231-post1/cache/xdg/qwenpaw-build/shellcheck` 经 `PATH` 前置）；首轮未设该缓存时 `lint.sh` 在线下载 tarball 后 `tar` 默认 `chown 1001` 超出单 UID 映射报 `EINVAL` 失败，属当前命名空间属主映射限制，改用既有缓存后通过。
 - **未覆盖与送审前待办**：
-  - 本次未打包 FPK、未签名、未产出 musl 程序。前序签名包 `47c4fc3f…` 及其 musl 监督者 `d6af8a26…` 均不含本修复；送审前必须按规则重新构建签名包（`manifest changelog` 已变为 385 字，包内与平台 `wizardInfo.changeLog` 需重新核对逐字一致），对新包内 musl 程序重跑包级黑盒与审计验签，并在隔离 VM / 真机做升级及真实 `2.3.1.post1` 安装验收。下节的包级、musl、VM4 验收证据只对 `47c4fc3f…` 历史包有效，不能冒充新包证据。
+  - 本次未打包 FPK、未签名、未产出 musl 程序。前序签名包 `47c4fc3f…` 及其 musl 监督者 `d6af8a26…` 均不含本修复；送审前必须按规则重新构建签名包（此处 385 字为**已废止**的 1.8.2 中间快照，禁止照抄；1.8.3 已更新为 393 字，正式送审打包后须核对新包内 `manifest` 与平台 `wizardInfo.changeLog` 逐字一致），对新包内 musl 程序重跑包级黑盒与审计验签，并在隔离 VM / 真机做升级及真实 `2.3.1.post1` 安装验收。下节的包级、musl、VM4 验收证据只对 `47c4fc3f…` 历史包有效，不能冒充新包证据。
   - 未 commit/push/tag，托管 CI（含 `runtime` 20 分钟总预算及 `candidate`）未在远端运行；`test-runtime-venv-contract.py` 本地墙钟因新增 4.0.0 60s 场景约为 87s，需在 CI 观察 `runtime` 作业总时长余量。本机单 UID 映射限制未跑的 `test-callback-ownership.py` 与 Gateway Playwright E2E 同前序限制（本次未改 `web/`）。
   - 未操作用户实体 NAS、未重新安装真实内核；用户现场慢启动在 60 秒窗口内可通过的概率提高，但若实体盘/环境冷启动仍超 60 秒，仍会按 `health_timeout` 回滚（此时 `supervisor.log` 的 `err=` 与 `install.error` 都会给出最后失败详情供下一轮诊断）。60 秒窗口在实体 NAS 上的实际效果待新包真机验证。
 
-## 1.8.2 最终送审候选签名包与真机升级端口修复验收（2026-12-26，已签名已验收、未在线提交开发者中心）
+## 1.8.2 最终送审候选签名包与真机升级端口修复验收（2026-12-26，历史记录：已废止送审、从未在线提交开发者中心）
 
-> 本节是 1.8.2 当前最新签名与验收记录；下方标注「未构建 FPK、未签名」的同日期小节记录的是前序源码阶段状态，按项目约定保留不改。当前发布状态以顶部状态表与用户确认为准。
+> **【已废止，仅作历史记录】** 本节原文「本节是 1.8.2 当前最新签名与验收记录」中的「当前最新」表述**已废止**：当前开发版本为 1.8.3，`47c4fc3f…` 不含 60 秒健康窗口修复与 1.8.3 延迟 SDK 适配，**禁止作为送审候选上传**。下方标注「未构建 FPK、未签名」的同日期小节记录的是更前序源码阶段状态，一并按项目约定保留为历史证据。当前发布状态、送审物料与更新日志以顶部状态表、1.8.3 节及用户确认为准。
 
-- **送审正式包（唯一候选）**：`build/candidates/1.8.2-signed/qwenpaw-1.8.2-x86.fpk`，**49,753,473** 字节，SHA-256 **`47c4fc3f052fa178c5cc908918e175fc19b151509e378b5081a91fed845d0c10`**（`.sha256` 经 `sha256sum -c` 回读通过）。同目录 `.fnpack.json` 记录官方 fnpack 1.3.4（SHA-256 `f1c8579c161b4dea79cbe193343a32a52b238a77312c73ade7672880408a0269`）。包内 `manifest` 与工作区 `manifest` 去除首尾引号/反引号后语义键值逐键一致（包内由 fnpack 去引号并追加 `checksum`，`checksum` 等于 `app.tgz` MD5，`logs/manifest-consistency.json`）。
+- **历史签名包（原称「送审正式包（唯一候选）」，该候选身份已废止、禁止上传）**：`build/candidates/1.8.2-signed/qwenpaw-1.8.2-x86.fpk`（**已废止送审，禁止上传至开发者中心**），**49,753,473** 字节，SHA-256 **`47c4fc3f052fa178c5cc908918e175fc19b151509e378b5081a91fed845d0c10`**（`.sha256` 经 `sha256sum -c` 回读通过）。同目录 `.fnpack.json` 记录官方 fnpack 1.3.4（SHA-256 `f1c8579c161b4dea79cbe193343a32a52b238a77312c73ade7672880408a0269`）。包内 `manifest` 与工作区 `manifest` 去除首尾引号/反引号后语义键值逐键一致（包内由 fnpack 去引号并追加 `checksum`，`checksum` 等于 `app.tgz` MD5，`logs/manifest-consistency.json`）。
 - **签名与构建**：本机 `FNPACK_KEY`/`FNPACK_CERT` 签名（密钥只引用路径、不入包、不入日志），证书 DER SHA-256 `8ec4ab4ca2869f5c77318376b3c55036daa7e963b92c70108bdabba52b804838`，与历史正式包同一证书。源码基线为 `main` 提交 `605923a` 加工作树未提交变更（M1–M4 低风险性能项、1.8.1→1.8.2 版本与合并日志、端口升级修复、三轮移动端 UI 修复）；按纪律未 commit、未 push、未 tag。包内 `cmd/qwenpaw-supervisor` 与 `app/bin/qwenpaw-supervisor` SHA-256 均为 `d6af8a2628fd2535d730823cf21a139e737b01b3b1787ce83f8788db369c789f`（musl 静态、无 `PT_INTERP`、无 test-hooks 标记，实测 euid 0 拒绝启动 `serve`），与下述真机升级验收所用监督者二进制**逐字节相同**。同源码调试对照包位于 `build/validation/release182-signed-20261226/fpk-debug-final/qwenpaw-1.8.2-x86-debug.fpk`（49,648,611 字节，SHA-256 `11335a0f2d9cf1507cef369a75e1aa853e3d5b6e0b79fd49b5277731c13446ba`，仅对照用，不送审）。汇总证据 `build/validation/release182-signed-20261226/package-evidence.json`。
 - **废弃包警示**：
   - 首版未修复端口回归的签名包（SHA-256 `05d5ef5dfcd3b6fa0e40bfaf8c3b981b5e83711909eceb24001d91736e2e366e`、旧监督者 `e3807c3f…150f`）已移至 `build/validation/release182-signed-20261226/attempt1-superseded-port-pref/`，存在「真机升级把固定端口偏好重置为 0」缺陷，**严禁作为送审物料**。
@@ -132,7 +132,7 @@
 ### 合并精简日志与内核/系统范围
 
 - 版本保持正式形态 `1.8.2`；1.8.1 未单独发布，其变更合并入 1.8.2 不单独列段；已上架 1.8.0 日志不重复写入 `manifest changelog`（README 保留 `### 1.8.0 更新日志` 历史原文与「1.8.0 已上架（2026-12-19 确认）」事实）。日志已去掉「共享层」「TCP Nagle」「1 KiB 压缩阈值」等内部实现话术和「不再执行 1.8.0 一次性切换下载源」的重复迁移解释，升级为「保留当前内核版本、已选下载源、端口偏好和登录方式」并与实测一致。内核基线 `patches/verified-version=2.3.1.post1`、`patches/retained-versions`（`2.3.0.post1`、`2.3.1`）未改，旧 beta 不推荐、不预选、不随包适配。
-- `manifest changelog` 可粘贴全文（334 字，与包内 `changelog` 及平台 `update/info` 的 `wizardInfo.changeLog` 逐字一致）：
+- 历史 `manifest changelog` 快照（334 字；**已废止，禁止作为当前更新日志粘贴**，仅记录当时包内 `changelog` 与平台 `update/info` 的 `wizardInfo.changeLog` 一致状态；当前 1.8.3 有效全文见顶部 1.8.3 节 393 字版本）：
 
   `v1.8.2 控制台、日志、端口与内核适配更新。界面风格可选「Miuix」或「飞牛」，统一配色与样式并修复冷启动主题闪烁，改善移动端触控体验。首装引导与版本管理分开，安装内核统一在「部署版本」卡操作。日志支持切换查看内核日志与面板日志，筛选、导出与清空作用于当前日志。内核固定端口被占用时自动回退到空闲端口并保留原端口偏好，端口冲突提示更明确。正式基线适配 QwenPaw 2.3.1.post1（含上游子路径支持），保留 2.3.1 与 2.3.0.post1 完整适配，不再随包适配 2.3.1b2、2.3.1b3。优化管理接口与独立反代响应速度。 【升级提示】需 fnOS 1.2.1200 或更高版本。本次升级保留当前内核版本、已选下载源、端口偏好和登录方式。`
 
@@ -202,12 +202,14 @@
 - **回归与包级复验**：`npm run typecheck` rc=0；`STRICT_CI=1 npm test` **400 通过 / 0 失败 / 0 跳过**（新增 10 项：英文导航 320/390 × 两种风格、深色主按钮对比度、320px 日志对比度/字号/无溢出、单一进度入口、summary/复选框标签/弹窗控件 44px、未安装引导按钮可辨识）。最终送审包 `47c4fc3f…` 的 `www/index.html` 复验（`verify-pkg-html-all.mjs`，日志 `pkg3-html-verify.log`、结果 `pkg3-html-verify-results.json`）**14 项全过**：四页 × 两种风格（按钮边框颜色一致与 44px、summary ≥44px、底栏不透明、导航单行不裁切、配置行 ≤64px、CTA、滚到底净间距 39/30px、日志行 ≥4.5:1 且 ≥12px）、英文导航单行、深色主按钮 6.10/8.10、320px 日志无溢出。修复后全页面排查（`remaining-findings-r4.log`）仅剩三类预期项：固定底栏在当前滚动位置遮挡下方内容（滚到底净间距已验证）、320px 英文导航标签换行、授权目录弹窗需 fnOS SDK 桥。
 - **验证边界**：最终包 `47c4fc3f…` 与完成真机升级验收的包 `a797b444…` 的 musl 监督者 SHA-256 仍逐字节一致（`d6af8a26…789f`），后端与载荷证据继续有效；**尚未在用户实体手机上安装本 FPK**。
 
-### 送审提交指引（供作者在开发者中心操作，或连接已登录浏览器扩展后代办）
+### 送审提交指引（已废止：仅保留历史记录，禁止上传 1.8.2 旧包或照此代办）
 
-1. 打开飞牛开发者平台 `https://developer.fnnas.com`（应用 `QwenPaw` / 标识 `qwenpaw`，维护者 `yaozy2020`），创建新版本 `1.8.2`，上传 `build/candidates/1.8.2-signed/qwenpaw-1.8.2-x86.fpk`（SHA-256 `47c4fc3f052fa178c5cc908918e175fc19b151509e378b5081a91fed845d0c10`）。**切勿上传** `attempt1-superseded-port-pref/`、`superseded-before-mobile-ui/`、`superseded-before-mobile-ui-2/`、`superseded-before-mobile-ui-3/` 或任何 `-debug.fpk`。
-2. 更新日志粘贴上方 334 字 `manifest changelog` 全文（或应用详情更新日志栏对应的 `README.md` `### 1.8.2 更新日志` 段落，发布批次为合并 1.8.1 的 1.8.2，勿混入已发布 1.8.0 历史）。
-3. 审核说明可粘贴下方「端口监听声明（IPv6 新规送审说明，可直接粘贴）」全文，并按需附：本包最低 fnOS `1.2.1200`、平台依赖 `nodejs_v24:python312`、第三方部署外壳声明（与上游无隶属）、内核按需从所选 HTTPS PyPI 源安装、桌面入口仅经 fnOS 统一网关 UDS、管理端口动态回环且不公网暴露（已在 fnOS 1.2.1202 虚拟机实测全新安装与 UI 升级通过）。
-4. 若希望由 agent 在线代办提交：请先在本机 Kimi 浏览器扩展中连接 WebBridge 并登录 `https://developer.fnnas.com` 开发者账号（确认 `http://127.0.0.1:10086/status` 中 `extension_connected:true`），再明确授权提交；提交成功后以开发者中心实际记录为准更新本表状态为「已送审」（送审不等于已上架发布）。
+> **【已废止操作，严禁执行】** 本节原题「送审提交指引（供作者在开发者中心操作，或连接已登录浏览器扩展后代办）」及其下列上传、粘贴 334 字日志、审核说明与在线代办步骤**全部已废止**。不得据此在开发者中心创建 `1.8.2` 版本，不得上传 `build/candidates/1.8.2-signed/qwenpaw-1.8.2-x86.fpk`（SHA-256 `47c4fc3f…`），也不得粘贴 334 字旧日志。以下编号项仅作当时历史存档；1.8.3 正式送审须待新包构建、签名、审计与真机验收完成后另行形成指引。
+
+1. **（已废止，禁止执行）** 打开飞牛开发者平台 `https://developer.fnnas.com`（应用 `QwenPaw` / 标识 `qwenpaw`，维护者 `yaozy2020`），创建新版本 `1.8.2`，上传 `build/candidates/1.8.2-signed/qwenpaw-1.8.2-x86.fpk`（SHA-256 `47c4fc3f052fa178c5cc908918e175fc19b151509e378b5081a91fed845d0c10`）。**切勿上传** `attempt1-superseded-port-pref/`、`superseded-before-mobile-ui/`、`superseded-before-mobile-ui-2/`、`superseded-before-mobile-ui-3/` 或任何 `-debug.fpk`。
+2. **（已废止，禁止粘贴）** 更新日志粘贴上方 334 字 `manifest changelog` 全文（或应用详情更新日志栏对应的 `README.md` `### 1.8.2 更新日志` 段落，发布批次为合并 1.8.1 的 1.8.2，勿混入已发布 1.8.0 历史）。
+3. **（已废止）** 审核说明可粘贴下方「端口监听声明（IPv6 新规送审说明，可直接粘贴）」全文，并按需附：本包最低 fnOS `1.2.1200`、平台依赖 `nodejs_v24:python312`、第三方部署外壳声明（与上游无隶属）、内核按需从所选 HTTPS PyPI 源安装、桌面入口仅经 fnOS 统一网关 UDS、管理端口动态回环且不公网暴露（已在 fnOS 1.2.1202 虚拟机实测全新安装与 UI 升级通过）。
+4. **（已废止，禁止据此代办）** 若希望由 agent 在线代办提交：请先在本机 Kimi 浏览器扩展中连接 WebBridge 并登录 `https://developer.fnnas.com` 开发者账号（确认 `http://127.0.0.1:10086/status` 中 `extension_connected:true`），再明确授权提交；提交成功后以开发者中心实际记录为准更新本表状态为「已送审」（送审不等于已上架发布）。
 
 ## 1.8.2 版本合并与本地验证批次（2026-12-26，未构建 FPK、未签名、未送审、未发布）
 
