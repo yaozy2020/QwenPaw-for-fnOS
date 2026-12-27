@@ -11,8 +11,14 @@ an installed/production package. --hub-source may select that same file from an
 external source checkout; its SHA256 must still match. Only the payload app
 modules needed by test-console-static.py are copied (app/base_path.py falls
 back to a SHA256-pinned upstream fixture when the payload leaves it native).
-No QwenPaw initializer or application lifespan is imported. --wheelhouse supports an offline wheel
-cache; otherwise pip uses the official index with every dependency pinned.
+No QwenPaw initializer or application lifespan is imported. After the Console
+suite, each payload also runs scripts/test-lazy-sdk.py in this venv: 2.3.1.post1
+must ship the five deferred-SDK backend files and pass four fresh-process lazy
+import checks executing real payload code with minimal stand-ins for uninstalled
+SDKs and absent sibling modules; retained versions keep their payload hash checks
+and skip only the post1 lazy assertions.
+Real-SDK behavior belongs to scripts/test-deferred-sdk.py in a full locked venv.
+--wheelhouse supports an offline wheel cache; otherwise pip uses the official index with every dependency pinned.
 An explicit --work-dir is retained for inspection; automatic temporary roots
 are removed on exit. Both modes refuse a work directory inside this repository.
 """
@@ -40,6 +46,8 @@ from shipping_patch import SOURCE_COMMITS, shipping_patch, shipping_patches
 
 _, PATCH_ROOT = shipping_patch()
 REQUIREMENTS = ROOT / "scripts" / "requirements-console-static.txt"
+LAZY_SDK_GATE = ROOT / "scripts" / "test-lazy-sdk.py"
+LAZY_GATE_TIMEOUT_SECONDS = 240
 UPSTREAM_COMMIT = SOURCE_COMMITS["2.3.0"]
 HUB_SHA256 = "5ab63571200b202323b8164a473ce87fe3f4cca11edc8c4e6193f1a99df10d3c"
 HUB_FIXTURE = ROOT / "scripts" / "testdata" / "console-static" / "hub" / "static_files.py"
@@ -200,7 +208,7 @@ def main(argv=None) -> int:
                 print(f"{patch_root.name}: {error}", file=sys.stderr)
                 failed = True
                 continue
-            packages.append((patch_root.name, work / version, package))
+            packages.append((patch_root.name, work / version, package, patch_root.resolve()))
         if not packages:
             return 1
         if args.prepare_only:
@@ -224,16 +232,29 @@ def main(argv=None) -> int:
                        env=environment, cwd=work, check=True)
         subprocess.run([*pip, "check"], env=environment, cwd=work, check=True)
         # Isolate imports, working directories and temporary files across payloads.
-        for name, directory, package in packages:
+        for name, directory, package, resolved_patch_root in packages:
             print(f"Testing {name}", flush=True)
             temp = directory / "tmp"
             temp.mkdir(exist_ok=True)
+            child_env = dict(environment, TMPDIR=temp, TEMP=temp, TMP=temp)
             result = subprocess.run(
                 [str(python), "-I", "-B", str(Path(__file__).resolve()), "--_run-suite", str(package)],
-                env=dict(environment, TMPDIR=temp, TEMP=temp, TMP=temp), cwd=directory, check=False,
+                env=child_env, cwd=directory, check=False,
             )
             if result.returncode:
                 print(f"{name}: Console static suite failed ({result.returncode})", file=sys.stderr)
+                failed = True
+            try:
+                lazy_result = subprocess.run(
+                    [str(python), "-I", "-B", str(LAZY_SDK_GATE), "--patch-root",
+                     str(resolved_patch_root), "--work-dir", str(directory / "lazy-gate")],
+                    env=child_env, cwd=directory, check=False, timeout=LAZY_GATE_TIMEOUT_SECONDS,
+                )
+                if lazy_result.returncode:
+                    print(f"{name}: deferred SDK lightweight gate failed ({lazy_result.returncode})", file=sys.stderr)
+                    failed = True
+            except subprocess.TimeoutExpired:
+                print(f"{name}: deferred SDK lightweight gate timed out", file=sys.stderr)
                 failed = True
         return int(failed)
 
