@@ -2,7 +2,7 @@
   "schema_version": 1,
   "base_version": "2.3.1.post1",
   "upstream_commit": "4f833b729b179b76714ddff5bd1fcb6385bdf652",
-  "source_patch_sha256": "7ec58924621cd0b5e1646d4c4d0e07b2e5ff251791d8f063d9618d35fa64eb92",
+  "source_patch_sha256": "7c772be2c7d04d0d16c7774350e70952c62827f6bb9ecfa8377e7e0f7b126bc2",
   "official_wheel_sha256": "26a5a02ab9103dd40986559d7dbdc0e4c6c750f15ca89b43999286c793d97a9c",
   "console_complete": true,
   "files": [
@@ -60,6 +60,31 @@
       "path": "app/fnos_entry.py",
       "original_sha256": null,
       "sha256": "5ed9d389b6188228e5b7f2ed4d35cd695160a626a3c52dddc47c607ef5ab0ca8"
+    },
+    {
+      "path": "providers/anthropic_provider.py",
+      "original_sha256": "749faf981f30896b64a618fd2e8a01d77368b35e612f03a79ce5b5ac835fce3e",
+      "sha256": "b64584dd7f153f08dd039ea264868a9cc13a5db7ec1c1e9d3f9d5ea628b5e329"
+    },
+    {
+      "path": "providers/gemini_provider.py",
+      "original_sha256": "af1b2c12ff5cce6b3589fdc3643a07d5b80ece8f48e0467c2c9847634044e5ed",
+      "sha256": "a2d37a0de015d45b995f7273685c00bbcfcb27086381bf2f9d9f91dafd0350dc"
+    },
+    {
+      "path": "providers/adapters/anthropic.py",
+      "original_sha256": "bcaafe742095699d35fae90920cb807efe0f0bdc91337fe6d9d161bf14abac09",
+      "sha256": "f7e98c22976e13cbf1ff389d690bcb95d7a84cd2303fefc8f8b181c474c85fbd"
+    },
+    {
+      "path": "providers/model_error_policy.py",
+      "original_sha256": "e2b1e6b8b010d3ec29e634ead992ee56914bd074b98b96cdcb72e9573c22b765",
+      "sha256": "4f5ce2bcebb5b9a7311586ee35d771a1da604eba1d6a64b72ce2aaa65ea094ad"
+    },
+    {
+      "path": "browser/control_link/playwright/adapter.py",
+      "original_sha256": "8c578822ac198279669af943ebb96bfb5b34763c9b0fbb39d71a2b6bf15ab101",
+      "sha256": "023a840f33346a9e1ddb650ce238789a9222495b25286eb8ae18de6bba455e3f"
     },
     {
       "path": "console/.vite/manifest.json",
