@@ -1262,7 +1262,10 @@ class GatewayUDSTests(unittest.TestCase):
         time.sleep(0.1)
         self.assertEqual(f.request(API + "/mirror", "POST", csrf, {"mirror": ""})[0], 409)
         pause.unlink()
-        wait_for(lambda: not journal.exists(), "configuration rollback after disconnect", timeout=25)
+        time.sleep(25)
+        self.assertTrue(journal.exists())
+        self.assertEqual(f.request(API + "/mirror", "POST", csrf, {"mirror": ""})[0], 409)
+        wait_for(lambda: not journal.exists(), "configuration rollback after disconnect", timeout=55)
         wait_for(lambda: f.request(API + "/mirror", "POST", csrf, {"mirror": ""})[0] == 200, "operation cleanup completes")
         for path, original in originals.items():
             self.assertEqual(path.read_bytes(), original)

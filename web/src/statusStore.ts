@@ -6,6 +6,7 @@ export interface StatusData {
   // 三态必须区分:把"未知"写成 false 会被下游当成"确定未安装"
   installed: boolean | null | undefined;
   running: boolean;
+  startup?: StatusResponse["startup"];
   pid: string;
   startAt: number | null; // epoch 秒
   degraded?: boolean; // true = 后端不可达(502/网络错误/会话过期),非"未安装"

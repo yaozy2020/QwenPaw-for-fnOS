@@ -675,7 +675,11 @@ fn response_error(response: &serde_json::Value, operation: &str) -> String {
 }
 
 fn request_value(path: &Path, body: Vec<u8>, operation: &str) -> Result<serde_json::Value, String> {
-    request_value_with_timeout(path, body, operation, CLIENT_TIMEOUT)
+    let timeout = match operation {
+        "settings" | "ensure initialized" => crate::runtime_settings::SETTINGS_RESPONSE_TIMEOUT,
+        _ => CLIENT_TIMEOUT,
+    };
+    request_value_with_timeout(path, body, operation, timeout)
 }
 
 fn request_value_with_timeout(

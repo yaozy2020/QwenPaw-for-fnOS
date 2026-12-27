@@ -263,6 +263,7 @@ impl TestDir {
             auth_cache: Default::default(),
             auth_gate_client: Default::default(),
             metrics: Default::default(),
+            settings_job: Default::default(),
             web_proxy: None,
         }
     }

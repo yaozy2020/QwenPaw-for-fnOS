@@ -13,11 +13,14 @@ const entry = computed(() => !status.data ? ['#overview', t('header.entry.connec
   : status.recovery ? ['#overview', t('header.entry.recovery'), t('header.entry.recoveryShort')]
   : !status.data.installed ? ['#version', t('header.entry.install'), t('header.entry.installShort')]
   : !status.data.running ? ['#overview', t('header.entry.start'), t('header.entry.startShort')]
+  : status.data.startup === 'starting' ? ['#overview', t('status.starting'), t('header.entry.connectingShort')]
   : ['/app/qwenpaw/web/', t('header.entry.chat'), t('header.entry.chatShort')]);
 const badge = computed(() => !status.data ? ['warning', t('header.badge.checking')]
   : !status.reachable ? ['warning', t('header.badge.unreachable')]
   : status.recovery ? ['warning', t('header.badge.recovery')]
   : !status.data.installed ? ['warning', t('header.badge.uninstalled')]
+  : status.data.running && status.data.startup === 'starting' ? ['warning', t('status.starting')]
+  : status.data.running && status.data.startup === 'unconfirmed' ? ['warning', t('status.unconfirmed')]
   : status.data.running ? ['success', t('header.badge.running')]
   : ['danger', t('header.badge.stopped')]);
 </script>

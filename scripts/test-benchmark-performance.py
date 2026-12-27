@@ -32,6 +32,7 @@ class Handler(BaseHTTPRequestHandler):
             count = self.server.counts.get(route, 0) + 1
             self.server.counts[route] = count
             self.server.received.append(dict(self.headers))
+            self.server.ports.append(self.client_address[1])
             self.server.active += 1
             self.server.peak = max(self.server.peak, self.server.active)
         try:
@@ -64,7 +65,9 @@ class Handler(BaseHTTPRequestHandler):
                 if route == "/bad-gzip":
                     body = body[:12] + b"corrupt-gzip"
                 self.send_header("Content-Encoding", "gzip")
-            self.send_header("Content-Length", str(len(body) + (20 if route == "/broken" else 0)))
+            # /truncated answers the preflight completely, then declares more than it sends.
+            truncated = route == "/truncated" and count > 1
+            self.send_header("Content-Length", str(len(body) + (20 if route == "/broken" or truncated else 0)))
             self.send_header("Cache-Control", f'private="{SECRET}", max-age=60, custom="{SECRET}"')
             self.send_header("Set-Cookie", "fixture=" + SECRET)
             if route in {"/redirect", "/cross"}:
@@ -78,18 +81,25 @@ class Handler(BaseHTTPRequestHandler):
                     time.sleep(.015)
             else:
                 self.wfile.write(body)
-            self.close_connection = True
+            # /stale answers completely and then drops the socket without announcing it, so a
+            # keep-alive client pools a connection the server has already closed.
+            if route == "/stale" or truncated or not getattr(self.server, "keep_alive", False):
+                self.close_connection = True
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
         finally:
             with self.server.lock:
                 self.server.active -= 1
 
+class KeepAliveHandler(Handler):
+    protocol_version = "HTTP/1.1"
+
 @contextlib.contextmanager
-def http_fixture():
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+def http_fixture(keep_alive=False):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), KeepAliveHandler if keep_alive else Handler)
     server.lock = threading.Lock()
     server.counts, server.received, server.active, server.peak = {}, [], 0, 0
+    server.ports, server.keep_alive = [], keep_alive
     server.hook, server.redirect = None, "http://127.0.0.1:1/never"
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .01}, daemon=True)
     thread.start()
@@ -406,6 +416,74 @@ class PerformanceTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertFalse(json.loads(result.stdout)["passed"])
         self.assertNotIn(SECRET, result.stdout + result.stderr)
+
+    def test_keep_alive_reuses_one_connection_per_worker_without_reconnects(self):
+        with http_fixture(keep_alive=True) as (server, base):
+            report = self.run_report(self.args(base, "--connection-mode", "keep-alive", "--requests", "8", "--clients", "2"))
+            self.assertTrue(report["passed"], report)
+            self.assertEqual(report["summary"]["completed"], 8)
+            self.assertEqual(report["summary"]["reconnects"], 0)
+            self.assertEqual(len(server.ports), 9)  # One preflight plus eight measured requests.
+            self.assertLessEqual(len(set(server.ports)), 3)  # Preflight thread plus two workers.
+
+    def test_close_mode_still_opens_one_connection_per_request(self):
+        with http_fixture() as (server, base):
+            report = self.run_report(self.args(base, "--requests", "8", "--clients", "2"))
+            self.assertTrue(report["passed"], report)
+            self.assertEqual(report["summary"]["reconnects"], 0)
+            self.assertGreater(len(set(server.ports)), 3)
+
+    def test_keep_alive_reconnects_once_when_a_reused_connection_breaks_before_any_byte(self):
+        with http_fixture(keep_alive=True) as (_server, base):
+            report = self.run_report(self.args(base, "--connection-mode", "keep-alive", "--requests", "4",
+                                                "--clients", "1", paths="/stale\n"))
+            self.assertTrue(report["passed"], report)
+            self.assertEqual(report["summary"]["completed"], 4)
+            self.assertEqual(report["summary"]["failed"], 0)
+            self.assertGreaterEqual(report["summary"]["reconnects"], 1)
+            self.assertLessEqual(report["summary"]["reconnects"], 4)  # At most one reconnect per request.
+
+    def test_keep_alive_does_not_pool_a_connection_after_an_incomplete_body(self):
+        with http_fixture(keep_alive=True) as (_server, base):
+            report = self.run_report(self.args(base, "--connection-mode", "keep-alive", "--requests", "4",
+                                                "--clients", "1", paths="/truncated\n"))
+            self.assertFalse(report["passed"])
+            self.assertEqual(report["summary"]["errors"], {"incomplete_body": 4})
+            self.assertEqual(report["summary"]["reconnects"], 0)
+
+    def test_keep_alive_never_retries_a_business_failure(self):
+        with http_fixture(keep_alive=True) as (_server, base):
+            report = self.run_report(self.args(base, "--connection-mode", "keep-alive", paths="/flaky\n"))
+            self.assertFalse(report["passed"])
+            self.assertEqual(report["summary"]["errors"], {"http_status": 6})
+            self.assertEqual(report["summary"]["reconnects"], 0)
+
+    def test_latency_histogram_reports_tenth_of_a_millisecond_resolution(self):
+        stats = dict(completed=0, failed=0, transfer_bytes=0, capped_responses=0, reconnects=0,
+                     **{key: BENCH.Counter() for key in ("latency_ms", "errors", "statuses", "content_encoding", "cache_control")})
+        for latency in (0.3, 0.35, 1.2):
+            BENCH.add(stats, dict(status=200, error=None, transfer_bytes=1, capped=False, reconnects=0,
+                                  content_encoding="absent", cache_control="absent", latency_ms=latency))
+        summary = BENCH.summary(stats, 1.0)
+        self.assertEqual(summary["latency_resolution_ms"], 0.1)
+        self.assertEqual(summary["latency_overflow_ms"], 60000.1)
+        self.assertEqual((summary["p50_ms"], summary["p95_ms"], summary["p99_ms"]), (0.4, 1.2, 1.2))
+
+    def test_min_requests_overrides_the_default_minimum(self):
+        with http_fixture() as (_server, base):
+            report = self.run_report(self.args(base, "--requests", "100", "--duration", ".015",
+                                               "--min-requests", "1", paths="/slow\n"))
+            self.assertNotIn("requests_not_reached", report["failures"])
+            self.assertGreaterEqual(report["summary"]["completed"], 1)
+
+    def test_throughput_cap_is_reported_and_new_options_stay_bounded(self):
+        with http_fixture() as (_server, base):
+            report = self.run_report(self.args(base, "--requests", "6", "--clients", "2", "--interval", ".01"))
+            self.assertAlmostEqual(report["summary"]["effective_rps_cap"], 600)
+            self.assertIsInstance(report["summary"]["throughput_capped"], bool)
+        for option, value in (("--min-requests", "0"), ("--min-requests", "1000001"), ("--connection-mode", "pool")):
+            with self.subTest(option=option), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.args("http://127.0.0.1", option, value)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

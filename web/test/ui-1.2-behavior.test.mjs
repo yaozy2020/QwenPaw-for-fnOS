@@ -444,6 +444,28 @@ browserTest("panel: missing EventSource keeps navigation and fallback status upd
   assert.deepEqual(errors, []);
 });
 
+browserTest("header and overview distinguish starting, unconfirmed and ready processes", async t => {
+  const { page, state } = await fixture(t, {
+    viewport: { width: 390, height: 844 }, status: { ...runningStatus, startup: "starting" },
+  });
+  await page.goto(origin + prefix);
+  const header = page.locator("#btnWebConsole");
+  const badge = page.locator("#statusBadge");
+  const card = page.locator("#statusCardMount .status-text");
+  await expect(card).toHaveText("正在启动");
+  await expect(badge).toContainText("正在启动");
+  await expect(header).toHaveAttribute("href", "#overview");
+  await expect(page.locator(".overview-web-cta")).toHaveCount(0);
+  for (const [startup, text] of [["unconfirmed", "尚未确认就绪"], ["ready", "运行中"]]) {
+    state.status = { ...runningStatus, startup };
+    await page.evaluate(() => window.fetchStatus());
+    await expect(card).toHaveText(text);
+    await expect(badge).toContainText(text);
+    await expect(header).toHaveAttribute("href", "/app/qwenpaw/web/");
+    await expect(page.locator(".overview-web-cta")).toBeVisible();
+  }
+});
+
 browserTest("panel: paused autostart explains manual recovery without disabling Start", async t => {
   const { page, state } = await fixture(t, { status: { ...runningStatus, running: false, autostartPaused: true } });
   await page.goto(origin + prefix);
@@ -1473,7 +1495,7 @@ browserTest('FAQ on LAN HTTP copies inside the mobile dialog or offers manual co
   const button = faq.getByRole('button', {name:'Copy group number'});
   const number = await faq.getByText('464279226', {exact:true}).boundingBox();
   const copy = await button.boundingBox();
-  assert.ok(copy.width <= 32 && copy.height <= 32, `mobile copy control: ${copy.width}×${copy.height}`);
+  assert.ok(copy.width >= 44 && copy.height >= 44, `mobile copy control: ${copy.width}×${copy.height}`);
   assert.ok(copy.x >= number.x + number.width && copy.x <= number.x + number.width + 8);
   assert.ok(Math.abs((copy.y + copy.height / 2) - (number.y + number.height / 2)) < 2);
   await page.evaluate(() => {
@@ -1507,7 +1529,7 @@ browserTest("mobile header keeps visible actions within a compact, non-overlappi
   await expect(page.locator("#themeToggleBtn")).toHaveAttribute("aria-label", /.+/);
   await expect(page.locator("#aboutButton")).toHaveAttribute("aria-label", "关于与常见问题");
   await page.locator('#mobileSectionNav a[data-section="overview"]').click();
-  await page.locator('#installRunningTip').click();
+  await page.locator('#overviewRunningInstall').click();
   await page.locator("#btnUpMinimize").click();
   await expect(page.locator("#taskCenterButton")).toBeVisible();
   const header = await box(page.locator("header"));
@@ -1944,6 +1966,425 @@ browserTest("mobile navigation stays fixed above the safe-area bottom without co
   assert.ok(Math.abs(bounds.y + bounds.height - 844) <= 1, `navigation must sit at the viewport bottom: ${bounds.y + bounds.height}`);
   const padding = await page.locator("body").evaluate(el => parseFloat(getComputedStyle(el).paddingBottom));
   assert.ok(padding >= 56, `content needs bottom clearance: ${padding}`);
+});
+
+for (const uiStyle of ["miuix", "fnos"]) {
+  for (const width of [360, 390]) {
+    browserTest(`mobile ${uiStyle} nav at ${width}px keeps single-line full labels and clears content at scroll bottom`, async t => {
+      const { page } = await fixture(t, { viewport: { width, height: 844 }, status: runningStatus, uiStyle });
+      await page.goto(origin + prefix);
+      const nav = page.locator("#mobileSectionNav");
+      await expect(nav).toBeVisible();
+      await expect(nav.locator("a")).toHaveText(["概览", "配置", "授权与备份", "日志"]);
+
+      const geometry = await nav.evaluate(element => {
+        const r = element.getBoundingClientRect();
+        return {
+          x: r.x, width: r.width, top: r.top, bottom: r.bottom, height: r.height,
+          links: [...element.querySelectorAll("a")].map(a => {
+            const ar = a.getBoundingClientRect();
+            const span = a.querySelector("span").getBoundingClientRect();
+            return { width: ar.width, height: ar.height, labelHeight: span.height, scrollHeight: a.scrollHeight, clientHeight: a.clientHeight };
+          }),
+        };
+      });
+      if (uiStyle === "fnos") {
+        assert.equal(geometry.x, 0);
+        assert.equal(geometry.width, width);
+        assert.ok(Math.abs(geometry.bottom - 844) <= 1);
+      } else {
+        assert.ok(geometry.x <= 16 && geometry.x + geometry.width >= width - 16, `Miuix floating bar too narrow: ${JSON.stringify(geometry)}`);
+      }
+      for (const link of geometry.links) {
+        assert.ok(link.width >= 44 && link.height >= 44, `link below touch target: ${JSON.stringify(link)}`);
+        assert.ok(link.labelHeight <= 20, `nav label wrapped to multiple lines: ${JSON.stringify(link)}`);
+        assert.ok(link.scrollHeight <= link.clientHeight + 1, `nav link content clipped vertically: ${JSON.stringify(link)}`);
+      }
+
+      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+      await page.waitForTimeout(300);
+      const clearance = await page.evaluate(() => {
+        const navTop = document.querySelector("#mobileSectionNav").getBoundingClientRect().top;
+        const controls = [...document.querySelectorAll("#overview button:not([hidden]), #overview summary, #version button:not([hidden]), #version .select-btn:not([hidden])")]
+          .filter(el => el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0);
+        const last = controls[controls.length - 1];
+        return { bottom: last.getBoundingClientRect().bottom, navTop, id: last.id || last.className };
+      });
+      assert.ok(clearance.bottom <= clearance.navTop - 8,
+        `${uiStyle} ${width}px last control ${clearance.id} covered by bottom nav at scroll end: ${JSON.stringify(clearance)}`);
+    });
+  }
+}
+
+browserTest("mobile running status card presents a working primary chat CTA and uniform button borders without focus ring", async t => {
+  const { page } = await fixture(t, { viewport: { width: 390, height: 844 }, status: runningStatus, uiStyle: "miuix" });
+  await page.goto(origin + prefix);
+  const cta = page.locator("#overview .overview-web-cta");
+  await expect(cta).toBeVisible();
+  await expect(cta).toHaveText("进入对话");
+  await expect(cta).toHaveAttribute("href", "/app/qwenpaw/web/");
+
+  const layout = await page.evaluate(() => {
+    const ctaEl = document.querySelector("#overview .overview-web-cta").getBoundingClientRect();
+    const restartEl = document.querySelector("#btnRestartService");
+    const stopEl = document.querySelector("#btnStopService");
+    const restart = restartEl.getBoundingClientRect();
+    const stop = stopEl.getBoundingClientRect();
+    const borders = [...document.querySelectorAll(".service-actions button:not([hidden]), #version > .card-actions button:not([hidden])")].map(b => {
+      const cs = getComputedStyle(b);
+      return [cs.borderTopWidth, cs.borderRightWidth, cs.borderBottomWidth, cs.borderLeftWidth].map(Number.parseFloat);
+    });
+    return {
+      ctaBottom: ctaEl.bottom, restartY: restart.y, stopY: stop.y, restartWidth: restart.width, stopWidth: stop.width,
+      borders, outline: getComputedStyle(document.querySelector("#overview")).outlineStyle,
+    };
+  });
+  assert.ok(layout.ctaBottom <= layout.stopY + 1, `chat CTA should be its own primary row above restart/stop: ${JSON.stringify(layout)}`);
+  assert.ok(Math.abs(layout.stopY - layout.restartY) <= 1, `restart and stop share second row: ${JSON.stringify(layout)}`);
+  assert.ok(Math.abs(layout.stopWidth - layout.restartWidth) <= 2 && layout.stopWidth >= 120, `restart/stop not equal width: ${JSON.stringify(layout)}`);
+  for (const widths of layout.borders) {
+    assert.ok(widths.every(w => w === widths[0]), `button border widths differ across sides (vertical bar artifact): ${widths}`);
+  }
+
+  await page.locator('#mobileSectionNav [data-section="overview"]').click();
+  await page.waitForTimeout(200);
+  assert.equal(await page.locator("#overview").evaluate(el => getComputedStyle(el).outlineStyle), "none", "programmatic focus ring stays visible around card");
+
+  const popupPromise = page.waitForEvent("popup");
+  const requestPromise = page.context().waitForEvent("request", {
+    predicate: request => request.url() === `${origin}/app/qwenpaw/web/`,
+  });
+  await cta.click();
+  const [popup, request] = await Promise.all([popupPromise, requestPromise]);
+  assert.ok(popup && request);
+  await popup.close();
+});
+
+browserTest("desktop overview keeps the compact mobile chat CTA hidden", async t => {
+  const { page } = await fixture(t, { viewport: { width: 1440, height: 900 }, status: runningStatus, uiStyle: "miuix" });
+  await page.goto(origin + prefix);
+  await expect(page.locator("#overview .overview-web-cta")).toBeHidden();
+  await expect(page.locator("#btnWebConsole")).toBeVisible();
+});
+
+for (const section of ["overview", "configuration", "authorization", "logs"]) {
+  browserTest(`mobile miuix ${section} buttons keep consistent border colors and 44px touch height`, async t => {
+    const { page } = await fixture(t, {
+      viewport: { width: 390, height: 844 }, status: runningStatus, uiStyle: "miuix",
+      projectDirs: [{ path: "/vol2/1000/下载" }], available: ["/vol4/1000/媒体"],
+    });
+    await page.goto(origin + prefix);
+    await page.locator(`#mobileSectionNav [data-section="${section}"]`).click();
+    await page.waitForTimeout(300);
+    if (section === "logs") await openLogTools(page);
+
+    const report = await page.evaluate(() => {
+      const visible = el => {
+        const s = getComputedStyle(el);
+        const r = el.getBoundingClientRect();
+        if (s.display === "none" || s.visibility === "hidden" || r.width <= 0 || r.height <= 0) return false;
+        const closed = el.closest("details:not([open])");
+        return !(closed && el !== closed && !el.closest("summary"));
+      };
+      return [...document.querySelectorAll("main button, main a.btn, main a.overview-web-cta")].filter(visible).map(el => {
+        const s = getComputedStyle(el);
+        const r = el.getBoundingClientRect();
+        return {
+          id: el.id || el.className.toString(),
+          widths: [s.borderTopWidth, s.borderRightWidth, s.borderBottomWidth, s.borderLeftWidth].map(Number.parseFloat),
+          colors: [s.borderTopColor, s.borderRightColor, s.borderBottomColor, s.borderLeftColor],
+          background: s.backgroundColor,
+          width: r.width, height: r.height,
+          dangerGhost: el.classList.contains("btn-danger-ghost"),
+        };
+      });
+    });
+    assert.ok(report.length > 0, `${section} exposes no visible buttons`);
+    for (const button of report) {
+      const anyWidth = button.widths.some(w => w > 0);
+      assert.ok(!anyWidth || button.widths.every(w => w > 0),
+        `${section} ${button.id} has borders on only some sides (vertical bar artifact): ${JSON.stringify(button.widths)}`);
+      assert.ok(button.colors.every(c => c === button.colors[0]),
+        `${section} ${button.id} mixes transparent and colored border sides: ${JSON.stringify(button.colors)}`);
+      if (button.width >= 44) {
+        assert.ok(button.height >= 44, `${section} ${button.id} below 44px touch height: ${button.height}`);
+      }
+      if (button.dangerGhost) {
+        assert.notEqual(button.background, "rgba(0, 0, 0, 0)", `${section} ${button.id} danger action lost its tinted background`);
+      }
+    }
+  });
+}
+
+for (const uiStyle of ["miuix", "fnos"]) {
+  browserTest(`mobile ${uiStyle} bottom nav stays opaque so page text cannot bleed through`, async t => {
+    const { page } = await fixture(t, { viewport: { width: 390, height: 844 }, status: runningStatus, uiStyle });
+    await page.goto(origin + prefix);
+    await page.locator('#mobileSectionNav [data-section="authorization"]').click();
+    await page.waitForTimeout(300);
+
+    const nav = await page.evaluate(() => {
+      const element = document.querySelector("#mobileSectionNav");
+      const style = getComputedStyle(element);
+      const alpha = /rgba\([^)]*,\s*([\d.]+)\s*\)/.exec(style.backgroundColor);
+      return {
+        background: style.backgroundColor,
+        alpha: alpha ? Number.parseFloat(alpha[1]) : 1,
+        overflowX: document.documentElement.scrollWidth - window.innerWidth,
+      };
+    });
+    assert.equal(nav.alpha, 1, `${uiStyle} bottom nav is translucent and lets page text bleed through: ${nav.background}`);
+    assert.ok(nav.overflowX <= 0, `${uiStyle} page overflows horizontally: ${nav.overflowX}`);
+  });
+}
+
+for (const uiStyle of ["miuix", "fnos"]) {
+  browserTest(`mobile ${uiStyle} settings rows stay compact`, async t => {
+    const { page } = await fixture(t, { viewport: { width: 390, height: 844 }, status: runningStatus, uiStyle });
+    await page.goto(origin + prefix);
+    await page.locator('#mobileSectionNav [data-section="configuration"]').click();
+    await page.waitForTimeout(300);
+
+    const rows = await page.evaluate(() => {
+      const visible = el => {
+        const r = el.getBoundingClientRect();
+        return getComputedStyle(el).display !== "none" && r.width > 0 && r.height > 0;
+      };
+      return [...document.querySelectorAll("#configuration .settings-group")].flatMap(group => {
+        const items = [...group.querySelectorAll(".info-row, .toggle-row")].filter(visible);
+        return items.map((el, index) => {
+          const rect = el.getBoundingClientRect();
+          const next = items[index + 1]?.getBoundingClientRect();
+          return { height: rect.height, gap: next ? next.top - rect.bottom : null, text: el.textContent.trim().slice(0, 18) };
+        });
+      });
+    });
+    assert.ok(rows.length >= 6, `configuration rows not rendered: ${rows.length}`);
+    for (const row of rows) {
+      assert.ok(row.height <= 64, `${uiStyle} settings row too tall (${row.height}px): ${row.text}`);
+      if (row.gap !== null) assert.ok(row.gap <= 8, `${uiStyle} settings rows too far apart (${row.gap}px): ${row.text}`);
+    }
+  });
+}
+
+for (const uiStyle of ["miuix", "fnos"]) {
+  for (const width of [320, 390]) {
+    browserTest(`mobile ${uiStyle} English nav labels stay readable at ${width}px`, async t => {
+      const { page } = await fixture(t, { viewport: { width, height: 844 }, status: runningStatus, uiStyle, locale: "en" });
+      await page.goto(origin + prefix);
+      const nav = page.locator("#mobileSectionNav");
+      await expect(nav.locator("a")).toHaveText(["Overview", "Settings", "Auth & Backup", "Logs"]);
+
+      const links = await nav.evaluate(element => [...element.querySelectorAll("a")].map(a => {
+        const walker = document.createTreeWalker(a, NodeFilter.SHOW_TEXT, { acceptNode: n => n.nodeValue.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT });
+        const tops = new Set();
+        let node;
+        while ((node = walker.nextNode())) {
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          for (const r of range.getClientRects()) if (r.width > 0 && r.height > 0) tops.add(Math.round(r.top));
+        }
+        const rect = a.getBoundingClientRect();
+        const label = a.querySelector("span");
+        return {
+          text: a.textContent.trim(), lines: tops.size, width: rect.width, height: rect.height,
+          clipped: label ? label.scrollWidth > label.clientWidth + 1 : false,
+        };
+      }));
+      for (const link of links) {
+        assert.ok(link.width >= 44 && link.height >= 44, `${uiStyle} ${width}px nav link below touch target: ${JSON.stringify(link)}`);
+        assert.equal(link.clipped, false, `${uiStyle} ${width}px nav label clipped: ${link.text}`);
+        if (width >= 360) {
+          assert.equal(link.lines, 1, `${uiStyle} ${width}px nav label wrapped: ${link.text}`);
+          assert.ok(link.height <= 52, `${uiStyle} ${width}px nav grew for a wrapped label: ${link.height}`);
+        }
+      }
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+    });
+  }
+}
+
+browserTest("mobile dark theme primary actions keep at least 4.5:1 text contrast", async t => {
+  const { page } = await fixture(t, {
+    viewport: { width: 390, height: 844 }, status: runningStatus, uiStyle: "miuix",
+    initScript: ({ theme }) => { localStorage.setItem('qwenpaw_theme_v2', theme); },
+    initScriptArgs: { theme: 'dark' },
+  });
+  await page.goto(origin + prefix);
+  await expect(page.locator(".overview-web-cta")).toBeVisible();
+  const actions = await page.evaluate(() => {
+    const parse = value => {
+      const m = /rgba?\(([^)]+)\)/.exec(value);
+      if (!m) return null;
+      const parts = m[1].split(',').map(Number.parseFloat);
+      return { r: parts[0], g: parts[1], b: parts[2], a: parts.length > 3 ? parts[3] : 1 };
+    };
+    const over = (fg, bg) => ({ r: fg.r * fg.a + bg.r * (1 - fg.a), g: fg.g * fg.a + bg.g * (1 - fg.a), b: fg.b * fg.a + bg.b * (1 - fg.a), a: 1 });
+    const lum = c => {
+      const f = v => { const s = v / 255; return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; };
+      return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b);
+    };
+    const backgroundOf = el => {
+      const chain = [];
+      let n = el;
+      while (n && n !== document.documentElement) { chain.push(n); n = n.parentElement; }
+      let acc = parse(getComputedStyle(document.documentElement).backgroundColor) || { r: 255, g: 255, b: 255, a: 1 };
+      for (const node of chain.reverse()) {
+        const c = parse(getComputedStyle(node).backgroundColor);
+        if (c && c.a > 0) acc = c.a >= 1 ? c : over(c, acc);
+      }
+      return acc;
+    };
+    return [...document.querySelectorAll("#btnWebConsole, .overview-web-cta, .btn-primary")]
+      .filter(el => !el.disabled && el.getBoundingClientRect().height > 0)
+      .map(el => {
+        const style = getComputedStyle(el);
+        const fg = parse(style.color);
+        const bg = backgroundOf(el);
+        const color = fg.a < 1 ? over(fg, bg) : fg;
+        const l1 = lum(color);
+        const l2 = lum(bg);
+        return { id: el.id || el.className.toString().slice(0, 30), ratio: (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05) };
+      });
+  });
+  assert.ok(actions.length >= 2, `primary actions not rendered: ${actions.length}`);
+  for (const action of actions) {
+    assert.ok(action.ratio >= 4.5, `dark primary action contrast ${action.ratio.toFixed(2)} below AA: ${action.id}`);
+  }
+});
+
+for (const uiStyle of ["miuix", "fnos"]) {
+  browserTest(`mobile ${uiStyle} log panel keeps AA contrast, 12px text and no overflow at 320px`, async t => {
+    const { page } = await fixture(t, { viewport: { width: 320, height: 844 }, status: runningStatus, uiStyle });
+    await page.goto(origin + prefix);
+    await page.locator('#mobileSectionNav [data-section="logs"]').click();
+    await page.waitForTimeout(400);
+    await page.evaluate(() => { const tools = document.querySelector('#logTools'); if (tools && !tools.open) tools.open = true; });
+    await page.waitForTimeout(200);
+
+    const report = await page.evaluate(() => {
+      const parse = value => {
+        const m = /rgba?\(([^)]+)\)/.exec(value);
+        if (!m) return null;
+        const parts = m[1].split(',').map(Number.parseFloat);
+        return { r: parts[0], g: parts[1], b: parts[2], a: parts.length > 3 ? parts[3] : 1 };
+      };
+      const over = (fg, bg) => ({ r: fg.r * fg.a + bg.r * (1 - fg.a), g: fg.g * fg.a + bg.g * (1 - fg.a), b: fg.b * fg.a + bg.b * (1 - fg.a), a: 1 });
+      const lum = c => {
+        const f = v => { const s = v / 255; return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; };
+        return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b);
+      };
+      const terminal = document.querySelector("#logs .terminal-body");
+      const bg = parse(getComputedStyle(terminal).backgroundColor) || { r: 255, g: 255, b: 255, a: 1 };
+      const lines = [...terminal.querySelectorAll("*")].filter(el => el.getBoundingClientRect().height > 0 && el.textContent.trim()).map(el => {
+        const style = getComputedStyle(el);
+        const fg = parse(style.color);
+        const color = fg && fg.a < 1 ? over(fg, bg) : fg;
+        const l1 = lum(color);
+        const l2 = lum(bg);
+        return { cls: el.className.toString().slice(0, 24), ratio: (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05), size: Number.parseFloat(style.fontSize) };
+      });
+      return {
+        overflowX: document.documentElement.scrollWidth - window.innerWidth,
+        lines,
+      };
+    });
+    assert.ok(report.overflowX <= 0, `${uiStyle} log panel overflows horizontally at 320px: ${report.overflowX}`);
+    assert.ok(report.lines.length > 0, `${uiStyle} log panel rendered no lines`);
+    for (const line of report.lines) {
+      assert.ok(line.ratio >= 4.5, `${uiStyle} log line contrast ${line.ratio.toFixed(2)} below AA: ${line.cls}`);
+      assert.ok(line.size >= 12, `${uiStyle} log line font ${line.size}px below 12px: ${line.cls}`);
+    }
+  });
+}
+
+browserTest("mobile install progress exposes exactly one entry", async t => {
+  const { page } = await fixture(t, {
+    viewport: { width: 390, height: 844 },
+    status: { ...runningStatus, install: { running: true } },
+    install: { success: true, upgrading: true, running: true, seq: 42, instance: "worker-a", phase: "installing" },
+  });
+  await page.goto(origin + prefix);
+  await page.waitForTimeout(300);
+  const entries = await page.evaluate(() => ["#overviewRunningInstall", "#installRunningTip"].map(selector => {
+    const el = document.querySelector(selector);
+    if (!el) return { selector, visible: false };
+    const style = getComputedStyle(el);
+    const rect = el.getBoundingClientRect();
+    return { selector, visible: style.display !== "none" && style.visibility !== "hidden" && rect.width > 0 && rect.height > 0 };
+  }));
+  const visible = entries.filter(entry => entry.visible);
+  assert.equal(visible.length, 1, `expected a single progress entry: ${JSON.stringify(entries)}`);
+  assert.equal(visible[0].selector, "#overviewRunningInstall");
+});
+
+browserTest("mobile tap targets for summaries, checkbox label and dialog controls reach 44px", async t => {
+  const { page } = await fixture(t, { viewport: { width: 390, height: 844 }, status: runningStatus, uiStyle: "miuix" });
+  await page.goto(origin + prefix);
+
+  const summaries = [];
+  for (const section of ["overview", "authorization", "logs"]) {
+    await page.locator(`#mobileSectionNav [data-section="${section}"]`).click();
+    await page.waitForTimeout(300);
+    summaries.push(...await page.evaluate(() => [...document.querySelectorAll("main summary")]
+      .filter(el => el.getBoundingClientRect().height > 0)
+      .map(el => ({ text: el.textContent.trim().slice(0, 18), h: Math.round(el.getBoundingClientRect().height) }))));
+  }
+  assert.ok(summaries.length >= 3, `expected collapsible summaries, got ${summaries.length}`);
+  for (const summary of summaries) {
+    assert.ok(summary.h >= 44, `summary below 44px touch height: ${JSON.stringify(summary)}`);
+  }
+
+  await page.locator('#mobileSectionNav [data-section="overview"]').click();
+  await page.waitForTimeout(250);
+  const labels = await page.evaluate(() => ({
+    backup: Math.round(document.querySelector("#preinstallBackup + label").getBoundingClientRect().height),
+    backupBox: Math.round(document.querySelector("#preinstallBackup").getBoundingClientRect().height),
+  }));
+  assert.ok(labels.backup >= 44, `backup checkbox label below 44px: ${labels.backup}`);
+
+  await page.locator('#mobileSectionNav [data-section="logs"]').click();
+  await page.waitForTimeout(300);
+  const follow = await page.evaluate(() => Math.round(document.querySelector(".log-follow-control").getBoundingClientRect().height));
+  assert.ok(follow >= 44, `auto-scroll control below 44px: ${follow}`);
+
+  await page.click("#aboutButton");
+  await page.waitForTimeout(350);
+  const about = await page.evaluate(() => ["#aboutCloseIconBtn", ".feedback-group .copy-group", ".about-actions button"].map(selector => {
+    const el = document.querySelector(selector);
+    const rect = el.getBoundingClientRect();
+    return { selector, w: Math.round(rect.width), h: Math.round(rect.height) };
+  }));
+  for (const control of about) {
+    assert.ok(control.w >= 44 && control.h >= 44, `about dialog control below 44px: ${JSON.stringify(control)}`);
+  }
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(250);
+
+  await page.locator('#mobileSectionNav [data-section="configuration"]').click();
+  await page.waitForTimeout(300);
+  await page.click("#resetAuthBtn");
+  await page.waitForTimeout(350);
+  const inputs = await page.evaluate(() => [...document.querySelectorAll("#newAdminPassword, #confirmAdminPassword")].map(el => Math.round(el.getBoundingClientRect().height)));
+  for (const height of inputs) {
+    assert.ok(height >= 44, `password input below 44px: ${height}`);
+  }
+});
+
+browserTest("mobile uninstalled guide button stays distinguishable from its panel", async t => {
+  const { page } = await fixture(t, {
+    viewport: { width: 390, height: 844 }, uiStyle: "miuix",
+    status: { success: true, installed: false, running: false, install: { running: false } },
+  });
+  await page.goto(origin + prefix);
+  const colors = await page.evaluate(() => {
+    const button = document.querySelector("#overviewGoInstall");
+    return {
+      button: getComputedStyle(button).backgroundColor,
+      panel: getComputedStyle(button.closest(".overview-installer")).backgroundColor,
+    };
+  });
+  assert.notEqual(colors.button, colors.panel, `guide button blends into its panel: ${JSON.stringify(colors)}`);
 });
 
 browserTest("mobile navigation exposes four pages and synchronizes hash and history", async t => {

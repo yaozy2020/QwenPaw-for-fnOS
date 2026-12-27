@@ -50,9 +50,9 @@ pub(super) async fn forward(
     let service = tower::service_fn(|request| async move {
         Ok::<_, std::convert::Infallible>(forward_impl(state, request, path, secure, true).await)
     });
-    match tower::ServiceExt::oneshot(tower_http::compression::Compression::new(service), request)
-        .await
-    {
+    let compressed = tower_http::compression::Compression::new(service)
+        .compress_when(super::dynamic_compression_predicate());
+    match tower::ServiceExt::oneshot(compressed, request).await {
         Ok(response) => response.map(Body::new),
         Err(never) => match never {},
     }

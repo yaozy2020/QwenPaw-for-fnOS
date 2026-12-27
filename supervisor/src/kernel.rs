@@ -20,6 +20,9 @@ use std::{
 
 use crate::procfs;
 
+/// One cold-start window per process. Stop and rollback have separate budgets.
+pub(crate) const READY_TIMEOUT: Duration = Duration::from_secs(60);
+
 #[derive(Clone, Debug)]
 pub struct KernelConfig {
     pub venv_dir: String,
@@ -309,6 +312,8 @@ struct State {
     tracked: i32,
     tracked_identity: Option<procfs::ProcessIdentity>,
     process_generation: u64,
+    // Display only. A previous process must never publish readiness for a new one.
+    startup: Option<(u64, &'static str)>,
     native_proxy_identity: Option<procfs::ProcessIdentity>,
     pending_stop: Vec<procfs::ProcessIdentity>,
     last_stop_clean: bool,
@@ -440,7 +445,19 @@ impl KernelManager {
     }
 
     fn kernel_version_with_timeout(&self, timeout: Duration) -> String {
-        let _probe = self.version_probe.lock().unwrap_or_else(|e| e.into_inner());
+        let deadline = Instant::now() + timeout;
+        let _probe = loop {
+            if self.shutting_down() || Instant::now() >= deadline {
+                return String::new();
+            }
+            match self.version_probe.try_lock() {
+                Ok(guard) => break guard,
+                Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    std::thread::sleep(Duration::from_millis(25))
+                }
+            }
+        };
         let log_level = self.log_level();
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state
@@ -461,16 +478,22 @@ impl KernelManager {
         // Status, startup and the upgrade callback share this probe. Importing the
         // whole application here competes with the kernel for hundreds of MiB.
         let cmd = runtime.version_command();
-        let version =
-            match crate::install::run_with_timeout(cmd, timeout, "读取内核版本(缓存失效路径)")
-            {
-                Ok(o) if o.status.success() => {
-                    String::from_utf8_lossy(&o.stdout).trim().to_string()
-                }
-                _ => String::new(),
-            };
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() || self.shutting_down() {
+            return String::new();
+        }
+        let version = match crate::install::run_cancellable_probe(
+            cmd,
+            remaining.min(Duration::from_secs(15)),
+            "读取内核版本(缓存失效路径)",
+            u64::MAX,
+            &|| self.shutting_down(),
+        ) {
+            Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim().to_string(),
+            _ => String::new(),
+        };
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if generation != state.version_generation {
+        if generation != state.version_generation || state.shutdown || Instant::now() >= deadline {
             return String::new();
         }
         state.version_cache = version.clone();
@@ -536,6 +559,13 @@ impl KernelManager {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .autostart_paused
+    }
+
+    pub fn shutting_down(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .shutdown
     }
 
     pub fn prevent_start(&self) {
@@ -746,14 +776,30 @@ impl KernelManager {
     /// 失败路径据此回滚(超时视为失败,由调用方处理)。
     /// 阻塞式:调用方(axum 处理器)须经 spawn_blocking 包裹。
     pub fn wait_healthy(&self, timeout: Duration) -> Result<(), String> {
-        let deadline = Instant::now() + timeout;
+        let generation = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .process_generation;
+        self.check_startup(generation, Instant::now() + timeout)
+    }
+
+    fn check_startup(&self, generation: u64, deadline: Instant) -> Result<(), String> {
+        let cancelled = || {
+            let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            s.shutdown || s.process_generation != generation
+        };
+        if cancelled() {
+            return Err("健康检查已取消".into());
+        }
         let pid = self.state.lock().unwrap_or_else(|e| e.into_inner()).tracked;
-        let expected_version =
-            self.kernel_version_with_timeout(deadline.saturating_duration_since(Instant::now()));
-        let remaining = deadline.saturating_duration_since(Instant::now());
         if pid <= 0 {
             return Err("内核进程未登记".into());
         }
+        let exited = crate::install::process_exit_monitor(pid);
+        let expected_version =
+            self.kernel_version_with_timeout(deadline.saturating_duration_since(Instant::now()));
+        let remaining = deadline.saturating_duration_since(Instant::now());
         if !procfs::process_alive(pid) {
             return Err(format!("内核进程 {pid} 已退出"));
         }
@@ -764,12 +810,67 @@ impl KernelManager {
             return Err("读取内核版本元数据后，健康检查期限已耗尽".into());
         }
         let base_path = self.base_path();
-        crate::install::wait_for_version_deadline_at(
+        crate::install::wait_for_version_deadline_monitored(
             self.port(),
             &expected_version,
             deadline,
+            &cancelled,
+            &exited,
             base_path,
         )
+        .map_err(|error| error.to_string())
+    }
+
+    pub fn startup_for(&self, pid: i32) -> Option<&'static str> {
+        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        s.startup
+            .filter(|(generation, _)| {
+                *generation == s.process_generation && s.tracked == pid && pid > 0
+            })
+            .map(|(_, phase)| phase)
+    }
+
+    // Interactive and automatic starts are observed without delaying the first
+    // status frame or holding the mutation lock. Only transactions stop on failure.
+    pub fn spawn_observed(
+        self: &std::sync::Arc<Self>,
+        events: crate::events::Events,
+    ) -> Result<i32, String> {
+        let pid = self.spawn()?;
+        let deadline = Instant::now() + READY_TIMEOUT;
+        let generation = {
+            let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let generation = s.process_generation;
+            s.startup = Some((generation, "starting"));
+            generation
+        };
+        let kernel = self.clone();
+        let observe = move || {
+            let result = kernel.check_startup(generation, deadline);
+            let mut s = kernel.state.lock().unwrap_or_else(|e| e.into_inner());
+            if s.process_generation != generation || s.shutdown {
+                return;
+            }
+            s.startup = Some((
+                generation,
+                if result.is_ok() {
+                    "ready"
+                } else {
+                    "unconfirmed"
+                },
+            ));
+            drop(s);
+            events.invalidate();
+        };
+        if std::thread::Builder::new()
+            .name("kernel-readiness".into())
+            .spawn(observe)
+            .is_err()
+        {
+            self.state.lock().unwrap_or_else(|e| e.into_inner()).startup =
+                Some((generation, "unconfirmed"));
+        }
+        Ok(pid)
     }
 
     /// 三段式停止:组 TERM(宽限 10s)→ 单 KILL → 组 KILL 清扫。

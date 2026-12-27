@@ -27,10 +27,18 @@ pub(super) fn wait_for_version(port: u16, target_version: &str, attempts: usize)
     wait_for_version_cancellable(port, target_version, attempts, &|| false)
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum HealthFailureKind {
+    Cancelled,
+    Deadline,
+    Exited,
+    AttemptsExhausted,
+}
+
 #[derive(Debug)]
-struct HealthCheckError {
+pub(crate) struct HealthCheckError {
+    pub(crate) kind: HealthFailureKind,
     reason: &'static str,
-    cancelled: bool,
     endpoint: String,
     attempts: usize,
     elapsed: Duration,
@@ -39,29 +47,34 @@ struct HealthCheckError {
 
 impl std::fmt::Display for HealthCheckError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let label = match self.kind {
+            HealthFailureKind::Exited => "退出详情",
+            _ => "最后失败",
+        };
         write!(
             f,
-            "{}；检查地址 {}；已尝试 {} 轮，耗时 {:.1} 秒；最后失败：{}",
+            "{}；检查地址 {}；已尝试 {} 轮，耗时 {:.1} 秒；{}：{}",
             self.reason,
             self.endpoint,
             self.attempts,
             self.elapsed.as_secs_f64(),
+            label,
             self.last_failure
         )
     }
 }
 
 fn health_check_error(
+    kind: HealthFailureKind,
     reason: &'static str,
-    cancelled: bool,
     endpoint: &str,
     attempts: usize,
     started: std::time::Instant,
     last_failure: String,
 ) -> HealthCheckError {
     HealthCheckError {
+        kind,
         reason,
-        cancelled,
         endpoint: endpoint.to_string(),
         attempts,
         elapsed: started.elapsed(),
@@ -84,25 +97,75 @@ fn diagnostic_text(raw: &str) -> String {
         .to_string()
 }
 
+/// 基于 PID + starttime 的退出监测；只有确认退出、僵尸或 PID 复用才判定退出，
+/// `/proc` 读取失败返回 None，不误判存活进程，HTTP 精确版本探测与截止时间仍兜底。
+pub(crate) fn process_exit_monitor(pid: i32) -> impl Fn() -> Option<String> {
+    enum Watch {
+        Disabled,
+        AlreadyExited(i32),
+        Track(crate::procfs::ProcessIdentity),
+    }
+    let watch = if pid <= 0 {
+        Watch::Disabled
+    } else {
+        match crate::procfs::process_identity(pid) {
+            Ok(Some(identity)) => Watch::Track(identity),
+            Ok(None) => Watch::AlreadyExited(pid),
+            Err(_) => Watch::Disabled,
+        }
+    };
+    move || match &watch {
+        Watch::Disabled => None,
+        Watch::AlreadyExited(pid) => Some(format!("内核进程 {pid} 在健康检查开始前已退出或不可见")),
+        Watch::Track(identity) => match crate::procfs::identity_status(*identity) {
+            crate::procfs::IdentityStatus::Alive | crate::procfs::IdentityStatus::Unknown(_) => {
+                None
+            }
+            crate::procfs::IdentityStatus::Gone => Some(format!(
+                "内核进程 {} 已退出（含僵尸状态确认）",
+                identity.pid
+            )),
+            crate::procfs::IdentityStatus::Reused => {
+                Some(format!("内核进程 {} 已退出且 PID 已被复用", identity.pid))
+            }
+        },
+    }
+}
+
 pub(crate) fn wait_for_version_deadline_at(
     port: u16,
     target_version: &str,
     deadline: std::time::Instant,
     base_path: &str,
 ) -> Result<(), String> {
+    wait_for_version_deadline_monitored(
+        port,
+        target_version,
+        deadline,
+        &|| false,
+        &|| None,
+        base_path,
+    )
+    .map_err(|error| error.to_string())
+}
+
+pub(crate) fn wait_for_version_deadline_monitored(
+    port: u16,
+    target_version: &str,
+    deadline: std::time::Instant,
+    cancelled: &dyn Fn() -> bool,
+    exited: &dyn Fn() -> Option<String>,
+    base_path: &str,
+) -> Result<(), HealthCheckError> {
     probe_version(
         port,
         target_version,
         usize::MAX,
-        &move || std::time::Instant::now() >= deadline,
+        Some(deadline),
+        cancelled,
+        exited,
         base_path,
     )
-    .map_err(|mut error| {
-        if error.cancelled {
-            error.reason = "健康检查已超过截止时间";
-        }
-        error.to_string()
-    })
 }
 
 #[cfg(test)]
@@ -115,6 +178,7 @@ pub(crate) fn wait_for_version_cancellable(
     wait_for_version_cancellable_at(port, target_version, attempts, cancelled, "").is_ok()
 }
 
+#[cfg(test)]
 pub(crate) fn wait_for_version_cancellable_at(
     port: u16,
     target_version: &str,
@@ -122,50 +186,115 @@ pub(crate) fn wait_for_version_cancellable_at(
     cancelled: &dyn Fn() -> bool,
     base_path: &str,
 ) -> Result<(), String> {
-    probe_version(port, target_version, attempts, cancelled, base_path)
-        .map_err(|error| error.to_string())
+    probe_version(
+        port,
+        target_version,
+        attempts,
+        None,
+        cancelled,
+        &|| None,
+        base_path,
+    )
+    .map_err(|error| error.to_string())
 }
 
 fn probe_version(
     port: u16,
     target_version: &str,
     attempts: usize,
+    overall_deadline: Option<std::time::Instant>,
     cancelled: &dyn Fn() -> bool,
+    exited: &dyn Fn() -> Option<String>,
     base_path: &str,
 ) -> Result<(), HealthCheckError> {
     use std::io::{Read, Write};
+    use std::time::Instant;
+
     let endpoint = format!("http://127.0.0.1:{port}{base_path}/api/version");
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     let mut attempted = 0;
     let mut last_failure = "尚未发起版本请求".to_string();
-    for _ in 0..attempts {
-        for _ in 0..10 {
+
+    // Cancellation and the hard deadline are independent of the costlier /proc reads.
+    let mut next_identity_check = started;
+    let mut check_stop =
+        |attempted: usize, last_failure: &str, force_identity: bool| -> Option<HealthCheckError> {
             if cancelled() {
-                return Err(health_check_error(
+                return Some(health_check_error(
+                    HealthFailureKind::Cancelled,
                     "健康检查已取消",
-                    true,
                     &endpoint,
                     attempted,
                     started,
-                    last_failure,
+                    last_failure.to_string(),
                 ));
             }
-            std::thread::sleep(Duration::from_millis(50));
+            if overall_deadline.is_some_and(|limit| Instant::now() >= limit) {
+                return Some(health_check_error(
+                    HealthFailureKind::Deadline,
+                    "健康检查已超过截止时间",
+                    &endpoint,
+                    attempted,
+                    started,
+                    last_failure.to_string(),
+                ));
+            }
+            let now = Instant::now();
+            if !force_identity && now < next_identity_check {
+                return None;
+            }
+            next_identity_check = now + Duration::from_millis(250);
+            if let Some(detail) = exited() {
+                return Some(health_check_error(
+                    HealthFailureKind::Exited,
+                    "内核进程在健康检查完成前退出",
+                    &endpoint,
+                    attempted,
+                    started,
+                    detail,
+                ));
+            }
+            None
+        };
+
+    let capped_timeout = |cap: Duration| -> Duration {
+        overall_deadline
+            .map(|limit| limit.saturating_duration_since(Instant::now()).min(cap))
+            .unwrap_or(cap)
+            .max(Duration::from_millis(1))
+    };
+
+    let request = format!(
+        "GET {base_path}/api/version HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    );
+    for _ in 0..attempts {
+        // Poll less often on long starts, keeping the original cadence near the deadline.
+        let slow = started.elapsed() >= Duration::from_secs(20)
+            && overall_deadline.is_some_and(|limit| {
+                limit.saturating_duration_since(Instant::now()) > Duration::from_secs(2)
+            });
+        for _ in 0..(if slow { 20 } else { 10 }) {
+            if let Some(error) = check_stop(attempted, &last_failure, false) {
+                return Err(error);
+            }
+            let mut slice = Duration::from_millis(50);
+            if let Some(limit) = overall_deadline {
+                let remaining = limit.saturating_duration_since(Instant::now());
+                if remaining < slice {
+                    slice = remaining;
+                }
+            }
+            if !slice.is_zero() {
+                std::thread::sleep(slice);
+            }
         }
-        if cancelled() {
-            return Err(health_check_error(
-                "健康检查已取消",
-                true,
-                &endpoint,
-                attempted,
-                started,
-                last_failure,
-            ));
+        if let Some(error) = check_stop(attempted, &last_failure, false) {
+            return Err(error);
         }
         attempted += 1;
         let mut stream = match std::net::TcpStream::connect_timeout(
             &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
-            Duration::from_millis(500),
+            capped_timeout(Duration::from_millis(500)),
         ) {
             Ok(stream) => stream,
             Err(error) => {
@@ -173,30 +302,21 @@ fn probe_version(
                 continue;
             }
         };
-        let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
-        let _ = stream.set_write_timeout(Some(Duration::from_millis(100)));
-        let request = format!(
-            "GET {base_path}/api/version HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
-        );
+        let _ = stream.set_read_timeout(Some(capped_timeout(Duration::from_millis(100))));
+        let _ = stream.set_write_timeout(Some(capped_timeout(Duration::from_millis(100))));
         if let Err(error) = stream.write_all(request.as_bytes()) {
             last_failure = format!("发送版本请求失败: {error}");
             continue;
         }
-        let deadline = std::time::Instant::now() + Duration::from_millis(500);
+        let response_budget = capped_timeout(Duration::from_millis(500));
+        let response_deadline = Instant::now() + response_budget;
         let mut buf = Vec::new();
         let mut chunk = [0; 4096];
         let mut complete = false;
         let mut read_error = None;
-        while std::time::Instant::now() < deadline && buf.len() <= 64 * 1024 {
-            if cancelled() {
-                return Err(health_check_error(
-                    "健康检查已取消",
-                    true,
-                    &endpoint,
-                    attempted,
-                    started,
-                    last_failure,
-                ));
+        while Instant::now() < response_deadline && buf.len() <= 64 * 1024 {
+            if let Some(error) = check_stop(attempted, &last_failure, false) {
+                return Err(error);
             }
             match stream.read(&mut chunk) {
                 Ok(0) => {
@@ -215,15 +335,8 @@ fn probe_version(
                 }
             }
         }
-        if cancelled() {
-            return Err(health_check_error(
-                "健康检查已取消",
-                true,
-                &endpoint,
-                attempted,
-                started,
-                last_failure,
-            ));
+        if let Some(error) = check_stop(attempted, &last_failure, false) {
+            return Err(error);
         }
         if buf.len() > 64 * 1024 {
             last_failure = "版本响应超过 64 KiB 上限".into();
@@ -234,7 +347,7 @@ fn probe_version(
             continue;
         }
         if !complete {
-            last_failure = "版本响应在 500 ms 内未完整返回".into();
+            last_failure = format!("版本响应在 {} ms 内未完整返回", response_budget.as_millis());
             continue;
         }
         let response = String::from_utf8_lossy(&buf);
@@ -264,6 +377,9 @@ fn probe_version(
             continue;
         };
         if actual_version == target_version {
+            if let Some(error) = check_stop(attempted, &last_failure, true) {
+                return Err(error);
+            }
             return Ok(());
         }
         last_failure = format!(
@@ -273,8 +389,8 @@ fn probe_version(
         );
     }
     Err(health_check_error(
+        HealthFailureKind::AttemptsExhausted,
         "健康检查未通过",
-        false,
         &endpoint,
         attempted,
         started,
@@ -327,10 +443,20 @@ pub(crate) fn run_with_timeout(
 }
 
 pub(crate) fn run_with_output_limit(
+    cmd: Command,
+    timeout: Duration,
+    label: &str,
+    limit: u64,
+) -> std::io::Result<Output> {
+    run_cancellable_probe(cmd, timeout, label, limit, &|| false)
+}
+
+pub(crate) fn run_cancellable_probe(
     mut cmd: Command,
     timeout: Duration,
     label: &str,
     limit: u64,
+    cancelled: &dyn Fn() -> bool,
 ) -> std::io::Result<Output> {
     use std::os::unix::process::CommandExt;
     cmd.stdin(Stdio::null())
@@ -359,7 +485,7 @@ pub(crate) fn run_with_output_limit(
                 terminate_process_group(&mut child, identity)?;
                 return wait_with_drained_output(&mut child, stdout_reader, stderr_reader);
             }
-            None if started.elapsed() >= timeout => {
+            None if started.elapsed() >= timeout || cancelled() => {
                 // A version wrapper can exec another binary. Only refresh the executable
                 // of this still-unreaped child with the same process, group and session.
                 if let (Some(original), Ok(current)) =

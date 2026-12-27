@@ -181,6 +181,7 @@ fn spawn(app: AppState, listener: TcpListener, mut stopped: watch::Receiver<bool
         .with_graceful_shutdown(async move {
             let _ = stopped.changed().await;
         })
+        .tcp_nodelay(true)
         .await;
         if let Err(error) = result {
             eprintln!("web proxy listener stopped: {error}");

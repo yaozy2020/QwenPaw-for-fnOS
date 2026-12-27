@@ -73,6 +73,13 @@ fn suites(root: &Path) -> BTreeMap<&'static str, (u32, PathBuf)> {
             let Some((tool, priority)) = name.to_str().and_then(suite) else {
                 continue;
             };
+            // Skip redundant filesystem lookups only after a valid suite has won.
+            if selected
+                .get(tool)
+                .is_some_and(|(previous, _)| *previous >= priority)
+            {
+                continue;
+            }
             let registered = apps.join(&name).join("target");
             let candidate = if parent == &apps {
                 registered.clone()
@@ -97,15 +104,22 @@ fn suites(root: &Path) -> BTreeMap<&'static str, (u32, PathBuf)> {
             {
                 continue;
             }
-            if selected
-                .get(tool)
-                .is_none_or(|(previous, _)| priority > *previous)
-            {
-                selected.insert(tool, (priority, dir));
-            }
+            selected.insert(tool, (priority, dir));
         }
     }
     selected
+}
+
+fn system_library_paths(arch: &str) -> Vec<PathBuf> {
+    let suffix = match arch {
+        "x86_64" => "x86_64-linux-gnu",
+        "aarch64" => "aarch64-linux-gnu",
+        _ => return Vec::new(),
+    };
+    vec![
+        Path::new("/usr/lib").join(suffix),
+        Path::new("/lib").join(suffix),
+    ]
 }
 
 pub(super) fn apply(command: &mut Command, venv: &Path, root: &Path) -> Result<(), String> {
@@ -138,10 +152,7 @@ impl<'a> ToolEnvironment<'a> {
         if !libs.is_empty() {
             // fnOS Python also bundles OpenSSL, zlib, etc. Keep system tools on their
             // system libraries while making otherwise missing suite libraries visible.
-            let mut search = vec![
-                PathBuf::from("/usr/lib/x86_64-linux-gnu"),
-                PathBuf::from("/lib/x86_64-linux-gnu"),
-            ];
+            let mut search = system_library_paths(env::consts::ARCH);
             search.extend(libs);
             if let Some(inherited) = &libraries {
                 for path in env::split_paths(&inherited) {
@@ -259,6 +270,36 @@ impl super::RuntimeAdapter {
 mod tests {
     use super::*;
     use crate::api::test_support::TestDir;
+
+    #[test]
+    fn system_paths_follow_target_architecture() {
+        for arch in ["x86_64", "aarch64"] {
+            assert_eq!(
+                system_library_paths(arch),
+                [
+                    PathBuf::from(format!("/usr/lib/{arch}-linux-gnu")),
+                    PathBuf::from(format!("/lib/{arch}-linux-gnu"))
+                ]
+            );
+        }
+        assert!(system_library_paths("unknown").is_empty());
+    }
+
+    #[test]
+    fn skip_duplicate_suites_only_after_validating_the_preferred_target() {
+        let dir = TestDir::new("duplicate-suites");
+        let registered = dir.0.join("var/apps/nodejs_v24/target");
+        let fallback = dir.0.join("vol1/@appcenter/nodejs_v24");
+        for target in [&registered, &fallback] {
+            fs::create_dir_all(target.join("bin")).unwrap();
+            let tool = target.join("bin/node");
+            fs::write(&tool, b"fixture").unwrap();
+            fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(suites(&dir.0)["node"].1, registered);
+        fs::remove_file(registered.join("bin/node")).unwrap();
+        assert_eq!(suites(&dir.0)["node"].1, fallback);
+    }
 
     #[test]
     fn environment_check_handles_absent_venv_missing_tools_and_hung_commands() {

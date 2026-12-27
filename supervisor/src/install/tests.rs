@@ -3059,4 +3059,485 @@ if module == 'pip':
         assert!(!transaction.record.staged.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    struct SpawnedChildGuard {
+        child: Arc<Mutex<Option<std::process::Child>>>,
+    }
+
+    impl SpawnedChildGuard {
+        fn new() -> Self {
+            Self {
+                child: Arc::new(Mutex::new(None)),
+            }
+        }
+
+        fn kill_all(&self) {
+            let taken = self
+                .child
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .take();
+            if let Some(mut child) = taken {
+                unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+
+    impl Drop for SpawnedChildGuard {
+        fn drop(&mut self) {
+            self.kill_all();
+        }
+    }
+
+    struct DelayedVersionServer {
+        stop: Arc<std::sync::atomic::AtomicBool>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl DelayedVersionServer {
+        fn start(port: u16, ready_after: Duration) -> Self {
+            use std::io::{Read, Write};
+            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let server_stop = Arc::clone(&stop);
+            let handle = std::thread::spawn(move || {
+                let ready_at = std::time::Instant::now() + ready_after;
+                while std::time::Instant::now() < ready_at {
+                    if server_stop.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                if server_stop.load(Ordering::SeqCst) {
+                    return;
+                }
+                let listener = std::net::TcpListener::bind(("127.0.0.1", port))
+                    .expect("delayed cold-start server must bind its reserved loopback port");
+                listener.set_nonblocking(true).unwrap();
+                while !server_stop.load(Ordering::SeqCst) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let _ =
+                                stream.set_read_timeout(Some(Duration::from_millis(300)));
+                            let mut request = [0u8; 1024];
+                            let count = stream.read(&mut request).unwrap_or(0);
+                            if count > 0 {
+                                let body = r#"{"version":"2.0.0"}"#;
+                                let _ = write!(
+                                    stream,
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    body.len(),
+                                    body
+                                );
+                            }
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(error) => panic!("cold-start server accept failed: {error}"),
+                    }
+                }
+            });
+            Self {
+                stop,
+                handle: Some(handle),
+            }
+        }
+    }
+
+    impl Drop for DelayedVersionServer {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            if let Some(handle) = self.handle.take() {
+                handle.join().expect("cold-start server thread must not panic");
+            }
+        }
+    }
+
+    struct HealthCaseOutcome {
+        phase: Phase,
+        error: String,
+        health_elapsed: Duration,
+        stop_saw_installed: Option<String>,
+        restored_installed: Option<String>,
+        restores: u64,
+        final_installed: String,
+        final_pin: String,
+        pending_tx: usize,
+        pid_file_exists: bool,
+    }
+
+    fn unbound_loopback_port() -> u16 {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        port
+    }
+
+    fn run_install_health_case(
+        name: &str,
+        port: u16,
+        ready_after: Option<Duration>,
+        early_exit_child: bool,
+    ) -> HealthCaseOutcome {
+        let dir = fake_venv(name);
+        let venv = dir.join("venv");
+        let pin = dir.join("pin");
+        std::fs::write(&pin, "1.0.0\n").unwrap();
+        let server_slot = Arc::new(Mutex::new(None::<DelayedVersionServer>));
+        let guard = Arc::new(SpawnedChildGuard::new());
+        let starting_at = Arc::new(Mutex::new(None));
+        let terminal_at = Arc::new(Mutex::new(None));
+        let stop_saw = Arc::new(Mutex::new(None));
+        let restored_installed = Arc::new(Mutex::new(None));
+        let restores = Arc::new(AtomicU64::new(0));
+
+        let st = {
+            let starting_at = Arc::clone(&starting_at);
+            let terminal_at = Arc::clone(&terminal_at);
+            let on_change: OnChangeCb = Arc::new(move |snap: InstallSnapshot| {
+                if snap.phase == Phase::Starting {
+                    *starting_at
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner()) =
+                        Some(std::time::Instant::now());
+                }
+                if matches!(snap.phase, Phase::Done | Phase::Failed | Phase::Cancelled) {
+                    *terminal_at
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner()) =
+                        Some(std::time::Instant::now());
+                }
+            });
+            let child_slot = Arc::clone(&guard.child);
+            let server_slot_for_spawn = Arc::clone(&server_slot);
+            let on_success: OnSuccessCb = Arc::new(move || {
+                use std::os::unix::process::CommandExt;
+                let mut cmd = if early_exit_child {
+                    let mut cmd = std::process::Command::new("/bin/sh");
+                    cmd.args(["-c", "sleep 0.4; exit 23"]);
+                    cmd
+                } else {
+                    let mut cmd = std::process::Command::new("/bin/sleep");
+                    cmd.arg("90");
+                    cmd
+                };
+                let child = cmd
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .process_group(0)
+                    .spawn()
+                    .map_err(|error| format!("spawn test kernel: {error}"))?;
+                let pid = child.id() as i32;
+                *child_slot
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = Some(child);
+                if let Some(delay) = ready_after {
+                    *server_slot_for_spawn
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner()) =
+                        Some(DelayedVersionServer::start(port, delay));
+                }
+                Ok(pid)
+            });
+            let active_for_stop = venv.join("installed");
+            let guard_for_stop = Arc::clone(&guard.child);
+            let stop_saw_for_stop = Arc::clone(&stop_saw);
+            let on_stop = Arc::new(move || {
+                *stop_saw_for_stop
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) =
+                    std::fs::read_to_string(&active_for_stop).ok();
+                let taken = guard_for_stop
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .take();
+                if let Some(mut child) = taken {
+                    unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+                Ok(())
+            });
+            let active_for_restore = venv.join("installed");
+            let restored_for_cb = Arc::clone(&restored_installed);
+            let restores_for_cb = Arc::clone(&restores);
+            let on_restore = Arc::new(move || {
+                restores_for_cb.fetch_add(1, Ordering::SeqCst);
+                *restored_for_cb
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) =
+                    std::fs::read_to_string(&active_for_restore).ok();
+                Ok(1)
+            });
+            InstallState::with_lifecycle(on_change, on_success, on_stop, on_restore)
+        };
+
+        assert!(start_fake_install(&st, &dir, port, &pin));
+        let deadline = std::time::Instant::now() + Duration::from_secs(85);
+        while (st.snapshot().running || st.is_busy()) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let snap = st.snapshot();
+        assert!(
+            !snap.running && !st.is_busy(),
+            "{name}: install did not reach terminal state before deadline"
+        );
+        server_slot
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        guard.kill_all();
+
+        let from = starting_at
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .expect("Starting phase must be observed");
+        let to = terminal_at
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .expect("terminal phase must be emitted");
+        let outcome = HealthCaseOutcome {
+            phase: snap.phase,
+            error: snap.error,
+            health_elapsed: to.saturating_duration_since(from),
+            stop_saw_installed: stop_saw
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .take(),
+            restored_installed: restored_installed
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .take(),
+            restores: restores.load(Ordering::SeqCst),
+            final_installed: std::fs::read_to_string(venv.join("installed")).unwrap(),
+            final_pin: std::fs::read_to_string(&pin).unwrap(),
+            pending_tx: pending_transactions(&venv).unwrap().len(),
+            pid_file_exists: dir.join("install.pid").exists(),
+        };
+        assert!(st.shutdown(Duration::from_secs(2)));
+        let _ = std::fs::remove_dir_all(&dir);
+        outcome
+    }
+
+    fn assert_rolled_back_cleanly(outcome: &HealthCaseOutcome) {
+        assert_eq!(outcome.phase, Phase::Failed, "{}", outcome.error);
+        assert!(!outcome.error.contains("安装已被停止"), "{}", outcome.error);
+        assert_eq!(
+            outcome.stop_saw_installed.as_deref(),
+            Some("new"),
+            "停止新内核必须先于 active 回滚"
+        );
+        assert_eq!(
+            outcome.final_installed, "old",
+            "回滚后必须恢复原 active 环境: {}",
+            outcome.error
+        );
+        assert_eq!(outcome.final_pin, "1.0.0\n", "回滚不得改动旧版本钉");
+        assert_eq!(outcome.restores, 1, "有旧环境的失败安装应恢复原服务一次");
+        assert_eq!(outcome.restored_installed.as_deref(), Some("old"));
+        assert_eq!(outcome.pending_tx, 0, "回滚后不得残留事务记录");
+        assert!(!outcome.pid_file_exists, "install.pid 必须清理");
+    }
+
+    #[test]
+    fn install_health_cold_start_window_covers_20s_40s_and_60s_deadline() {
+        assert_eq!(INSTALL_HEALTH_TIMEOUT, Duration::from_secs(60));
+        let p20 = unbound_loopback_port();
+        let p40 = unbound_loopback_port();
+        let p_over = unbound_loopback_port();
+        let p_exit = unbound_loopback_port();
+
+        let (ok20, ok40, timeout_over, early_exit) = std::thread::scope(|scope| {
+            let h20 = scope.spawn(|| {
+                run_install_health_case("cold-20s", p20, Some(Duration::from_secs(20)), false)
+            });
+            let h40 = scope.spawn(|| {
+                run_install_health_case("cold-40s", p40, Some(Duration::from_secs(40)), false)
+            });
+            let h_over = scope.spawn(|| {
+                run_install_health_case(
+                    "cold-after-60s",
+                    p_over,
+                    Some(Duration::from_secs(64)),
+                    false,
+                )
+            });
+            let h_exit = scope.spawn(|| {
+                run_install_health_case("kernel-early-exit", p_exit, None, true)
+            });
+            (
+                h20.join().unwrap(),
+                h40.join().unwrap(),
+                h_over.join().unwrap(),
+                h_exit.join().unwrap(),
+            )
+        });
+
+        for (label, outcome) in [("20s", &ok20), ("40s", &ok40)] {
+            assert_eq!(outcome.phase, Phase::Done, "{label}: {}", outcome.error);
+            assert_eq!(outcome.error, "", "{label}");
+            assert_eq!(outcome.final_installed, "new", "{label}");
+            assert_eq!(outcome.final_pin, "2.0.0\n", "{label}");
+            assert_eq!(outcome.pending_tx, 0, "{label}");
+            assert!(!outcome.pid_file_exists, "{label}");
+        }
+        assert!(
+            ok20.health_elapsed >= Duration::from_secs(20)
+                && ok20.health_elapsed < Duration::from_secs(50),
+            "20s cold start elapsed {:?}",
+            ok20.health_elapsed
+        );
+        assert!(
+            ok40.health_elapsed >= Duration::from_secs(40)
+                && ok40.health_elapsed < Duration::from_secs(58),
+            "40s cold start elapsed {:?}",
+            ok40.health_elapsed
+        );
+
+        assert_rolled_back_cleanly(&timeout_over);
+        assert!(
+            timeout_over.error.contains("health_timeout")
+                && timeout_over.error.contains("60 秒")
+                && timeout_over.error.contains("健康检查已超过截止时间")
+                && timeout_over.error.contains("检查地址")
+                && timeout_over.error.contains("连接内核失败"),
+            "{}",
+            timeout_over.error
+        );
+        let attempts = timeout_over
+            .error
+            .split("已尝试 ")
+            .nth(1)
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(|value| value.parse::<usize>().ok())
+            .expect("timeout error must report attempt rounds");
+        assert!(attempts > 30, "60s window should probe more than 30 rounds: {attempts}");
+        assert!(
+            timeout_over.health_elapsed >= Duration::from_secs(60)
+                && timeout_over.health_elapsed < Duration::from_secs(70),
+            "kernel ready at 64s must be rejected by the 60s deadline, elapsed {:?}",
+            timeout_over.health_elapsed
+        );
+
+        assert_rolled_back_cleanly(&early_exit);
+        assert!(
+            early_exit.error.contains("kernel_exited")
+                && early_exit.error.contains("提前退出")
+                && !early_exit.error.contains("health_timeout"),
+            "{}",
+            early_exit.error
+        );
+        assert!(
+            early_exit.health_elapsed < Duration::from_secs(10),
+            "early kernel exit must fail fast instead of waiting the deadline, elapsed {:?}",
+            early_exit.health_elapsed
+        );
+    }
+
+    #[test]
+    fn monitored_health_wait_separates_cancel_deadline_and_exact_version() {
+        let port = unbound_loopback_port();
+        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = Arc::clone(&cancelled);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            flag.store(true, Ordering::SeqCst);
+        });
+        let started = std::time::Instant::now();
+        let error = process::wait_for_version_deadline_monitored(
+            port,
+            "2.3.0",
+            std::time::Instant::now() + Duration::from_secs(60),
+            &|| cancelled.load(Ordering::SeqCst),
+            &|| None,
+            "",
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, process::HealthFailureKind::Cancelled);
+        assert!(started.elapsed() < Duration::from_secs(3));
+
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let server_stop = Arc::clone(&stop);
+        let server = std::thread::spawn(move || {
+            while !server_stop.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
+                        let mut request = [0u8; 1024];
+                        let _ = stream.read(&mut request);
+                        let body = r#"{"version":"2.3.0"}"#;
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("accept failed: {error}"),
+                }
+            }
+        });
+        let error = process::wait_for_version_deadline_monitored(
+            port,
+            "2.3.1",
+            std::time::Instant::now() + Duration::from_millis(1600),
+            &|| false,
+            &|| None,
+            "",
+        )
+        .unwrap_err();
+        stop.store(true, Ordering::SeqCst);
+        server.join().unwrap();
+        assert_eq!(error.kind, process::HealthFailureKind::Deadline);
+        assert!(error.to_string().contains("版本不一致"), "{error}");
+        assert!(error.to_string().contains("已尝试"), "{error}");
+    }
+
+    #[test]
+    fn process_exit_monitor_detects_exit_and_ignores_missing_or_invalid_pid() {
+        use std::os::unix::process::CommandExt;
+        let disabled = process::process_exit_monitor(0);
+        assert!(disabled().is_none());
+        let negative = process::process_exit_monitor(-1);
+        assert!(negative().is_none());
+
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("0.3")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let monitor = process::process_exit_monitor(child.id() as i32);
+        assert!(monitor().is_none(), "living child must not be reported exited");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let detail = loop {
+            if let Some(detail) = monitor() {
+                break detail;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "exited child was not detected within 5s"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        child.wait().unwrap();
+        assert!(detail.contains("退出"), "{detail}");
+
+        let mut gone = std::process::Command::new("/bin/true")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        gone.wait().unwrap();
+        let already_gone = process::process_exit_monitor(gone.id() as i32);
+        assert!(already_gone().is_some());
+    }
 }

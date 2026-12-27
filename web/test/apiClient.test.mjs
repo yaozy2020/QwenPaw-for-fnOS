@@ -34,6 +34,25 @@ test("readCsrfToken rejects duplicated CSRF cookie names", () => {
   assert.equal(readCsrfToken("qwenpaw_csrf=first; qwenpaw_csrf=second"), "");
 });
 
+test("port changes request an asynchronous receipt and poll its encoded identity", async () => {
+  const calls = [];
+  const client = createApiClient({ pathname: "/app/qwenpaw/", now: () => 77,
+    cookie: () => "qwenpaw_csrf=csrf-token",
+    fetch: async (url, init) => {
+      calls.push({ url, init });
+      return jsonResponse({ seq: 9, instance: "a&b", running: true }, calls.length === 1 ? 202 : 200);
+    },
+  });
+  const { status, data } = await client.changePort(9988);
+  assert.equal(status, 202);
+  await client.settingsStatus(data.seq, data.instance);
+  assert.equal(calls[0].init.headers.get("Prefer"), "respond-async");
+  assert.equal(calls[0].init.headers.get("X-CSRF-Token"), "csrf-token");
+  assert.deepEqual(JSON.parse(calls[0].init.body), { port: 9988 });
+  assert.equal(calls[1].url, "/app/qwenpaw/api/settings/status?seq=9&instance=a%26b&_t=77");
+  assert.equal(calls[1].init.method ?? "GET", "GET");
+});
+
 test("fetchJson aborts a stalled request", async () => {
   let signal;
   const pending = fetchJson("/app/qwenpaw/api/authorized-dirs/check", { method: "POST" }, 15, async (_url, init) => {

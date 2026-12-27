@@ -4,12 +4,18 @@
 Paths: UTF-8 file, one origin-relative GET path per line (blank/# lines ignored).
 Headers: existing external JSON object of HTTP header names and string values.
 Count mode runs requests per round; duration mode repeats batches until its deadline,
-with requests as the minimum total. Interval is the minimum batch start spacing and
-proc sampling interval. All redirects are rejected, including same-origin redirects.
+with requests as the minimum total unless --min-requests overrides it. Interval is the
+minimum batch start spacing and proc sampling interval. All redirects are rejected,
+including same-origin redirects.
 Static bodies may be capped; --expect-json requires complete identity/gzip JSON.
 Issuing stops at the deadline; in-flight requests drain within request-timeout.
+--connection-mode close (default) opens one connection per request; keep-alive reuses one
+connection per worker thread and reconnects at most once per request, and only when a
+reused connection fails before any response byte arrives. Business failures are never
+retried and never counted as reconnects.
 Limits: clients<=128, requests<=1e6/batch, duration<=604800s, timeouts<=60s,
-body<=64MiB; latency percentiles use a bounded 1ms histogram (overflow 60001ms).
+body<=64MiB; latency percentiles use a bounded 0.1ms histogram (overflow 60000.1ms).
+summary also reports effective_rps_cap (requests/interval) and throughput_capped.
 """
 import argparse
 from collections import Counter
@@ -31,6 +37,37 @@ import zlib
 from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
+
+LATENCY_UNIT_MS = 0.1
+LATENCY_OVERFLOW_TENTHS = 600001
+
+# Keep-alive connections are pooled per worker thread and closed when a run finishes.
+_KEEPALIVE_LOCK = threading.Lock()
+_KEEPALIVE_POOL = {}
+
+def latency_bucket(latency_ms):
+    return min(LATENCY_OVERFLOW_TENTHS, max(1, math.ceil(latency_ms / LATENCY_UNIT_MS)))
+
+def close_connection(connection):
+    try:
+        connection.close()
+    except (OSError, http.client.HTTPException):
+        pass
+
+def keepalive_take(address):
+    with _KEEPALIVE_LOCK:
+        return _KEEPALIVE_POOL.pop((threading.get_ident(), address[0], address[1], address[2]), None)
+
+def keepalive_put(address, connection, raw):
+    with _KEEPALIVE_LOCK:
+        _KEEPALIVE_POOL[(threading.get_ident(), address[0], address[1], address[2])] = (connection, raw)
+
+def keepalive_close_all():
+    with _KEEPALIVE_LOCK:
+        entries = list(_KEEPALIVE_POOL.values())
+        _KEEPALIVE_POOL.clear()
+    for connection, _raw in entries:
+        close_connection(connection)
 
 def external(path):
     resolved = Path(path).resolve()
@@ -106,8 +143,8 @@ def headers_file(path):
     return headers
 
 class DeadlineReader(io.RawIOBase):
-    def __init__(self, sock, deadline, timeout):
-        self.sock, self.deadline, self.timeout = sock, deadline, timeout
+    def __init__(self, sock, deadline, timeout, owner=None):
+        self.sock, self.deadline, self.timeout, self.owner = sock, deadline, timeout, owner
         self.raw = sock.makefile("rb", buffering=0)
 
     def readable(self):
@@ -122,17 +159,21 @@ class DeadlineReader(io.RawIOBase):
         if remaining <= 0:
             raise TimeoutError()
         self.sock.settimeout(min(self.timeout, remaining))
-        return self.raw.readinto(buffer)
+        count = self.raw.readinto(buffer)
+        if count and self.owner is not None:
+            self.owner.bytes_read += count
+        return count
 
 class DeadlineSocket:
     def __init__(self, sock, deadline, timeout):
         self.sock, self.deadline, self.timeout = sock, deadline, timeout
+        self.bytes_read = 0
 
     def __getattr__(self, name):
         return getattr(self.sock, name)
 
     def makefile(self, *_args, **_kwargs):
-        return io.BufferedReader(DeadlineReader(self.sock, self.deadline, self.timeout))
+        return io.BufferedReader(DeadlineReader(self.sock, self.deadline, self.timeout, self))
 
     def sendall(self, data):
         self.sock.settimeout(min(self.timeout, max(0.000001, self.deadline - time.perf_counter())))
@@ -151,70 +192,108 @@ def cache_summary(value):
             directives.append("other")
     return ",".join(sorted(set(directives))) or "absent"
 
+def open_connection(address, args, end):
+    kind = http.client.HTTPSConnection if address[0] == "https" else http.client.HTTPConnection
+    connection = kind(address[1], address[2], timeout=min(args.connect_timeout, max(0.000001, end - time.perf_counter())))
+    def connect_numeric(_address, timeout, *_args):
+        connect_end, last = min(end, time.perf_counter() + timeout), None
+        for family, socktype, protocol, _canonname, sockaddr in address[5]:
+            sock = socket.socket(family, socktype, protocol)
+            try:
+                remaining = connect_end - time.perf_counter()
+                if remaining <= 0:
+                    raise TimeoutError()
+                sock.settimeout(remaining)
+                sock.connect(sockaddr)
+                sock.settimeout(min(args.read_timeout, max(.000001, end - time.perf_counter())))
+                return sock
+            except OSError as exc:
+                sock.close()
+                last = exc
+        raise last or OSError()
+    connection._create_connection = connect_numeric
+    connection.connect()
+    return connection
+
+def request_once(connection, path, headers, args, end, result):
+    """Send one request on an open connection; True means the connection stays reusable."""
+    connection.request("GET", path, headers={**headers, "Connection": "close" if args.connection_mode == "close" else "keep-alive"})
+    with connection.getresponse() as response:
+        result["status"] = response.status
+        encoding = (response.getheader("Content-Encoding") or "absent").lower().strip()
+        result["content_encoding"] = encoding if encoding in {"absent", "identity", "gzip", "br", "deflate"} else "other"
+        result["cache_control"] = cache_summary(response.getheader("Cache-Control") or "")
+        if response.status in (301, 302, 303, 307, 308):
+            result["error"] = "redirect_refused"
+        elif response.status not in args.expect_status:
+            result["error"] = "http_status"
+        chunks, clean = [], False
+        while result["transfer_bytes"] <= args.max_body_bytes:
+            chunk = response.read1(min(65536, args.max_body_bytes + 1 - result["transfer_bytes"]))
+            if not chunk:
+                clean = True
+                break
+            result["transfer_bytes"] += len(chunk)
+            if args.expect_json:
+                chunks.append(chunk)
+        result["capped"] = result["transfer_bytes"] > args.max_body_bytes
+        if not result["capped"] and response.length not in (None, 0):
+            result["error"] = result["error"] or "incomplete_body"
+        if args.expect_json and not result["error"]:
+            if result["capped"]:
+                raise ValueError()
+            body = b"".join(chunks)
+            if encoding == "gzip":
+                with gzip.GzipFile(fileobj=io.BytesIO(body)) as zipped:
+                    body = zipped.read(args.max_body_bytes + 1)
+            if encoding not in ("absent", "identity", "gzip") or len(body) > args.max_body_bytes:
+                raise ValueError()
+            json.loads(body, parse_constant=lambda _value: (_ for _ in ()).throw(ValueError()))
+        if time.perf_counter() > end:
+            raise TimeoutError()
+        # Only a fully read body on a connection the server keeps open may be reused. An
+        # incomplete body reaches EOF with bytes still expected, so that socket is unusable.
+        return (clean and not result["capped"] and not response.will_close
+                and result["error"] in (None, "http_status", "redirect_refused"))
+
 def fetch(address, path, headers, args, deadline):
     started = time.perf_counter()
     result = dict(status=None, error=None, transfer_bytes=0, capped=False,
-                  content_encoding="absent", cache_control="absent")
+                  content_encoding="absent", cache_control="absent", reconnects=0)
     end = min(deadline, started + args.request_timeout)
+    keep_alive = args.connection_mode == "keep-alive"
     connection = None
     try:
         if end <= started:
             raise TimeoutError()
-        kind = http.client.HTTPSConnection if address[0] == "https" else http.client.HTTPConnection
-        connection = kind(address[1], address[2], timeout=min(args.connect_timeout, end - started))
-        def connect_numeric(_address, timeout, *_args):
-            connect_end, last = min(end, time.perf_counter() + timeout), None
-            for family, socktype, protocol, _canonname, sockaddr in address[5]:
-                sock = socket.socket(family, socktype, protocol)
-                try:
-                    remaining = connect_end - time.perf_counter()
-                    if remaining <= 0:
-                        raise TimeoutError()
-                    sock.settimeout(remaining)
-                    sock.connect(sockaddr)
-                    sock.settimeout(min(args.read_timeout, max(.000001, end - time.perf_counter())))
-                    return sock
-                except OSError as exc:
-                    sock.close()
-                    last = exc
-            raise last or OSError()
-        connection._create_connection = connect_numeric
-        connection.connect()
-        connection.sock.settimeout(min(args.read_timeout, max(0.000001, end - time.perf_counter())))
-        connection.sock = DeadlineSocket(connection.sock, end, args.read_timeout)
-        connection.request("GET", path, headers={**headers, "Connection": "close"})
-        with connection.getresponse() as response:
-            result["status"] = response.status
-            encoding = (response.getheader("Content-Encoding") or "absent").lower().strip()
-            result["content_encoding"] = encoding if encoding in {"absent", "identity", "gzip", "br", "deflate"} else "other"
-            result["cache_control"] = cache_summary(response.getheader("Cache-Control") or "")
-            if response.status in (301, 302, 303, 307, 308):
-                result["error"] = "redirect_refused"
-            elif response.status not in args.expect_status:
-                result["error"] = "http_status"
-            chunks = []
-            while result["transfer_bytes"] <= args.max_body_bytes:
-                chunk = response.read1(min(65536, args.max_body_bytes + 1 - result["transfer_bytes"]))
-                if not chunk:
-                    break
-                result["transfer_bytes"] += len(chunk)
-                if args.expect_json:
-                    chunks.append(chunk)
-            result["capped"] = result["transfer_bytes"] > args.max_body_bytes
-            if not result["capped"] and response.length not in (None, 0):
-                result["error"] = result["error"] or "incomplete_body"
-            if args.expect_json and not result["error"]:
-                if result["capped"]:
-                    raise ValueError()
-                body = b"".join(chunks)
-                if encoding == "gzip":
-                    with gzip.GzipFile(fileobj=io.BytesIO(body)) as zipped:
-                        body = zipped.read(args.max_body_bytes + 1)
-                if encoding not in ("absent", "identity", "gzip") or len(body) > args.max_body_bytes:
-                    raise ValueError()
-                json.loads(body, parse_constant=lambda _value: (_ for _ in ()).throw(ValueError()))
-            if time.perf_counter() > end:
-                raise TimeoutError()
+        entry = keepalive_take(address) if keep_alive else None
+        retried = False
+        while True:
+            if entry is None:
+                connection = open_connection(address, args, end)
+                raw, reused = connection.sock, False
+            else:
+                connection, raw = entry
+                reused = True
+            raw.settimeout(min(args.read_timeout, max(0.000001, end - time.perf_counter())))
+            wrapper = DeadlineSocket(raw, end, args.read_timeout)
+            connection.sock = wrapper
+            try:
+                reusable = request_once(connection, path, headers, args, end, result)
+            except (OSError, http.client.HTTPException):
+                # Only a reused connection that failed before any response byte may reconnect,
+                # and at most once per request. Business failures never reach this branch.
+                if not (reused and not retried and wrapper.bytes_read == 0):
+                    raise
+                retried = True
+                result["reconnects"] += 1
+                close_connection(connection)
+                connection, entry = None, None
+                continue
+            if keep_alive and reusable:
+                keepalive_put(address, connection, raw)
+                connection = None
+            break
     except TimeoutError:
         result["error"] = result["error"] or "timeout"
     except (ValueError, UnicodeError, RecursionError, EOFError, gzip.BadGzipFile, zlib.error):
@@ -222,8 +301,8 @@ def fetch(address, path, headers, args, deadline):
     except (OSError, http.client.HTTPException):
         result["error"] = result["error"] or "transport"
     finally:
-        if connection:
-            connection.close()
+        if connection is not None:
+            close_connection(connection)
     result["latency_ms"] = (time.perf_counter() - started) * 1000
     return result
 
@@ -270,7 +349,8 @@ def add(stats, item):
     stats["failed"] += bool(item["error"])
     stats["transfer_bytes"] += item["transfer_bytes"]
     stats["capped_responses"] += item["capped"]
-    stats["latency_ms"][min(60001, math.ceil(item["latency_ms"]))] += 1
+    stats["reconnects"] += item.get("reconnects", 0)
+    stats["latency_ms"][latency_bucket(item["latency_ms"])] += 1
     for key, value in (("errors", item["error"]), ("statuses", str(item["status"])),
                        ("content_encoding", item["content_encoding"]), ("cache_control", item["cache_control"])):
         if value is not None:
@@ -282,10 +362,11 @@ def summary(stats, wall):
         cumulative += count
         for percentile in (50, 95, 99):
             if cumulative >= math.ceil(stats["completed"] * percentile / 100):
-                percentiles.setdefault(f"p{percentile}_ms", value)
+                percentiles.setdefault(f"p{percentile}_ms", round(value * LATENCY_UNIT_MS, 1))
     return {**{k: v for k, v in stats.items() if k != "latency_ms"}, **percentiles,
             "wall_seconds": wall, "requests_per_second": stats["completed"] / wall if wall else 0,
-            "latency_resolution_ms": 1, "latency_overflow_ms": 60001,
+            "latency_resolution_ms": LATENCY_UNIT_MS,
+            "latency_overflow_ms": round(LATENCY_OVERFLOW_TENTHS * LATENCY_UNIT_MS, 1),
             "transfer_note": "encoded body bytes read, excludes headers; capped responses are lower bounds"}
 
 def benchmark(args, sampler=None):
@@ -300,12 +381,12 @@ def benchmark(args, sampler=None):
         raise ValueError("unsupported baseline report")
     config = {k: getattr(args, k) for k in ("clients", "requests", "rounds", "duration", "interval",
               "connect_timeout", "read_timeout", "request_timeout", "max_body_bytes", "expect_json", "expect_status",
-              "max_p95_ms", "max_p99_ms")}
+              "max_p95_ms", "max_p99_ms", "connection_mode", "min_requests")}
     config.update(path_count=len(address[4]), paths_sha256=hashlib.sha256("\n".join(address[4]).encode()).hexdigest(),
                   headers_supplied=bool(headers))
     report = dict(schema_version=1, passed=False, target_origin=address[3], config=config,
                   preflight={"completed": 0, "failed": 0, "errors": Counter()}, failures=[], server_process=None)
-    stats = dict(completed=0, failed=0, transfer_bytes=0, capped_responses=0,
+    stats = dict(completed=0, failed=0, transfer_bytes=0, capped_responses=0, reconnects=0,
                  **{k: Counter() for k in ("latency_ms", "errors", "statuses", "content_encoding", "cache_control")})
     started, client_started, trace, stage = time.perf_counter(), time.process_time(), [], "preflight"
     try:
@@ -354,8 +435,13 @@ def benchmark(args, sampler=None):
         report["failures"].append(stage + "_failed")
         if isinstance(exc, ValueError) and str(exc) == "process identity changed":
             report["failures"].append("process_identity_changed")
+    finally:
+        keepalive_close_all()
     wall = time.perf_counter() - started
     report["summary"] = summary(stats, wall)
+    cap = args.requests / args.interval
+    report["summary"]["effective_rps_cap"] = cap
+    report["summary"]["throughput_capped"] = bool(report["summary"]["requests_per_second"] >= 0.9 * cap)
     report["client_cpu_seconds"] = time.process_time() - client_started
     report["client_cpu_note"] = "benchmark process only; not server CPU (in-process fixtures may share it)"
     if sampler and len(trace) >= 2:
@@ -370,7 +456,7 @@ def benchmark(args, sampler=None):
                 cpu_percent_one_core=100 * ticks / sampler.ticks / elapsed, wall_seconds=elapsed,
                 rchar_delta=last["rchar"] - first["rchar"], rchar_note="logical bytes read, not physical disk IO",
                 samples=[{**point, "at_seconds": point["at_seconds"] - first["at_seconds"]} for point in trace])
-    minimum = args.requests * (args.rounds if args.duration is None else 1)
+    minimum = args.min_requests if args.min_requests is not None else args.requests * (args.rounds if args.duration is None else 1)
     for condition, failure in ((not stats["completed"], "zero_samples"), (stats["completed"] < minimum, "requests_not_reached"),
             (stats["failed"] > 0, "request_failures"), (report["summary"].get("p95_ms", 0) > args.max_p95_ms, "p95_budget"),
             (report["summary"].get("p99_ms", 0) > args.max_p99_ms, "p99_budget")):
@@ -407,11 +493,16 @@ def arguments(argv=None):
             ("max-body-bytes", 8 * 1024 * 1024, int), ("max-p95-ms", 500., float), ("max-p99-ms", 1000., float)):
         parser.add_argument("--" + flag, type=kind, default=default)
     parser.add_argument("--pid", type=int, help="same-host Linux PID; exact starttime/executable identity required")
+    parser.add_argument("--connection-mode", choices=("close", "keep-alive"), default="close",
+                        help="close opens one connection per request; keep-alive reuses one per worker thread")
+    parser.add_argument("--min-requests", type=int,
+                        help="minimum completed requests; default requests*rounds in count mode, requests in duration mode")
     args = parser.parse_args(argv)
     args.expect_status = args.expect_status or [200]
     limits = {"clients": 128, "requests": 1000000, "rounds": 100000, "duration": 604800,
               "interval": 60, "connect_timeout": 60, "read_timeout": 60, "request_timeout": 60,
-              "max_body_bytes": 64 * 1024 * 1024, "max_p95_ms": 60000, "max_p99_ms": 60000, "pid": 2 ** 31 - 1}
+              "max_body_bytes": 64 * 1024 * 1024, "max_p95_ms": 60000, "max_p99_ms": 60000, "pid": 2 ** 31 - 1,
+              "min_requests": 1000000}
     if any(getattr(args, key) is not None and (not math.isfinite(getattr(args, key)) or not 0 < getattr(args, key) <= limit)
            for key, limit in limits.items()) or any(not 100 <= status <= 599 for status in args.expect_status):
         parser.error("numeric options must be positive, finite and within documented bounds")

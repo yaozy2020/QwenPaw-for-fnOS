@@ -15,8 +15,20 @@ const sectionLabelKeys: Record<Section, MessageKey> = {
   logs: 'nav.logs',
 };
 
+// 底栏标签用短文案：窄屏下长标签会折行，标题仍用完整文案。
+const sectionNavLabelKeys: Record<Section, MessageKey> = {
+  overview: 'nav.overview',
+  configuration: 'nav.configuration',
+  authorization: 'nav.authorizationShort',
+  logs: 'nav.logs',
+};
+
 export function sectionLabel(id: Section): string {
   return t(sectionLabelKeys[id]);
+}
+
+export function sectionNavLabel(id: Section): string {
+  return t(sectionNavLabelKeys[id]);
 }
 
 function isView(value: unknown): value is ConsoleView {

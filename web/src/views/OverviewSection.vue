@@ -62,6 +62,7 @@ async function refreshDashboard() {
     </div>
     <button type="button" id="overviewRunningInstall" class="btn-outline" :hidden="!status.busyInstall || panel.progress.view.open" aria-haspopup="dialog" @click="panel.progress.attachRunning()">{{ t('overview.runningInstall') }}</button>
     <div class="card-actions service-actions" :hidden="!usable">
+      <a v-if="status.data?.installed && status.data?.running && status.data.startup !== 'starting' && status.reachable" class="btn-primary btn-sm overview-web-cta" href="/app/qwenpaw/web/" @click="panel.openConsole">{{ t('overview.openChat') }}</a>
       <button class="btn-primary btn-sm" id="btnStartService" :disabled="!!panel.service.view.pending" @click="panel.service.control('start')" :hidden="!!status.data?.running">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v16l14-8z"/></svg>{{ t('overview.startService') }}
       </button>

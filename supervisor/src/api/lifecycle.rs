@@ -36,7 +36,8 @@ pub(super) async fn start(
             "QwenPaw 内核尚未安装,请在「版本更新」中选择版本安装",
         );
     }
-    let res = tokio::task::spawn_blocking(move || kernel.spawn())
+    let events = state.events.clone();
+    let res = tokio::task::spawn_blocking(move || kernel.spawn_observed(events))
         .await
         .unwrap_or_else(|e| Err(e.to_string()));
     match res {
@@ -95,7 +96,8 @@ pub(super) async fn restart(
         return err_json(StatusCode::INTERNAL_SERVER_ERROR, &error);
     }
     let kernel = Arc::clone(&state.kernel);
-    let res = tokio::task::spawn_blocking(move || kernel.spawn())
+    let events = state.events.clone();
+    let res = tokio::task::spawn_blocking(move || kernel.spawn_observed(events))
         .await
         .unwrap_or_else(|e| Err(e.to_string()));
     match res {

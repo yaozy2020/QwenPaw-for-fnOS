@@ -1884,6 +1884,60 @@ def case_explicit_fixed_kernel_port_survives_and_occupied_falls_back(parent, has
                         f"occupied fallback missing in {log_name}: {log_text[-2000:]}")
 
 
+def case_upgrade_ignores_injected_install_wizard_port_and_log_level(parent, hashes):
+    with Fixture(parent, "upgrade-injected-wizard-pref", hashes) as fixture:
+        fixture.pin.unlink(missing_ok=True)
+        fixed = free_non_ephemeral_port((fixture.supervisor_port, fixture.service_port))
+        (fixture.var / "service_port").write_text(f"{fixed}\n")
+        (fixture.var / "service_port").chmod(0o600)
+        (fixture.var / "service_port_mode").write_text(f"fixed:{fixed}\n")
+        (fixture.var / "service_port_mode").chmod(0o600)
+        (fixture.var / "qwenpaw-log-level").write_text("trace\n")
+        (fixture.var / "qwenpaw-log-level").chmod(0o600)
+        tsinghua = "https://pypi.tuna.tsinghua.edu.cn/simple\n"
+        (fixture.var / "pip-mirror").write_text(tsinghua)
+        fixture.stage_installed_helper()
+
+        # Real fnOS captures on UPGRADE callbacks: platform injects persisted app_env install-wizard values.
+        injected = {
+            "TRIM_APP_STATUS": "UPGRADE",
+            "wizard_port": "0",
+            "wizard_log_level": "info",
+            "wizard_pypi_mirror": "aliyun",
+            "wizard_project_dir": "",
+        }
+        code, output = fixture.callback("install", **injected)
+        require(code == 0, f"UPGRADE install callback failed: {output[-1500:]}")
+
+        def assert_preferences_kept(stage):
+            port = (fixture.var / "service_port").read_text()
+            mode = (fixture.var / "service_port_mode").read_text()
+            level = (fixture.var / "qwenpaw-log-level").read_text()
+            require(port == f"{fixed}\n" and mode == f"fixed:{fixed}\n" and level == "trace\n",
+                    f"{stage} overwrote stored kernel port/log preference from injected wizard env: "
+                    f"port={port!r} mode={mode!r} level={level!r}")
+            require((fixture.var / "pip-mirror").read_text() == tsinghua,
+                    f"{stage} changed selected download mirror from injected wizard_pypi_mirror")
+
+        assert_preferences_kept("install callback during UPGRADE")
+        code, output = fixture.callback("upgrade", **injected)
+        require(code == 0, f"upgrade callback failed: {output[-1500:]}")
+        assert_preferences_kept("upgrade callback")
+        fixture.manager_identity()
+        require(not fixture.pin.exists() and not fixture.venv.exists(),
+                "empty shell upgrade created a pin or venv while applying settings")
+
+    with Fixture(parent, "fresh-install-explicit-wizard-pref", hashes) as fixture:
+        fresh_port = free_non_ephemeral_port((fixture.supervisor_port, fixture.service_port))
+        code, output = fixture.callback(
+            "install", TRIM_APP_STATUS="INSTALL", wizard_port=str(fresh_port), wizard_log_level="warning"
+        )
+        require(code == 0, f"fresh INSTALL callback failed: {output[-1500:]}")
+        require((fixture.var / "service_port").read_text() == f"{fresh_port}\n"
+                and (fixture.var / "qwenpaw-log-level").read_text() == "warning\n",
+                "fresh install wizard explicit port/log level was not applied")
+
+
 def case_invalid_supervisor_port_fails_closed_and_zero_is_dynamic(parent, hashes):
     for bad in ("80", "1023", "abc", "70000", "-5"):
         with Fixture(parent, f"invalid-sup-port-{bad}", hashes) as fixture:
@@ -2782,6 +2836,8 @@ def main():
                  lambda: case_legacy_18091_preference_self_heals_and_config_init_clean(parent, hashes), failures)
         run_case("explicit fixed kernel preference survives missing wizard_port and occupied fallback is disclosed",
                  lambda: case_explicit_fixed_kernel_port_survives_and_occupied_falls_back(parent, hashes), failures)
+        run_case("upgrade ignores injected install-wizard port/log level while fresh install wizard applies them",
+                 lambda: case_upgrade_ignores_injected_install_wizard_port_and_log_level(parent, hashes), failures)
         run_case("occupied kernel port uses and reports a dynamic loopback port",
                  lambda: case_kernel_port_conflict_uses_actual_dynamic_port(parent, hashes), failures)
         run_case("automatic kernel port uses and reports an actual loopback port",

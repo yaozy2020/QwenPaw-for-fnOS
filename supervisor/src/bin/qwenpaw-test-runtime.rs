@@ -498,7 +498,8 @@ fn serve_kernel(args: &[OsString]) -> io::Result<()> {
     start_test_process_tree()?;
     if control.join("pause-kernel").exists() {
         fs::write(control.join("kernel-paused"), "")?;
-        thread::sleep(Duration::from_secs(60));
+        // Hold beyond the 60s health deadline so a paused fixture cannot race rollback.
+        thread::sleep(Duration::from_secs(90));
     }
     if fs::read_to_string(control.join("fail-port"))
         .map(|failed_port| failed_port.trim() == port.to_string())

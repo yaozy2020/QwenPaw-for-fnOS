@@ -372,6 +372,86 @@ pub(super) async fn settings(
     settings_request(state, req, false).await
 }
 
+// Only the latest explicitly asynchronous operation is retained. A receipt is
+// scoped to this supervisor and can never confirm a different transaction.
+#[derive(Default)]
+pub struct SettingsJob {
+    seq: u64,
+    result: Option<serde_json::Value>,
+}
+
+pub(super) async fn settings_status(
+    State(state): State<AppState>,
+    req: Request<axum::body::Body>,
+) -> axum::response::Response {
+    if !check_token(&state.token, &req) {
+        return err_json(StatusCode::UNAUTHORIZED, "invalid token");
+    }
+    let job = state.settings_job.lock().unwrap_or_else(|e| e.into_inner());
+    let instance = super::instance_id();
+    let mut seq = None;
+    let mut owner = None;
+    for part in req.uri().query().unwrap_or_default().split('&') {
+        match part.split_once('=') {
+            Some(("seq", value)) if seq.is_none() => seq = Some(value),
+            Some(("instance", value)) if owner.is_none() => owner = Some(value),
+            Some(("seq" | "instance", _)) => {
+                return err_json(StatusCode::BAD_REQUEST, "重复的配置任务标识")
+            }
+            _ => (),
+        }
+    }
+    if job.seq == 0
+        || seq.and_then(|s| s.parse::<u64>().ok()) != Some(job.seq)
+        || owner != Some(instance)
+    {
+        return err_json(StatusCode::NOT_FOUND, "配置任务身份不匹配");
+    }
+    let mut data = job
+        .result
+        .clone()
+        .unwrap_or_else(|| json!({"running":true}));
+    data["seq"] = json!(job.seq);
+    data["instance"] = json!(instance);
+    Json(data).into_response()
+}
+
+fn accept_settings(
+    state: AppState,
+    patch: crate::runtime_settings::SettingsPatch,
+    guard: super::OperationGuard,
+) -> axum::response::Response {
+    let seq = {
+        let mut job = state.settings_job.lock().unwrap_or_else(|e| e.into_inner());
+        job.seq += 1;
+        job.result = None;
+        job.seq
+    };
+    tokio::spawn(async move {
+        // The observer owns the gate even if the browser disconnects or the worker panics.
+        let worker = state.clone();
+        let result = tokio::spawn(async move { worker.apply_runtime_settings(patch).await }).await;
+        let data = match result {
+            Ok(Ok(message)) => json!({"running":false,"success":true,"message":message,
+                "port":state.kernel.port(),"log_level":state.kernel.log_level()}),
+            Ok(Err(error)) => json!({"running":false,"success":false,"message":error.to_string(),
+                "code":super::management_error_code(&error)}),
+            Err(_) => {
+                state.install.block_recovery("配置任务异常退出".into());
+                json!({"running":false,"success":false,"message":"配置任务异常退出，请检查恢复状态"})
+            }
+        };
+        let mut job = state.settings_job.lock().unwrap_or_else(|e| e.into_inner());
+        job.result = Some(data);
+        drop(guard);
+    });
+    (
+        StatusCode::ACCEPTED,
+        Json(json!({"seq":seq,"instance":super::instance_id(),"running":true})),
+    )
+        .into_response()
+}
+
 async fn settings_request(
     state: AppState,
     req: Request<axum::body::Body>,
@@ -384,6 +464,10 @@ async fn settings_request(
         Ok(guard) => guard,
         Err(response) => return *response,
     };
+    let asynchronous = req
+        .headers()
+        .get("prefer")
+        .is_some_and(|v| v == "respond-async");
     let body = match axum::body::to_bytes(req.into_body(), 4 * 1024).await {
         Ok(body) => body,
         Err(e) => return err_json(StatusCode::BAD_REQUEST, &e.to_string()),
@@ -423,6 +507,12 @@ async fn settings_request(
             Err(e) => return err_json(StatusCode::BAD_REQUEST, &e.to_string()),
         }
     };
+    if asynchronous {
+        if let Err(error) = patch.validate(state.supervisor_port) {
+            return management_error_response(error);
+        }
+        return accept_settings(state, patch, _operation);
+    }
     match state.apply_runtime_settings(patch).await {
         Ok(message) => Json(json!({"ok": true, "success": true, "message": message,
             "port": state.kernel.port(), "log_level": state.kernel.log_level()}))
@@ -582,6 +672,189 @@ mod tests {
         .await;
         assert_eq!(response.status(), StatusCode::OK);
         assert!(events.has_changed().unwrap());
+    }
+
+    // The actual child owns the HTTP listener and stays alive until the supervisor stops it.
+    const SLOW_KERNEL: &str = r#"
+import time, socket, sys, pathlib
+root = pathlib.Path.cwd().parent
+port = int(sys.argv[sys.argv.index('--port')+1])
+(root/'child').write_text(str(port))
+if (root/'fail-new').exists() and 'debug' in sys.argv: sys.exit(3)
+time.sleep(float((root/'delay').read_text()))
+with socket.socket() as s:
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind(('127.0.0.1', port))
+    s.listen()
+    while True:
+        c,_ = s.accept()
+        with c:
+            c.settimeout(2)
+            if c.recv(4096).startswith(b'GET /api/version '):
+                c.sendall(b'HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{"version":"2.3.0"}')
+"#;
+
+    fn cold_fixture(name: &str, delay: &str) -> (TestDir, AppState, KernelGuard) {
+        let dir = TestDir::new(name);
+        let state = dir.state(0);
+        let guard = KernelGuard(state.kernel.clone());
+        // Use a real interpreter and -m invocation so /proc rediscovery can verify argv.
+        let bin = dir.0.join("home/venv/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::os::unix::fs::symlink("/usr/bin/python3", bin.join("python3")).unwrap();
+        std::fs::write(dir.0.join("share/qwenpaw.py"), SLOW_KERNEL).unwrap();
+        let dist = dir.0.join("share/qwenpaw-2.3.0.dist-info");
+        std::fs::create_dir(&dist).unwrap();
+        std::fs::write(dist.join("METADATA"), "Name: qwenpaw\nVersion: 2.3.0\n").unwrap();
+        std::fs::write(dir.0.join("delay"), delay).unwrap();
+        std::fs::write(dir.0.join("var/qwenpaw-log-level"), "info\n").unwrap();
+        std::fs::write(
+            &state.ui_config_file,
+            r#"{".url":{"qwenpaw.main":{},"qwenpaw.console":{}}}"#,
+        )
+        .unwrap();
+        (dir, state, guard)
+    }
+
+    async fn cold_request(
+        router: &axum::Router,
+        uri: &str,
+        body: Option<&str>,
+        token: &str,
+    ) -> (StatusCode, serde_json::Value) {
+        use tower::ServiceExt;
+        let request = Request::builder()
+            .method(if body.is_some() { "POST" } else { "GET" })
+            .uri(uri)
+            .header("X-Supervisor-Token", token)
+            .header("Prefer", "respond-async")
+            .body(axum::body::Body::from(body.unwrap_or_default().to_owned()))
+            .unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 65536)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    async fn cold_transaction(rollback: bool, shutdown: bool) {
+        let (dir, state, _guard) =
+            cold_fixture("slow-settings", if shutdown { "90" } else { "11" });
+        if rollback {
+            std::fs::write(dir.0.join("fail-new"), "").unwrap();
+        }
+        let router = crate::api::build_router(state.clone());
+        let body = Some(r#"{"port":0,"log_level":"debug"}"#);
+        let now = std::time::Instant::now();
+        let (code, receipt) = cold_request(&router, "/settings", body, &state.token).await;
+        assert_eq!(code, StatusCode::ACCEPTED, "{receipt}");
+        assert!(receipt.get("success").is_none());
+        let uri = format!(
+            "/settings/status?seq={}&instance={}",
+            receipt["seq"],
+            receipt["instance"].as_str().unwrap()
+        );
+        assert_eq!(
+            cold_request(&router, &uri, None, "wrong").await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            cold_request(&router, &format!("{uri}x"), None, &state.token)
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            cold_request(&router, "/settings", body, &state.token)
+                .await
+                .0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            cold_request(&router, &uri, None, &state.token).await.1["running"],
+            true
+        );
+        if shutdown {
+            while !dir.0.join("child").exists() {
+                assert!(now.elapsed() < Duration::from_secs(15));
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            state.kernel.prevent_start();
+        }
+        let wait = std::time::Instant::now();
+        loop {
+            let (status, data) = cold_request(&router, &uri, None, &state.token).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(data["instance"], receipt["instance"]);
+            assert_eq!(data["seq"], receipt["seq"]);
+            if data["running"] == false {
+                assert_eq!(data["success"], !rollback && !shutdown, "{data}");
+                if rollback {
+                    assert!(
+                        data["message"].as_str().unwrap().contains("已恢复原配置"),
+                        "{data}"
+                    );
+                }
+                break;
+            }
+            assert!(wait.elapsed() < Duration::from_secs(if shutdown { 8 } else { 55 }));
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(state.core.begin_operation().is_ok());
+        assert!(!dir.0.join("var/settings-transaction.json").exists());
+        let level = if shutdown || rollback {
+            "info"
+        } else {
+            "debug"
+        };
+        assert_eq!(state.kernel.log_level(), level);
+        assert_eq!(
+            std::fs::read_to_string(dir.0.join("var/qwenpaw-log-level"))
+                .unwrap()
+                .trim(),
+            level
+        );
+        if shutdown {
+            assert!(!state.kernel.status_now().running);
+        } else {
+            assert!(now.elapsed() >= Duration::from_secs(11));
+            assert_eq!(
+                std::fs::read_to_string(dir.0.join("child")).unwrap(),
+                state.kernel.port().to_string()
+            );
+            assert!(state.kernel.status_now().running);
+        }
+    }
+
+    #[tokio::test]
+    async fn slow_start_settings_commit() {
+        cold_transaction(false, false).await;
+    }
+    #[tokio::test]
+    async fn slow_start_settings_rollback() {
+        cold_transaction(true, false).await;
+    }
+    #[tokio::test]
+    async fn slow_start_settings_shutdown() {
+        cold_transaction(false, true).await;
+    }
+
+    #[tokio::test]
+    async fn slow_start_observer_follows_only_current_process() {
+        let (dir, state, _guard) = cold_fixture("slow-observed", "90");
+        let previous = state.kernel.spawn_observed(state.events.clone()).unwrap();
+        assert_eq!(state.kernel.startup_for(previous), Some("starting"));
+        state.kernel.stop().await;
+        std::fs::write(dir.0.join("delay"), "1").unwrap();
+        let current = state.kernel.spawn_observed(state.events.clone()).unwrap();
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        while state.kernel.startup_for(current) == Some("starting") {
+            assert!(std::time::Instant::now() < end);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(state.kernel.startup_for(current), Some("ready"));
+        assert_eq!(state.kernel.startup_for(previous), None);
     }
 
     #[tokio::test]

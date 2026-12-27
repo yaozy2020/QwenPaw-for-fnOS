@@ -54,6 +54,7 @@ pub struct AppState {
     pub auth_cache: Arc<AuthCache>,
     pub auth_gate_client: Arc<tokio::sync::OnceCell<reqwest::Client>>,
     pub metrics: metrics::MetricsFeed,
+    pub settings_job: Arc<std::sync::Mutex<settings::SettingsJob>>,
     pub web_proxy: Option<Arc<crate::gateway::WebProxyManager>>,
 }
 
@@ -117,6 +118,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/entry-login/migrate", post(settings::entry_migrate))
         .route("/settings", post(settings))
+        .route("/settings/status", get(settings::settings_status))
         .route(
             "/authorized-dirs/available",
             get(authorized_dirs::available),

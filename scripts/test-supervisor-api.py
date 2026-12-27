@@ -839,7 +839,10 @@ def test_disconnected_settings_finishes_rollback(fixture):
     time.sleep(0.1)
     assert fixture.request("/mirror", {"mirror": ""})[0] == 409, "disconnect released the operation lock"
     pause.unlink()
-    wait_for(lambda: not journal.exists(), timeout=25)
+    # A disconnected caller must keep the gate even beyond the old readiness window.
+    time.sleep(25)
+    assert journal.exists() and fixture.request("/mirror", {"mirror": ""})[0] == 409
+    wait_for(lambda: not journal.exists(), timeout=55)
     assert [path.read_bytes() for path in files] == original
     wait_for(lambda: fixture.request("/mirror", {"mirror": ""})[0] == 200)
     assert not fixture.request("/kernel/install-status")[1]["recovery_required"]

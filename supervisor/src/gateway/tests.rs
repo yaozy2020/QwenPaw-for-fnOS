@@ -419,6 +419,7 @@ const WRITE_ROUTES: &[&str] = &[
 const READ_ROUTES: &[&str] = &[
     "authorized-dirs/available",
     "port/check",
+    "settings/status",
     "status",
     "events",
     "logs",
@@ -515,6 +516,77 @@ fn csrf_headers(state: &AppState, secure: bool) -> (HeaderMap, String) {
         headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
     }
     (headers, token)
+}
+
+#[tokio::test]
+async fn gateway_port_receipt_requires_matching_instance_and_sequence() {
+    let (_dir, state, router) = fixture("gateway-port-receipt");
+    fs::write(
+        &state.ui_config_file,
+        r#"{".url":{"qwenpaw.main":{},"qwenpaw.console":{}}}"#,
+    )
+    .unwrap();
+    let (mut headers, token) = csrf_headers(&state, false);
+    headers.insert("x-csrf-token", HeaderValue::from_str(&token).unwrap());
+    headers.insert("prefer", HeaderValue::from_static("respond-async"));
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    let accepted = router
+        .clone()
+        .oneshot(request(
+            "POST",
+            &format!("{PREFIX}/api/port"),
+            headers,
+            r#"{"port":19360}"#,
+            Some(peer()),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(accepted.status(), StatusCode::ACCEPTED);
+    let receipt: serde_json::Value =
+        serde_json::from_slice(&to_bytes(accepted.into_body(), 4096).await.unwrap()).unwrap();
+    assert_eq!(receipt["running"], true);
+    assert!(receipt.get("success").is_none());
+    let id = receipt["instance"].as_str().unwrap();
+    let seq = receipt["seq"].as_u64().unwrap();
+    let query = format!("seq={seq}&instance={id}");
+    for (params, status) in [
+        (format!("seq={seq}&instance=older"), StatusCode::NOT_FOUND),
+        (format!("seq=0&instance={id}"), StatusCode::NOT_FOUND),
+        (format!("{query}&seq={seq}"), StatusCode::BAD_REQUEST),
+        (format!("{query}&_t=1"), StatusCode::OK),
+    ] {
+        for attempt in 0..100 {
+            let result = router
+                .clone()
+                .oneshot(request(
+                    "GET",
+                    &format!("{PREFIX}/api/settings/status?{params}"),
+                    admin_headers(),
+                    Body::empty(),
+                    Some(peer()),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(result.status(), status);
+            if status != StatusCode::OK {
+                break;
+            }
+            let data: serde_json::Value =
+                serde_json::from_slice(&to_bytes(result.into_body(), 4096).await.unwrap()).unwrap();
+            assert_eq!(data["seq"], seq);
+            assert_eq!(data["instance"], id);
+            if data["running"] == false {
+                assert_eq!(data["success"], true, "{data}");
+                assert_eq!(data["port"], 19360);
+                break;
+            }
+            assert!(attempt < 99, "{data}");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
 }
 
 #[tokio::test]
@@ -4054,6 +4126,28 @@ fn kernel_health_accepts_service_ready_within_the_supplied_timeout() {
     assert!(
         healthy.is_ok(),
         "health returned after {health_elapsed:?}, before the service became ready within the 10 second timeout"
+    );
+}
+
+#[test]
+fn kernel_health_stops_waiting_when_kernel_process_exits_early() {
+    use crate::api::test_support::{install_python, KernelGuard};
+    use std::time::Instant;
+
+    let (dir, state, _) = fixture("kernel-health-early-exit");
+    install_python(&dir, &state, "import time\ntime.sleep(0.4)\n");
+    let _kernel = KernelGuard(Arc::clone(&state.kernel));
+    state.kernel.spawn().unwrap();
+    let started = Instant::now();
+    let error = state
+        .kernel
+        .wait_healthy(Duration::from_secs(15))
+        .expect_err("exited kernel must not report healthy");
+    let elapsed = started.elapsed();
+    assert!(error.contains("退出"), "{error}");
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "kernel exit must stop health wait quickly, took {elapsed:?}: {error}"
     );
 }
 

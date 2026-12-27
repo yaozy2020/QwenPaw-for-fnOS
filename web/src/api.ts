@@ -4,6 +4,12 @@ interface ApiMessageResponse {
   message?: string;
 }
 
+interface SettingsReceipt extends ApiMessageResponse {
+  seq?: number;
+  instance?: string;
+  running?: boolean;
+}
+
 export interface VersionItem {
   version: string;
   is_beta: boolean;
@@ -19,6 +25,7 @@ export interface StatusResponse extends ApiMessageResponse {
   cpu?: number | null;
   memKB?: number | null;
   autostartPaused?: boolean;
+  startup?: "starting" | "ready" | "unconfirmed" | null;
   install?: { running?: boolean; recovery_required?: boolean; recovery_error?: string | null };
   version?: string;
   authStatus?: string;
@@ -55,6 +62,7 @@ interface InstallStatusResponse extends ApiMessageResponse {
   seq?: number;
   instance?: string;
   phase?: string;
+  starting_secs?: number | null;
   error?: string;
   recovery_error?: string;
   recovery_required?: boolean;
@@ -192,7 +200,8 @@ export type LogSource = "kernel" | "supervisor";
 export interface ApiClient {
   readonly base: string;
   status(): Promise<ApiResult<StatusResponse>>;
-  changePort(port: number): Promise<ApiResult<ApiMessageResponse>>;
+  changePort(port: number): Promise<ApiResult<SettingsReceipt>>;
+  settingsStatus(seq: number, instance: string): Promise<ApiResult<SettingsReceipt>>;
   checkPort(port: number, target: PortTarget): Promise<ApiResult<PortCheckResponse>>;
   webProxyPort(): Promise<ApiResult<{ port: number; public: boolean; entryLogin?: boolean }>>;
   changeWebProxyPort(port: number, publicAccess: boolean): Promise<ApiResult<ApiMessageResponse & { port: number }>>;
@@ -226,6 +235,7 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
 
   function post<T>(route: string, body?: unknown, keepalive = false): Promise<ApiResult<T>> {
     const headers = new Headers();
+    if (route === "port") headers.set("Prefer", "respond-async");
     const token = readCsrfToken(cookie());
     if (token) headers.set("X-CSRF-Token", token);
     const init: RequestInit = { method: "POST", headers, keepalive };
@@ -233,7 +243,9 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       headers.set("Content-Type", "application/json");
       init.body = JSON.stringify(body);
     }
-    return fetchJson<T>(`${base}/${route}`, init, writeTimeoutMs, fetcher);
+    // A restart can wait through the managed process group's stop grace period.
+    const timeout = route === "restart" || route === "stop" ? options.writeTimeoutMs ?? 30_000 : writeTimeoutMs;
+    return fetchJson<T>(`${base}/${route}`, init, timeout, fetcher);
   }
 
   function upgrade(version: string, mirror: string | undefined, backup?: boolean): Promise<ApiResult<InstallStatusResponse>> {
@@ -243,7 +255,9 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
   return {
     base,
     status: () => get<StatusResponse>("status"),
-    changePort: (port) => post<ApiMessageResponse>("port", { port }),
+    changePort: (port) => post<SettingsReceipt>("port", { port }),
+    settingsStatus: (seq, instance) => get<SettingsReceipt>("settings/status",
+      `seq=${encodeURIComponent(String(seq))}&instance=${encodeURIComponent(instance)}`),
     checkPort: (port, target) => get<PortCheckResponse>("port/check", `port=${port}&target=${target}`),
     webProxyPort: () => get<{ port: number; public: boolean; entryLogin?: boolean }>("web-proxy/port"),
     changeWebProxyPort: (port, publicAccess) => post<ApiMessageResponse & { port: number }>("web-proxy/port", { port, public: publicAccess }),

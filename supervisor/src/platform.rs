@@ -118,19 +118,33 @@ fn platform_handoff() -> bool {
     ) && env::var_os("TRIM_API_TOKEN").is_some_and(|token| !token.is_empty())
 }
 
-fn wizard_port_argument(
-    wizard_port: Option<String>,
-    upgrading: bool,
-    stored_preference: bool,
-) -> String {
+fn wizard_port_argument(wizard_port: Option<String>, stored_preference: bool) -> String {
     let raw = wizard_port.unwrap_or_default();
-    if raw.trim().is_empty() && (upgrading || stored_preference) {
+    if raw.trim().is_empty() && stored_preference {
         String::new()
     } else if raw.trim().is_empty() {
         "0".into()
     } else {
         raw
     }
+}
+
+fn install_wizard_patch(
+    upgrading: bool,
+    wizard_port: Option<String>,
+    wizard_log_level: Option<String>,
+    stored_preference: bool,
+    supervisor_port: u16,
+) -> Result<Option<crate::runtime_settings::SettingsPatch>, String> {
+    if upgrading {
+        // fnOS injects persisted install-wizard wizard_* values into UPGRADE callbacks even though
+        // wizard/upgrade has no port or log-level items. An empty patch keeps the supervisor start
+        // and handoff flow unchanged without writing stored port or log-level preferences.
+        return Ok(Some(crate::runtime_settings::SettingsPatch::default()));
+    }
+    let port = wizard_port_argument(wizard_port, stored_preference);
+    let log_level = wizard_log_level.unwrap_or_default();
+    configure_patch(&port, &log_level, supervisor_port)
 }
 
 fn install_callback(cfg: &Config, existing: bool) -> Result<(), String> {
@@ -144,13 +158,13 @@ fn install_callback(cfg: &Config, existing: bool) -> Result<(), String> {
             return Ok(());
         }
     }
-    let port = wizard_port_argument(
-        env::var("wizard_port").ok(),
+    let patch = install_wizard_patch(
         upgrading,
+        env::var("wizard_port").ok(),
+        env::var("wizard_log_level").ok(),
         crate::config::service_port_path(&cfg.var_dir).is_file(),
-    );
-    let log_level = env::var("wizard_log_level").unwrap_or_default();
-    let patch = configure_patch(&port, &log_level, crate::config::current_listen_port(cfg))?;
+        crate::config::current_listen_port(cfg),
+    )?;
     if !upgrading {
         // A retained selection must never be consumed by the new install's temporary service.
         crate::project_dirs::remove_pending(Path::new(&cfg.var_dir))?;
@@ -376,7 +390,7 @@ fn verify_upgraded_kernel(
     socket: &Path,
     health: &serde_json::Value,
 ) -> Result<(), String> {
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
     // Initialization may have restarted the kernel and changed its loopback port.
     let refreshed;
     let runtime = if health["runtime"]["initialized"] == true {
@@ -408,7 +422,7 @@ fn verify_upgraded_kernel(
     crate::install::wait_for_version_deadline_at(
         port,
         expected,
-        Instant::now() + Duration::from_secs(45),
+        Instant::now() + crate::kernel::READY_TIMEOUT,
         crate::runtime::web_base_path(Path::new(&cfg.kernel_venv)),
     )
     .map_err(|error| format!("升级后内核版本检查未通过: {error}"))?;
@@ -482,6 +496,7 @@ fn running_version(response: &serde_json::Value) -> Option<String> {
         .as_u64()
         .and_then(|port| u16::try_from(port).ok())
         .filter(|port| *port != 0)?;
+    // 每次回调新建客户端：探针失败会阻断自动重装，不能冒复用陈旧连接的风险。
     let response = reqwest::blocking::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -1466,23 +1481,37 @@ mod tests {
     }
 
     #[test]
-    fn wizard_port_argument_preserves_stored_fixed_preference_on_missing_or_blank_wizard() {
-        assert_eq!(
-            wizard_port_argument(None, true, true),
-            "",
-            "upgrade without wizard_port must keep stored fixed preference"
+    fn install_wizard_patch_preserves_stored_settings_on_upgrade_and_applies_install_wizard() {
+        for injected_port in [
+            None,
+            Some("".into()),
+            Some("0".into()),
+            Some("19321".into()),
+        ] {
+            let patch = install_wizard_patch(true, injected_port, Some("info".into()), true, 19090)
+                .unwrap()
+                .expect("upgrade install callback keeps supervisor start path active");
+            assert!(patch.port.is_none() && patch.log_level.is_none());
+        }
+        assert_eq!(wizard_port_argument(None, false), "0");
+        assert_eq!(wizard_port_argument(Some("".into()), true), "");
+        assert_eq!(wizard_port_argument(Some("19321".into()), false), "19321");
+        let fresh = install_wizard_patch(
+            false,
+            Some("19321".into()),
+            Some("warning".into()),
+            false,
+            19090,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(fresh.port, Some(19321));
+        assert_eq!(fresh.log_level.as_deref(), Some("warning"));
+        assert!(
+            install_wizard_patch(false, Some("".into()), None, true, 19090)
+                .unwrap()
+                .is_none()
         );
-        assert_eq!(
-            wizard_port_argument(Some("".into()), false, true),
-            "",
-            "blank wizard_port with stored preference must keep stored preference"
-        );
-        assert_eq!(wizard_port_argument(None, false, false), "0");
-        assert_eq!(
-            wizard_port_argument(Some("19321".into()), true, true),
-            "19321"
-        );
-        assert_eq!(wizard_port_argument(Some("0".into()), true, true), "0");
         let patch = configure_patch("", "", 19090).unwrap();
         assert!(
             patch.is_none(),

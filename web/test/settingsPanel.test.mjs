@@ -41,6 +41,60 @@ test("unresolved source defers to the server and only an explicit PyPI choice se
   assert.equal(panel.currentMirror(), undefined);
 });
 
+const portReceipt = { seq: 4, instance: "worker-a", running: true };
+const choosePort = async options => options.input ? "9988" : true;
+const flushPort = () => new Promise(resolve => setImmediate(resolve));
+
+for (const outcome of ["committed", "rollback", "replaced", "offline", "destroyed"]) {
+  test(`port change posts once and waits for its own result (${outcome})`, async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let writes = 0, reads = 0;
+    const { panel, messages } = fixture(t, {
+      changePort: async () => { writes++; return { ok: true, status: 202, data: portReceipt }; },
+      settingsStatus: async (seq, instance) => {
+        assert.deepEqual([seq, instance], [4, "worker-a"]);
+        reads++;
+        if (outcome === "offline") throw new Error("offline");
+        if (reads === 1) return { ok: true, data: portReceipt };
+        return { ok: true, data: { seq, instance: outcome === "replaced" ? "worker-b" : instance,
+          running: false, success: outcome !== "rollback", message: outcome } };
+      },
+    }, choosePort);
+    const pending = panel.changeServicePort();
+    await flushPort();
+    assert.equal(panel.state.portSeconds, 0);
+    assert.equal(panel.state.saving, true);
+    await panel.changeServicePort();
+    if (outcome === "destroyed") panel.destroy();
+    for (let i = 0; i < 3; i++) {
+      t.mock.timers.tick(1000);
+      await flushPort();
+    }
+    await pending;
+    assert.equal(writes, 1);
+    assert.equal(panel.state.portSeconds, null);
+    assert.equal(panel.state.saving, false);
+    assert.equal(reads, outcome === "destroyed" ? 0 : outcome === "offline" ? 3 : 2);
+    if (outcome === "destroyed") assert.equal(messages.length, 1);
+    else if (outcome === "committed") assert.equal(messages.at(-1), "committed");
+    else if (outcome === "rollback") assert.match(messages.at(-1), /rollback/);
+    else assert.match(messages.at(-1), /未能确认/);
+  });
+}
+
+test("closing during the final port confirmation cancels submission", async t => {
+  const held = deferred();
+  let writes = 0;
+  const { panel } = fixture(t, { changePort: async () => { writes++; } },
+    async options => options.input ? "9988" : held.promise);
+  const pending = panel.changeServicePort();
+  await flushPort();
+  panel.destroy();
+  held.resolve(true);
+  await pending;
+  assert.equal(writes, 0);
+});
+
 test("proxy reads expose idle, loading and ready states and preserve explicit scope", async t => {
   const held = deferred();
   const { panel } = fixture(t, { webProxyPort: () => held.promise });

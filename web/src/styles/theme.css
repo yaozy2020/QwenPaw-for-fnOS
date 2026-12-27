@@ -82,7 +82,7 @@ html[data-ui-style="fnos"][data-theme="light"] {
   --brand-icon-border: transparent;
   --text-main: #1d2129;
   --text-sub: #4e5969;
-  --text-muted: #6e7681;
+  --text-muted: #636b76;
   --divider: #f0f1f4;
   --token-bg: #f5f6f8;
   /* 共享层飞牛风格层消费：控件描边与拨杆 */
@@ -121,7 +121,7 @@ html[data-ui-style="fnos"][data-theme="light"] {
   --auth-frame-bg: #f1f2f4;
   --icon-highlight: rgba(255, 147, 60, 0.14);
   --log-info: #6e6353;
-  --log-warn: #ad6800;
+  --log-warn: #96590a;
   --log-error: #cf1322;
   --log-success: #389e0d;
   --log-terminal-bg: #fcfbf8;
@@ -158,7 +158,7 @@ html[data-ui-style="miuix"][data-theme="light"] {
   --brand-icon-border: transparent;
   --text-main: rgba(0, 0, 0, 0.9);
   --text-sub: rgba(0, 0, 0, 0.65);
-  --text-muted: rgba(0, 0, 0, 0.54);
+  --text-muted: rgba(0, 0, 0, 0.58);
   --divider: rgba(0, 0, 0, 0.06);
   --token-bg: #f5f5f5;
   --primary: #e47b34;
@@ -184,8 +184,8 @@ html[data-ui-style="miuix"][data-theme="light"] {
   --log-terminal-bg: #f6f5f2;
   --log-terminal-border: rgba(38, 34, 30, 0.06);
   --log-terminal-text: rgba(38, 34, 30, 0.72);
-  --log-info: rgba(38, 34, 30, 0.52);
-  --log-warn: #9c6d1d;
+  --log-info: rgba(38, 34, 30, 0.68);
+  --log-warn: #8a611a;
   --log-error: #b44b45;
   --log-success: #338754;
   --scrollbar-thumb: rgba(0, 0, 0, 0.15);
@@ -227,7 +227,7 @@ html[data-ui-style="miuix"][data-theme="dark"] {
   --divider: rgba(255, 255, 255, 0.07);
   --token-bg: #292929;
   --primary: #d98448;
-  --on-primary: #ffffff;
+  --on-primary: #291505;
   --primary-hover: #e49156;
   --primary-text: #e6a678;
   --primary-soft: rgba(217, 132, 72, 0.14);

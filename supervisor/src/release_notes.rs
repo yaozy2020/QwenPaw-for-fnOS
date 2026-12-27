@@ -103,6 +103,23 @@ pub fn fetch_upstream(version: &str) -> Result<UpstreamNote, String> {
     fetch_upstream_with_bases(version, "https://api.github.com", "https://github.com")
 }
 
+/// 上游更新说明的固定配置客户端，进程内复用连接池与内部线程。
+fn upstream_client() -> Result<&'static reqwest::blocking::Client, String> {
+    static CLIENT: OnceLock<Result<reqwest::blocking::Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::blocking::Client::builder()
+                .connect_timeout(Duration::from_secs(3))
+                .timeout(Duration::from_secs(10))
+                .redirect(reqwest::redirect::Policy::limited(3))
+                .user_agent("QwenPaw-for-fnOS")
+                .build()
+                .map_err(|error| error.to_string())
+        })
+        .as_ref()
+        .map_err(|error| error.clone())
+}
+
 fn fetch_upstream_with_bases(
     version: &str,
     api_base: &str,
@@ -113,25 +130,19 @@ fn fetch_upstream_with_bases(
     {
         return Err("invalid version".into());
     }
-    let client = reqwest::blocking::Client::builder()
-        .connect_timeout(Duration::from_secs(3))
-        .timeout(Duration::from_secs(10))
-        .redirect(reqwest::redirect::Policy::limited(3))
-        .user_agent("QwenPaw-for-fnOS")
-        .build()
-        .map_err(|error| error.to_string())?;
+    let client = upstream_client()?;
     let api_url = format!(
         "{}/repos/agentscope-ai/QwenPaw/releases/tags/v{version}",
         api_base.trim_end_matches('/')
     );
-    if let Ok(note) = fetch_api_note(&client, &api_url) {
+    if let Ok(note) = fetch_api_note(client, &api_url) {
         return Ok(note);
     }
     let web_url = format!(
         "{}/agentscope-ai/QwenPaw/releases/tag/v{version}",
         web_base.trim_end_matches('/')
     );
-    fetch_html_note(&client, &web_url)
+    fetch_html_note(client, &web_url)
 }
 
 fn read_limited(response: reqwest::blocking::Response, limit: u64) -> Result<Vec<u8>, String> {
@@ -261,6 +272,12 @@ mod tests {
         io::{Read, Write},
         net::TcpListener,
     };
+
+    #[test]
+    fn blocking_client_is_shareable_across_threads() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<reqwest::blocking::Client>();
+    }
 
     fn serve(status: u16, body: &str) -> (String, std::thread::JoinHandle<()>) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();

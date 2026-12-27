@@ -203,6 +203,7 @@ pub(super) async fn install_status(
     Json(json!({
         "success": true,
         "upgrading": s.running,
+        "starting_secs": s.starting_secs,
         "phase": phase_wire(&s.phase),
         "seq": s.seq,
         "instance": super::instance_id(),

@@ -28,7 +28,7 @@ function canonicalMirror(value: string): string {
 interface SettingsPanelOptions {
   service: Pick<StatusView, "reachable" | "servicePort">;
   api: Pick<ApiClient,
-    "changePort" | "checkPort" | "webProxyPort" | "changeWebProxyPort" | "migrateEntry" | "resetAuth" | "getMirror" | "setMirror">;
+    "changePort" | "settingsStatus" | "checkPort" | "webProxyPort" | "changeWebProxyPort" | "migrateEntry" | "resetAuth" | "getMirror" | "setMirror">;
   showModal: ShowModal;
   showToast(message: string): void;
   errorMessage(error: unknown): string;
@@ -43,12 +43,23 @@ export function createSettingsPanel({
   const state = reactive({
     proxyPort: null as number | null, proxyPublic: null as boolean | null, proxyDraft: false,
     entryLogin: null as boolean | null,
-    pending: false, saving: false,
+    pending: false, saving: false, portSeconds: null as number | null,
     proxyReadState: 'idle' as 'idle' | 'loading' | 'ready' | 'error',
   });
   let webProxyReadSeq = 0;
   let destroyed = false;
-  let statusRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  let endWait: (() => void) | undefined;
+  function waitForNextRead(): Promise<void> {
+    return new Promise(resolve => {
+      const timer = setTimeout(finish, 1000);
+      function finish() {
+        clearTimeout(timer);
+        endWait = undefined;
+        resolve();
+      }
+      endWait = finish;
+    });
+  }
   let portPrecheckSeq = 0;
   const mirror = reactive({ value: '', ready: false, open: false, saving: false });
   const mirrors = computed(() => MIRROR_SPECS.map(item => ({ value: item.value, label: t(item.labelKey) })));
@@ -60,7 +71,7 @@ export function createSettingsPanel({
   }
 
   async function runAction(action: () => Promise<void>): Promise<void> {
-    if (state.pending) return;
+    if (destroyed || state.pending) return;
     state.pending = true;
     try { await action(); }
     finally { state.pending = false; state.saving = false; }
@@ -107,7 +118,7 @@ export function createSettingsPanel({
         invalidMessage: t("settings.invalidPort"),
       },
     });
-    if (raw === null || raw === false || raw === currentPort) return;
+    if (destroyed || raw === null || raw === false || raw === currentPort) return;
     const newPort = Number.parseInt(raw, 10);
     if (!Number.isInteger(newPort) || newPort < 0 || newPort > 65535 || (newPort > 0 && newPort < 1024)) {
       showToast(t("settings.invalidPort"));
@@ -120,20 +131,47 @@ export function createSettingsPanel({
       type: "warn",
       confirmText: t("settings.changePortConfirm"),
     });
-    if (!ok || service.reachable !== true) return;
+    if (destroyed || !ok || service.reachable !== true) return;
     state.saving = true;
+    const started = performance.now();
+    let confirmed = false;
     try {
       showToast(t(newPort === 0 ? "settings.savingAutoPort" : "settings.savingPort", { port: newPort }));
-      const data = operationSucceeded(await api.changePort(newPort));
+      let result = await api.changePort(newPort);
+      if (destroyed) return;
+      if (result.status === 202) {
+        const { seq, instance, running } = result.data;
+        if (!result.ok || running !== true || typeof seq !== "number" || !Number.isSafeInteger(seq)
+            || seq < 1 || typeof instance !== "string" || !instance.trim()) throw new Error();
+        // Never replay a write. A missing or superseded receipt cannot confirm a change.
+        let misses = 0;
+        while (!destroyed) {
+          state.portSeconds = Math.floor((performance.now() - started) / 1000);
+          if (state.portSeconds >= 170) throw new Error();
+          await waitForNextRead();
+          if (destroyed) return;
+          try {
+            result = await api.settingsStatus(seq, instance);
+          } catch (error) {
+            if (++misses >= 3) throw error;
+            continue;
+          }
+          if (destroyed) return;
+          if (!result.ok || result.data.seq !== seq || result.data.instance !== instance) throw new Error();
+          misses = 0;
+          if (result.data.running === false && typeof result.data.success === "boolean") break;
+          if (result.data.running !== true) throw new Error();
+        }
+      }
+      if (destroyed) return;
+      confirmed = typeof result.data?.success === "boolean";
+      const data = operationSucceeded(result);
       showToast(data.message || t("settings.portChanged", { port: newPort }));
-      if (statusRefreshTimer !== null) clearTimeout(statusRefreshTimer);
-      statusRefreshTimer = setTimeout(() => {
-        statusRefreshTimer = null;
-        fetchStatus();
-        fetchLogs();
-      }, 2500);
     } catch (error) {
-      showToast(t("settings.changePortFailed", { error: errorMessage(error) }));
+      if (!destroyed) showToast(confirmed ? t("settings.changePortFailed", { error: errorMessage(error) }) : t("settings.portUnconfirmed"));
+    } finally {
+      state.portSeconds = null;
+      if (!destroyed) { fetchStatus(); fetchLogs(); }
     }
   }
 
@@ -341,8 +379,7 @@ export function createSettingsPanel({
       ++portPrecheckSeq;
       ++webProxyReadSeq;
       if (state.proxyReadState === 'loading') state.proxyReadState = 'idle';
-      if (statusRefreshTimer !== null) clearTimeout(statusRefreshTimer);
-      statusRefreshTimer = null;
+      endWait?.();
     },
   };
 }

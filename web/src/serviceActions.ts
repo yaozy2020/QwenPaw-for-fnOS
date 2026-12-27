@@ -45,7 +45,8 @@ export function createServiceActions({ api, service, showModal, showToast, error
     try {
       showToast(view.pending);
       const data = operationSucceeded(await api.controlService(act));
-      showToast(localizeBackendMessage(data.code, data.message) || t("service.done", { action: actionName }));
+      showToast(data.code === "service_started" || data.code === "service_restarted"
+        ? t("status.desc.starting") : localizeBackendMessage(data.code, data.message) || t("service.done", { action: actionName }));
       await fetchStatus();
       fetchLogs();
     } catch (error) {

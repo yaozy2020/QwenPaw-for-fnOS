@@ -80,6 +80,9 @@ jobs:
       - name: Console static behavior for every bundled kernel
         if: *python-ready
         run: python3 -B scripts/run-console-static-tests.py --all-shipping
+      - name: Benchmark script regressions
+        if: *python-ready
+        run: python3 -B scripts/test-benchmark-performance.py
 
       - id: node
         if: *checked-out
@@ -89,6 +92,9 @@ jobs:
       - name: Console payload checker regressions
         if: ${{ !cancelled() && steps.node.outcome == 'success' }}
         run: node --test scripts/check-console-payload.test.mjs
+      - name: Console byte budget regressions
+        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
+        run: node --test scripts/check-panel-budget.test.mjs
       - name: Verify staged Console sharing and retained upgrade hashes
         if: &console-ready ${{ !cancelled() && steps.node.outcome == 'success' && steps.python.outcome == 'success' }}
         run: python3 -B scripts/test-shipping-console.py
@@ -147,6 +153,9 @@ jobs:
             echo '::error::控制台构建产物仍引用 CGI 入口'
             exit 1
           fi
+      - name: Console byte budget gate
+        if: *web-ready
+        run: node scripts/check-panel-budget.mjs
 
   gateway:
     runs-on: ubuntu-24.04

@@ -384,3 +384,305 @@ html[data-ui-style="miuix"] .about-close-btn {
         min-height: 44px
     }
 }
+
+html[data-ui-style][data-theme] section[tabindex="-1"]:focus,
+html[data-ui-style][data-theme] section[tabindex="-1"]:focus-visible {
+    outline: none
+}
+
+.overview-web-cta {
+    display: none;
+    text-decoration: none
+}
+html[data-ui-style][data-theme] .overview-web-cta {
+    text-decoration: none;
+    color: var(--on-primary)
+}
+
+@media (max-width: 768px) {
+    html[data-ui-style="miuix"][data-theme] {
+        scroll-padding-bottom: calc(104px + env(safe-area-inset-bottom, 0px))
+    }
+    html[data-ui-style="fnos"][data-theme] {
+        scroll-padding-bottom: calc(84px + env(safe-area-inset-bottom, 0px))
+    }
+    html[data-ui-style="miuix"][data-theme] body {
+        padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px))
+    }
+    html[data-ui-style="fnos"][data-theme] body {
+        padding-bottom: calc(76px + env(safe-area-inset-bottom, 0px))
+    }
+
+    html[data-ui-style] .section-nav a {
+        gap: 3px;
+        min-width: 0;
+        padding: 4px 0
+    }
+
+    /* 底栏用不透明底：构建管线只保留 -webkit-backdrop-filter，Chromium/WebView 不认该前缀，
+       半透明底会把下方文字直接透出来，看起来像重叠错位。 */
+    html[data-ui-style="miuix"][data-theme] .section-nav {
+        left: max(12px, env(safe-area-inset-left, 0px));
+        right: max(12px, env(safe-area-inset-right, 0px));
+        bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+        gap: 0;
+        padding: 5px 6px;
+        border: 1px solid var(--hairline);
+        border-radius: var(--r-full);
+        background: var(--card-bg);
+        box-shadow: var(--shadow-pop)
+    }
+    html[data-ui-style="miuix"][data-theme] .section-nav a {
+        min-height: 50px;
+        padding: 4px 2px;
+        border-radius: var(--r-full)
+    }
+    html[data-ui-style="miuix"][data-theme] .section-nav a[aria-current="page"] {
+        background: var(--primary-soft);
+        color: var(--primary-text)
+    }
+
+    html[data-ui-style="fnos"][data-theme] .section-nav {
+        left: 0;
+        right: 0;
+        bottom: 0;
+        padding: 5px max(6px, env(safe-area-inset-right, 0px)) calc(5px + env(safe-area-inset-bottom, 0px)) max(6px, env(safe-area-inset-left, 0px));
+        border-radius: 0
+    }
+    html[data-ui-style="fnos"][data-theme] .section-nav a {
+        min-height: 50px;
+        padding: 4px 2px
+    }
+
+    html[data-ui-style="miuix"][data-theme] .card {
+        border: 1px solid transparent;
+        border-radius: var(--r-lg);
+        box-shadow: var(--card-shadow)
+    }
+    html[data-ui-style][data-theme] .stat-label svg {
+        display: none
+    }
+    html[data-ui-style][data-theme] .stat-label {
+        margin-bottom: 6px;
+        font-size: var(--fs-footnote1);
+        color: var(--text-muted);
+        font-weight: 500
+    }
+    html[data-ui-style][data-theme] .stat-value {
+        font-size: 21px;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums
+    }
+    html[data-ui-style="miuix"][data-theme] .stat {
+        border: 1px solid transparent;
+        border-radius: 14px;
+        padding: 12px 14px
+    }
+
+    html[data-ui-style][data-theme] .service-actions,
+    html[data-ui-style][data-theme] #version > .card-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        padding-top: 14px
+    }
+    html[data-ui-style][data-theme] .service-actions > a.overview-web-cta {
+        flex: 1 1 100%;
+        display: inline-flex;
+        align-items: center
+    }
+    html[data-ui-style][data-theme] .service-actions > :not([hidden]),
+    html[data-ui-style][data-theme] #version > .card-actions > :not([hidden]) {
+        flex: 1 1 0;
+        min-width: 0;
+        width: auto;
+        min-height: 44px;
+        justify-content: center;
+        padding: 0 12px;
+        font-size: var(--fs-footnote1);
+        font-weight: 500;
+        white-space: nowrap;
+        background-clip: border-box
+    }
+    html[data-ui-style="miuix"][data-theme] .service-actions .btn-outline,
+    html[data-ui-style="miuix"][data-theme] #version > .card-actions .btn-outline {
+        border: 1px solid transparent;
+        border-radius: 14px;
+        background: var(--token-bg);
+        color: var(--text-main)
+    }
+    html[data-ui-style="miuix"][data-theme] .service-actions .btn-danger-ghost,
+    html[data-ui-style="miuix"][data-theme] #version > .card-actions .btn-danger-ghost {
+        border: 1px solid transparent;
+        border-radius: 14px;
+        background: var(--danger-bg);
+        color: var(--danger-text)
+    }
+    html[data-ui-style="miuix"][data-theme] .service-actions .btn-primary,
+    html[data-ui-style="miuix"][data-theme] #version > .card-actions .btn-primary {
+        border: 1px solid transparent;
+        border-radius: 14px;
+        background: var(--primary);
+        color: var(--on-primary)
+    }
+
+    html[data-ui-style][data-theme] .status-summary .status-head {
+        display: inline-flex;
+        justify-self: start;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 12px;
+        border-radius: var(--r-full);
+        background: var(--success-bg);
+        color: var(--success);
+        font-size: var(--fs-footnote1);
+        font-weight: 600;
+        line-height: 1.3
+    }
+    html[data-ui-style][data-theme] .status-summary .status-head .status-text {
+        font-size: inherit;
+        font-weight: inherit;
+        letter-spacing: 0
+    }
+    html[data-ui-style][data-theme] .status-summary .status-head[data-state="stopped"] {
+        background: var(--danger-bg);
+        color: var(--danger-text)
+    }
+    html[data-ui-style][data-theme] .status-summary .status-head[data-state="degraded"] {
+        background: var(--warning-bg);
+        color: var(--warning)
+    }
+    html[data-ui-style][data-theme] .status-summary .status-head[data-state="uninstalled"],
+    html[data-ui-style][data-theme] .status-summary .status-head[data-state="connecting"] {
+        background: var(--token-bg);
+        color: var(--text-sub)
+    }
+    html[data-ui-style][data-theme] .status-summary .status-head .status-dot {
+        width: 7px;
+        height: 7px;
+        margin-left: 0;
+        box-shadow: none
+    }
+    html[data-ui-style][data-theme] .status-summary {
+        align-items: flex-start;
+        gap: 8px
+    }
+
+    html[data-ui-style][data-theme] .header-actions {
+        gap: 6px
+    }
+    html[data-ui-style="miuix"][data-theme] .header-actions .btn-outline {
+        border: 1px solid transparent;
+        border-radius: var(--r-full);
+        background: var(--card-bg);
+        box-shadow: var(--card-shadow)
+    }
+    html[data-ui-style="miuix"][data-theme] #btnWebConsole {
+        border: 1px solid transparent;
+        border-radius: var(--r-full);
+        background: var(--primary);
+        color: var(--on-primary);
+        background-clip: border-box
+    }
+    html[data-ui-style][data-theme] #refreshDashboardBtn {
+        width: 44px;
+        height: 44px;
+        border: 1px solid transparent;
+        border-radius: var(--r-full);
+        background-clip: border-box
+    }
+
+    /* 共享层用上下透明边框把移动端触控区扩到 44px；本项目部分按钮只给左右设了有色边框，
+       叠加后只剩两侧竖线。Miuix 下统一四边透明，危险操作改用浅红底加红字区分。 */
+    html[data-ui-style="miuix"][data-theme] :is(.btn, .btn-sm, .btn-xs, .btn-block, .icon-button, .log-level-btn, .btn-secondary) {
+        border-color: transparent
+    }
+    html[data-ui-style="miuix"][data-theme] .btn-danger-ghost {
+        border-color: transparent;
+        background: var(--danger-bg);
+        color: var(--danger-text)
+    }
+
+    /* 设置行收紧到常规行高，段落之间只留分隔线与必要留白。 */
+    html[data-ui-style][data-theme] .info-row {
+        padding: 4px 0
+    }
+    html[data-ui-style][data-theme] .settings-group {
+        gap: 4px
+    }
+    html[data-ui-style][data-theme] .settings-group + .settings-group {
+        padding-top: 12px
+    }
+
+    /* 小操作按钮补齐 44px 触控高度（视觉高度仍由透明边框收窄）。 */
+    html[data-ui-style] :is(.btn, .btn-outline, .btn-sm, .btn-xs),
+    html[data-ui-style] .authorized-dir-actions .btn-xs,
+    html[data-ui-style] #exportLogsBtn {
+        min-height: 44px
+    }
+
+    /* 导航标签允许断词：200% 字号或极窄视口下只换行、不裁切。 */
+    html[data-ui-style][data-theme] .section-nav a {
+        overflow-wrap: anywhere
+    }
+
+    /* 日志工具区轨道可收缩，工具行允许换行：320px 窄屏不再横向溢出。 */
+    html[data-ui-style][data-theme] .log-tools-content {
+        grid-template-columns: minmax(0, 1fr)
+    }
+    html[data-ui-style][data-theme] :is(.log-filter-bar, .terminal-controls, .log-search-wrap) {
+        min-width: 0
+    }
+    html[data-ui-style][data-theme] .terminal-body {
+        font-size: 12px
+    }
+
+    /* 未安装引导按钮与面板同为 --token-bg 时看不出是按钮：改用卡片底色。 */
+    html[data-ui-style="miuix"][data-theme] #overviewGoInstall {
+        background: var(--card-bg)
+    }
+
+    /* 安装中只保留概览卡一个进度入口，避免同屏出现两个「查看进度」。 */
+    html[data-ui-style][data-theme] #installRunningTip {
+        display: none
+    }
+
+    /* 折叠标题、复选框标签与弹窗控件补齐 44px 触控高度。 */
+    html[data-ui-style][data-theme] main summary {
+        min-height: 44px
+    }
+    html[data-ui-style][data-theme] .log-follow-control {
+        min-height: 44px
+    }
+    html[data-ui-style][data-theme] #preinstallBackup + label {
+        display: inline-flex;
+        align-items: center;
+        min-height: 44px
+    }
+    html[data-ui-style][data-theme] .log-level-btn {
+        min-width: 44px
+    }
+    html[data-ui-style][data-theme] .about-close-btn,
+    html[data-ui-style][data-theme] .feedback-group .copy-group {
+        min-width: 44px;
+        min-height: 44px
+    }
+    html[data-ui-style][data-theme] .feedback-group > span {
+        display: inline-flex;
+        align-items: center
+    }
+    html[data-ui-style][data-theme] .about-actions button,
+    html[data-ui-style][data-theme] .modal-input {
+        min-height: 44px
+    }
+    html[data-ui-style][data-theme] :is(#preinstallBackup, #autoScrollCheck) {
+        width: 22px;
+        height: 22px
+    }
+}
+
+@media (min-width: 320px) and (max-width: 768px) {
+    html[data-ui-style][data-theme] .header-actions {
+        flex-wrap: nowrap
+    }
+}

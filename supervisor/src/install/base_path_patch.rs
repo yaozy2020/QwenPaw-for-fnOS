@@ -6,7 +6,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     io::{Read, Write},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Component, Path, PathBuf},
 };
 
@@ -281,7 +281,7 @@ impl BasePathPatch {
             delete_files: manifest.delete_files,
         };
         // Validate the entire source before an upgrade can request a venv repair.
-        patch.visit_payload(drop)?;
+        patch.visit_payload(|_, _| Ok(()))?;
         Ok(Some(patch))
     }
 
@@ -310,7 +310,10 @@ impl BasePathPatch {
             .any(|file| file.path.starts_with("console/"))
     }
 
-    fn visit_payload(&self, mut consume: impl FnMut(Vec<u8>)) -> Result<(), String> {
+    fn visit_payload(
+        &self,
+        mut consume: impl FnMut(&ManifestFile, &[u8]) -> Result<(), String>,
+    ) -> Result<(), String> {
         require_directory(&self.root)?;
         let payload = self.root.join("payload");
         require_directory(&payload)?;
@@ -411,7 +414,7 @@ impl BasePathPatch {
             if total > MAX_PAYLOAD_BYTES {
                 return Err("base-path 补丁载荷总大小超过限制".into());
             }
-            consume(patched);
+            consume(file, &patched)?;
         }
         Ok(())
     }
@@ -421,20 +424,26 @@ impl BasePathPatch {
             require_prepared_staging(venv, &self.base_version)?;
         }
         let package = python_package(venv)?;
-        // Keep the verified bytes; do not copy a source that could change after preflight.
         let manifest = read_regular(&self.root.join("manifest.json"), MAX_MANIFEST_BYTES)?;
         if sha256(&manifest) != self.fingerprint {
             return Err("安装期间 base-path 补丁清单发生变化".into());
         }
-        let mut payload = Vec::with_capacity(self.files.len());
-        self.visit_payload(|bytes| payload.push(bytes))?;
-        for file in &self.files {
+        drop(manifest);
+        // The new venv owns the scratch directory. Stage only verified changes, one file
+        // at a time. Never reopen the source or touch the package before full validation.
+        let mut changes = PatchChanges::new(venv)?;
+        self.visit_payload(|file, data| {
             let relative = relative_payload_path(&file.path)?;
             match existing_target(&package, relative)? {
                 Some(target) => {
                     let current_hash = sha256(&read_regular(&target, MAX_PAYLOAD_FILE_BYTES)?);
-                    if current_hash != file.sha256
-                        && file.original_sha256.as_ref() != Some(&current_hash)
+                    if current_hash == file.sha256 {
+                        let meta = fs::symlink_metadata(&target)
+                            .map_err(|e| format!("检查内核补丁权限 {} 失败: {e}", file.path))?;
+                        if meta.is_file() && meta.permissions().mode() & 0o7777 == 0o644 {
+                            return Ok(());
+                        }
+                    } else if file.original_sha256.as_ref() != Some(&current_hash)
                         && !file.previous_sha256.contains(&current_hash)
                     {
                         return Err(format!("官方内核文件已被修改，拒绝覆盖: {}", file.path));
@@ -445,30 +454,12 @@ impl BasePathPatch {
                 }
                 None => {}
             }
-        }
+            changes.stage(relative, data)
+        })?;
         for file in &self.delete_files {
             check_delete_target(&package, file)?;
         }
-        // All writes/deletes have passed preflight. The outer venv transaction owns rollback.
-        for (file, data) in self.files.iter().zip(payload) {
-            let relative = relative_payload_path(&file.path)?;
-            ensure_parent_directories(&package, relative)?;
-            let target = package.join(relative);
-            let mut output = fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .custom_flags(libc::O_NOFOLLOW)
-                .mode(0o644)
-                .open(&target)
-                .map_err(|error| format!("写入内核补丁 {} 失败: {error}", file.path))?;
-            output
-                .write_all(&data)
-                .map_err(|error| format!("写入内核补丁 {} 失败: {error}", file.path))?;
-            output
-                .set_permissions(fs::Permissions::from_mode(0o644))
-                .map_err(|error| format!("设置内核补丁权限 {} 失败: {error}", file.path))?;
-        }
+        changes.apply(&package)?;
         for file in &self.delete_files {
             // Recheck the directory chain and hash immediately before removing this file.
             if let Some(target) = check_delete_target(&package, file)? {
@@ -483,6 +474,66 @@ impl BasePathPatch {
         )
         .map_err(|error| format!("写入 base-path 补丁指纹失败: {error}"))?;
         Ok(())
+    }
+}
+
+// Keep scratch files on the same filesystem as the package so publication is a
+// rename, not a second copy. Never reuse or recursively delete a pre-existing path.
+struct PatchChanges {
+    dir: PathBuf,
+    files: Vec<(PathBuf, PathBuf)>,
+}
+
+impl PatchChanges {
+    fn new(venv: &Path) -> Result<Self, String> {
+        let dir = venv.join(".qwenpaw-patch-tmp");
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&dir)
+            .map_err(|e| format!("创建补丁暂存目录失败: {e}"))?;
+        Ok(Self {
+            dir,
+            files: Vec::new(),
+        })
+    }
+
+    fn stage(&mut self, relative: &Path, data: &[u8]) -> Result<(), String> {
+        let path = self.dir.join(self.files.len().to_string());
+        let mut output = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .map_err(|e| format!("创建内核补丁 {} 失败: {e}", relative.display()))?;
+        self.files.push((path, relative.to_path_buf()));
+        output
+            .write_all(data)
+            .and_then(|()| output.set_permissions(fs::Permissions::from_mode(0o644)))
+            .map_err(|e| format!("暂存内核补丁 {} 失败: {e}", relative.display()))
+    }
+
+    fn apply(mut self, package: &Path) -> Result<(), String> {
+        for (path, relative) in &self.files {
+            ensure_parent_directories(package, relative)?;
+            fs::rename(path, package.join(relative))
+                .map_err(|e| format!("写入内核补丁 {} 失败: {e}", relative.display()))?;
+        }
+        self.files.clear();
+        // Never commit a new environment containing leftover scratch entries.
+        fs::remove_dir(std::mem::take(&mut self.dir))
+            .map_err(|e| format!("清理补丁暂存目录失败: {e}"))
+    }
+}
+
+impl Drop for PatchChanges {
+    fn drop(&mut self) {
+        // Best-effort cleanup on error. The outer venv transaction owns rollback.
+        if !self.dir.as_os_str().is_empty() {
+            for (path, _) in &self.files {
+                let _ = fs::remove_file(path);
+            }
+            let _ = fs::remove_dir(&self.dir);
+        }
     }
 }
 
@@ -569,7 +620,9 @@ fn read_regular(path: &Path, maximum: usize) -> Result<Vec<u8>, String> {
     if metadata.len() > maximum as u64 {
         return Err(format!("文件超过大小限制: {}", path.display()));
     }
-    let mut data = Vec::new();
+    // Reserve one extra byte for the EOF probe, avoiding a growth allocation for
+    // large files. The read remains bounded even if the source changes size.
+    let mut data = Vec::with_capacity(metadata.len() as usize + 1);
     file.take(maximum as u64 + 1)
         .read_to_end(&mut data)
         .map_err(|error| format!("读取文件 {} 失败: {error}", path.display()))?;
@@ -1044,6 +1097,40 @@ mod tests {
     }
 
     #[test]
+    fn scratch_collision_and_late_failure_leave_package_and_foreign_files_untouched() {
+        let (root, staged, package) = staging_fixture("scratch-collision");
+        write_console_manifest(&root);
+        write_official_console(&package);
+        let patch = load_patch(&root);
+        let scratch = staged.join(".qwenpaw-patch-tmp");
+        fs::create_dir(&scratch).unwrap();
+        fs::write(scratch.join("0"), b"foreign").unwrap();
+        assert!(patch.apply(&staged).unwrap_err().contains("暂存目录"));
+        assert_eq!(fs::read(scratch.join("0")).unwrap(), b"foreign");
+        fs::rename(&scratch, root.join("foreign")).unwrap();
+        std::os::unix::fs::symlink(root.join("foreign"), &scratch).unwrap();
+        assert!(patch.apply(&staged).is_err());
+        assert_eq!(fs::read(scratch.join("0")).unwrap(), b"foreign");
+        fs::remove_file(&scratch).unwrap();
+
+        // The last preflight (deletions) fails after all replacements were staged.
+        let old = package.join("console/assets/old.js");
+        fs::write(&old, b"unexpected").unwrap();
+        assert!(patch.apply(&staged).unwrap_err().contains("拒绝删除"));
+        assert!(!scratch.exists());
+        assert!(!active(&staged));
+        assert_eq!(fs::read(package.join("app/_app.py")).unwrap(), b"official");
+        assert!(!package.join("console/assets/new.js").exists());
+        fs::write(&old, b"old-js").unwrap();
+        patch.apply(&staged).unwrap();
+        assert!(!scratch.exists());
+        assert!(active(&staged));
+        assert_eq!(fs::read(package.join("app/_app.py")).unwrap(), b"patched");
+        assert_eq!(fs::read(root.join("foreign/0")).unwrap(), b"foreign");
+        fs::remove_dir_all(root.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn deletes_only_explicit_known_console_files_inside_prepared_staging() {
         let (root, staged, package) = staging_fixture("delete-console");
         write_console_manifest(&root);
@@ -1119,9 +1206,29 @@ mod tests {
                 }));
         });
         let patch = load_patch(&root);
-
+        let shared = package.join("console/assets/shared.js");
+        let stamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(10);
+        let mark = |path: &Path| {
+            fs::File::open(path).unwrap().set_modified(stamp).unwrap();
+        };
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o644)).unwrap();
+        mark(&shared);
         patch.apply(&staged).unwrap();
+        assert_eq!(fs::metadata(&shared).unwrap().modified().unwrap(), stamp);
+        let index = package.join("console/index.html");
+        mark(&index);
+        // A matching target still requires a valid source. No changes on failure.
+        let source = root.join("payload/console/assets/shared.js");
+        fs::write(&source, b"corrupted").unwrap();
+        assert!(patch.apply(&staged).unwrap_err().contains("哈希"));
+        fs::write(&source, b"unchanged-wheel").unwrap();
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o600)).unwrap();
         patch.apply(&staged).unwrap();
+        assert_eq!(fs::metadata(&index).unwrap().modified().unwrap(), stamp);
+        assert_eq!(
+            fs::metadata(&shared).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
 
         assert_eq!(
             fs::read(package.join("console/assets/shared.js")).unwrap(),

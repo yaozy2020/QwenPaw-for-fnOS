@@ -188,13 +188,17 @@ export function createInstallProgressPanel({ api, showToast, errorMessage, fetch
     const taskSeq = installTask.value.taskSeq;
     const taskInstance = installTask.value.taskInstance;
 
-    if (!upLogsPollInFlight && taskSeq !== null && taskInstance !== null) {
+    // pip has finished by Starting. Keep the last output and read once more at the terminal state.
+    if ((view.steps.current !== "starting" || upgradeTerminal) && !upLogsPollInFlight && taskSeq !== null && taskInstance !== null) {
       upLogsPollInFlight = true;
       void api.upgradeLogs(taskSeq, taskInstance).then(logsRes => {
         if (!isCurrent(runId) || installTask.value.taskSeq !== taskSeq || installTask.value.taskInstance !== taskInstance || !logsRes.ok) return;
         const data = logsRes.data;
         if (!data.success || !Array.isArray(data.logs) || data.logs.length === 0) return;
-        paintTaskLog(data.logs, () => t("progress.waitingPip"));
+        if (data.logs.length !== view.lines.length || data.logs.some((line, i) =>
+          typeof line === "string" ? line !== view.lines[i] : line?.message !== (view.lines[i] as { message?: string })?.message)) {
+          paintTaskLog(data.logs, () => t("progress.waitingPip"));
+        }
       }).catch(error => {
         console.warn("pollUpgradeLogs err:", error);
       }).finally(() => {
@@ -222,8 +226,9 @@ export function createInstallProgressPanel({ api, showToast, errorMessage, fetch
       }
       if (observed.terminal) {
         if (!upgradeTerminal) void fetchStatus();
+        const refreshLog = !upgradeTerminal && view.steps.current === "starting";
         upgradeTerminal = true;
-        void pollUpgradeLogs(true);
+        if (refreshLog) void pollUpgradeLogs(true);
         stopUpgradePolling();
         clearStoredInstallTask(installTaskStorage());
       }
@@ -233,6 +238,12 @@ export function createInstallProgressPanel({ api, showToast, errorMessage, fetch
         view.steps = { current: observedStep, outcome: null };
       }
 
+      if (observedStep === "starting") {
+        const seconds = data.starting_secs;
+        if (typeof seconds === "number" && Number.isSafeInteger(seconds) && seconds >= 0) {
+          view.subtitleText = () => t("progress.startWait", { seconds });
+        }
+      }
       if (observed.owned && data.upgrading && view.lines.length === 0) {
         const phase = typeof data.phase === "string" ? data.phase : "";
         paintTaskLog([], () => (

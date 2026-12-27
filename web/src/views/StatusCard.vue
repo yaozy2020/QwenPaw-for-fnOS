@@ -14,6 +14,8 @@ const summary = computed(() => {
   }
   if (data.recoveryReason) return { state: 'degraded', title: t('status.recovery'), description: t('status.desc.recovery', { reason: data.recoveryReason }) };
   if (data.installed === false) return { state: 'uninstalled', title: t('status.uninstalled'), description: t('status.desc.uninstalled') };
+  if (running.value && data.startup === 'starting') return { state: 'connecting', title: t('status.starting'), description: t('status.desc.starting') };
+  if (running.value && data.startup === 'unconfirmed') return { state: 'degraded', title: t('status.unconfirmed'), description: t('status.desc.unconfirmed') };
   return running.value
     ? { state: 'running', title: t('status.running'), description: t('status.desc.running') }
     : { state: 'stopped', title: t('status.stopped'), description: data.autostartPaused ? t('status.desc.paused') : t('status.desc.stopped') };

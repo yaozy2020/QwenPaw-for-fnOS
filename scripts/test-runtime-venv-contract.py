@@ -24,7 +24,7 @@ from fixture_env import fixture_env
 ROOT = Path(__file__).resolve().parent.parent
 BIN = Path(os.environ.get("QWENPAW_TEST_SUP_BIN", ROOT / "supervisor/target/release/qwenpaw-supervisor")).resolve()
 TOKEN = "runtime_contract_test_token_12345678901234567890"
-VERSIONS = ("1.0.0", "2.0.0", "3.0.0")
+VERSIONS = ("1.0.0", "2.0.0", "3.0.0", "4.0.0")
 PIP_WHEEL_NAME = "pip-26.2.2-py3-none-any.whl"
 PIP_WHEEL_URL = (
     "https://files.pythonhosted.org/packages/3f/06/"
@@ -180,6 +180,10 @@ def make_qwenpaw_wheels(wheel_dir):
                 "if qwenpaw.__version__ == '3.0.0':\n"
                 "    print('contract: qwenpaw 3.0.0 app startup failure', file=sys.stderr)\n"
                 "    raise SystemExit(23)\n"
+                "if qwenpaw.__version__ == '4.0.0':\n"
+                "    import time\n"
+                "    print('contract: qwenpaw 4.0.0 app stays alive without serving http', file=sys.stderr, flush=True)\n"
+                "    time.sleep(3600)\n"
                 "\n"
                 "class Handler(BaseHTTPRequestHandler):\n"
                 "    def do_GET(self):\n"
@@ -694,7 +698,7 @@ def wait_install_terminal(base, process, log_path):
 
     return wait_for(
         poll,
-        timeout=120,
+        timeout=180,
         description="waiting for real HTTP install transaction terminal state",
         process=process,
         log_path=log_path,
@@ -1153,16 +1157,32 @@ def run_contract(root):
         check_init_count(working_dir, 1, "after upgrade to 2.0.0")
         check_user_data(working_dir, user_data, "after upgrade to 2.0.0")
 
+        def health_elapsed_seconds(error):
+            try:
+                return float(error.split("耗时 ", 1)[1].split(" 秒", 1)[0].strip())
+            except (IndexError, ValueError):
+                return None
+
+        def health_attempts(error):
+            try:
+                return int(error.split("已尝试 ", 1)[1].split(" 轮", 1)[0].strip())
+            except (IndexError, ValueError):
+                return None
+
         submit_install(base, "3.0.0", index_url)
         rolled_back = wait_install_terminal(base, supervisor, supervisor_log_path)
         rollback_error = str(rolled_back.get("error", ""))
+        exit_elapsed = health_elapsed_seconds(rollback_error)
         check(
             rolled_back.get("phase") == "failed"
             and all(
                 detail in rollback_error
-                for detail in ("health_timeout", "连接内核失败", "检查地址", "已尝试 30 轮")
-            ),
-            f"3.0.0 startup failure triggers health-timeout rollback with explicit diagnostics (phase={rolled_back.get('phase')}; error={rolled_back.get('error')!r})",
+                for detail in ("kernel_exited", "提前退出", "检查地址", "已尝试", "退出详情")
+            )
+            and "health_timeout" not in rollback_error
+            and exit_elapsed is not None
+            and exit_elapsed < 10.0,
+            f"3.0.0 early app exit stops health polling promptly and rolls back (phase={rolled_back.get('phase')}; health_elapsed={exit_elapsed}; error={rollback_error!r})",
         )
         check_generation(paths, supervisor_env, root, "2.0.0", kernel_port, probe_wheel, base, "generation 2 after rollback from generation 3")
         check_init_count(working_dir, 1, "after rollback from 3.0.0")
@@ -1174,6 +1194,75 @@ def run_contract(root):
         check(
             "contract: qwenpaw 3.0.0 app startup failure" in kernel_log,
             "3.0.0 test wheel remains installable but fails during app startup",
+        )
+
+        submit_install(base, "4.0.0", index_url)
+        timed_out = wait_install_terminal(base, supervisor, supervisor_log_path)
+        timeout_error = str(timed_out.get("error", ""))
+        timeout_elapsed = health_elapsed_seconds(timeout_error)
+        timeout_attempts = health_attempts(timeout_error)
+        check(
+            timed_out.get("phase") == "failed"
+            and all(
+                detail in timeout_error
+                for detail in (
+                    "health_timeout",
+                    "60 秒",
+                    "健康检查已超过截止时间",
+                    "连接内核失败",
+                    "检查地址",
+                    "已尝试",
+                )
+            )
+            and "kernel_exited" not in timeout_error
+            and timeout_elapsed is not None
+            and 60.0 <= timeout_elapsed < 70.0
+            and timeout_attempts is not None
+            and timeout_attempts > 30,
+            f"4.0.0 live process without HTTP exhausts 60s health deadline and rolls back (phase={timed_out.get('phase')}; health_elapsed={timeout_elapsed}; attempts={timeout_attempts}; error={timeout_error!r})",
+        )
+        check_generation(paths, supervisor_env, root, "2.0.0", kernel_port, probe_wheel, base, "generation 2 after rollback from 4.0.0 health timeout")
+        check_init_count(working_dir, 1, "after rollback from 4.0.0")
+        check_user_data(working_dir, user_data, "after rollback from 4.0.0")
+        try:
+            kernel_log = (paths["var"] / "qwenpaw.log").read_text(errors="replace")
+        except OSError:
+            kernel_log = ""
+        check(
+            "contract: qwenpaw 4.0.0 app stays alive without serving http" in kernel_log,
+            "4.0.0 test wheel remains installable and its app process stays alive without serving HTTP",
+        )
+
+        try:
+            supervisor_log_text = (paths["var"] / "supervisor.log").read_text(errors="replace")
+        except OSError:
+            supervisor_log_text = ""
+        failed_lines = [
+            line for line in supervisor_log_text.splitlines()
+            if "install seq=" in line and "phase=Failed" in line
+        ]
+        err_values = [
+            line.split(" err=", 1)[1].split(" recovery_error=", 1)[0].strip()
+            for line in failed_lines if " err=" in line
+        ]
+        check(
+            len(failed_lines) >= 2
+            and len(err_values) == len(failed_lines)
+            and all(err_values),
+            f"every Failed install line in supervisor.log carries a non-empty sanitized err field (failed_lines={len(failed_lines)})",
+        )
+        check(
+            any("kernel_exited" in err and "提前退出" in err for err in err_values),
+            "supervisor.log records sanitized kernel_exited failure detail",
+        )
+        check(
+            any(
+                "health_timeout" in err
+                and "连接内核失败" in err
+                and "健康检查已超过截止时间" in err
+                for err in err_values
+            ),
+            "supervisor.log records sanitized health_timeout diagnostics detail",
         )
 
         with index_server.RequestHandlerClass.requests_lock:

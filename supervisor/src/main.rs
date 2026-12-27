@@ -57,6 +57,32 @@ fn lock_log(log: &Mutex<std::fs::File>) -> std::sync::MutexGuard<'_, std::fs::Fi
     }
 }
 
+fn install_log_field(raw: &str, max_bytes: usize) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    install::truncate_utf8(cleaned.trim(), max_bytes)
+}
+
+fn format_install_log(snap: &install::InstallSnapshot) -> String {
+    let recovery = snap
+        .recovery_error
+        .as_deref()
+        .filter(|detail| !detail.is_empty())
+        .map(|detail| format!(" recovery_error={}", install_log_field(detail, 1024)))
+        .unwrap_or_default();
+    format!(
+        "[Supervisor] install seq={} phase={:?} fetched={} msg={} err={}{}",
+        snap.seq,
+        snap.phase,
+        snap.fetched,
+        install_log_field(&snap.message, 512),
+        install_log_field(&snap.error, 2048),
+        recovery
+    )
+}
+
 fn acquire_instance_lock(var_dir: &str) -> std::io::Result<std::fs::File> {
     use std::os::unix::io::AsRawFd;
     let path = std::path::Path::new(var_dir).join("supervisor.lock");
@@ -188,14 +214,7 @@ fn serve() {
                         );
                     }
                 }
-                let _ = writeln!(
-                    lock_log(&log),
-                    "[Supervisor] install seq={} phase={:?} fetched={} msg={}",
-                    snap.seq,
-                    snap.phase,
-                    snap.fetched,
-                    snap.message
-                );
+                let _ = writeln!(lock_log(&log), "{}", format_install_log(&snap));
             })
         },
         {
@@ -215,7 +234,7 @@ fn serve() {
                 }
                 let pid = kernel.spawn()?;
                 kernel
-                    .wait_healthy(Duration::from_secs(10))
+                    .wait_healthy(crate::kernel::READY_TIMEOUT)
                     .map(|()| pid)
                     .map_err(|error| format!("原内核恢复后健康检查未通过: {error}"))
             })
@@ -374,6 +393,7 @@ fn serve() {
         auth_cache: Default::default(),
         auth_gate_client: Default::default(),
         metrics: Default::default(),
+        settings_job: Default::default(),
         web_proxy: None,
     };
     let bound_proxy = proxy_port.map(|port| {
@@ -427,7 +447,7 @@ fn serve() {
                         }
                     }
                     logf("kernel not running, autostart");
-                    if let Err(e) = kernel.spawn() {
+                    if let Err(e) = kernel.spawn_observed(state.events.clone()) {
                         kernel.pause_autostart();
                         logf(&format!("autostart failed: {e}"));
                     }
@@ -471,7 +491,10 @@ fn serve() {
     let rt_handle = rt.handle().clone();
     std::thread::spawn(move || {
         rt_handle.block_on(async {
-            axum::serve(listener, api::build_router(state)).await.ok();
+            axum::serve(listener, api::build_router(state))
+                .tcp_nodelay(true)
+                .await
+                .ok();
         });
     });
     logf(&format!("listening {addr}"));
@@ -1166,6 +1189,62 @@ mod orphan_install_tests {
 
 fn orphan_cleanup_permits_recovery(result: &Result<(), String>) -> bool {
     result.is_ok()
+}
+
+#[cfg(test)]
+mod install_log_tests {
+    use super::*;
+
+    fn snapshot(error: &str) -> install::InstallSnapshot {
+        install::InstallSnapshot {
+            phase: install::Phase::Failed,
+            fetched: 0,
+            message: "内核包已安装 v2.3.1.post1，等待服务就绪".into(),
+            error: error.to_string(),
+            seq: 7,
+            running: false,
+            starting_secs: None,
+            recovery_required: false,
+            recovery_error: None,
+        }
+    }
+
+    #[test]
+    fn install_log_records_health_failure_detail_and_stays_single_line() {
+        let mut snap = snapshot(
+            "内核包已安装，但在 60 秒启动健康检查期限内未就绪 (health_timeout): 健康检查已超过截止时间\n最后失败：连接内核失败: Connection refused",
+        );
+        let line = format_install_log(&snap);
+        assert!(
+            line.starts_with("[Supervisor] install seq=7 phase=Failed "),
+            "{line}"
+        );
+        assert!(line.contains("health_timeout"), "{line}");
+        assert!(line.contains("连接内核失败"), "{line}");
+        assert!(!line.contains('\n') && !line.contains('\r'), "{line}");
+        assert_eq!(line.lines().count(), 1, "{line}");
+
+        snap.error = "错误\n\x1b[31m伪造行\r\n\x07".into();
+        let line = format_install_log(&snap);
+        assert_eq!(line.lines().count(), 1, "{line}");
+        assert!(!line.chars().any(char::is_control), "{line}");
+        assert!(line.contains("伪造行"), "{line}");
+    }
+
+    #[test]
+    fn install_log_bounds_error_length_and_appends_recovery_error() {
+        let mut snap = snapshot(&"汉".repeat(2000));
+        snap.recovery_error = Some("回滚证据\n保留位置".into());
+        let line = format_install_log(&snap);
+        assert!(line.contains("recovery_error=回滚证据 保留位置"), "{line}");
+        assert!(line.contains('…'), "{line}");
+        assert!(line.len() < 4096, "log line too long: {}", line.len());
+        assert!(!line.contains('\n') && !line.contains('\r'), "{line}");
+
+        let plain = format_install_log(&snapshot(""));
+        assert!(plain.contains("err="), "{plain}");
+        assert!(!plain.contains("recovery_error="), "{plain}");
+    }
 }
 
 #[cfg(test)]

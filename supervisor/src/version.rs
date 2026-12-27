@@ -282,49 +282,58 @@ pub fn build_version_list(
     raw_versions: &crate::version_index::Releases,
     current_version: &str,
 ) -> VersionListResponse {
-    let mut parsed: Vec<Pep440Version> = raw_versions
-        .keys()
-        .filter_map(|v| Pep440Version::parse(v))
+    // 一次解析、一次排序：按发布时间降序，同值保持版本降序与原始键序。
+    let mut entries: Vec<(&Option<String>, Pep440Version)> = raw_versions
+        .iter()
+        .filter_map(|(raw, published)| {
+            Pep440Version::parse(raw).map(|version| (published, version))
+        })
         .collect();
-
-    // 降序排序：最新版本排在最前面
-    parsed.sort_by(|a, b| b.cmp(a));
-    parsed.dedup_by(|a, b| a.raw == b.raw);
 
     let verified = verified_kernel_version();
 
-    let mut latest_stable = String::new();
-    let mut latest_beta = String::new();
-
-    for v in &parsed {
-        if !v.is_beta() && latest_stable.is_empty() {
-            latest_stable = v.raw.clone();
-        } else if v.is_beta() && latest_beta.is_empty() {
-            latest_beta = v.raw.clone();
+    // 最新稳定/Beta 取版本降序的第一个匹配项，等版本时保留原始键序靠前者。
+    let pick_newest = |beta: bool| -> String {
+        let mut best: Option<&Pep440Version> = None;
+        for (_, version) in &entries {
+            if version.is_beta() != beta {
+                continue;
+            }
+            match best {
+                Some(current) if current >= version => {}
+                _ => best = Some(version),
+            }
         }
-    }
+        best.map(|version| version.raw.clone()).unwrap_or_default()
+    };
+    let latest_stable = pick_newest(false);
+    let latest_beta = pick_newest(true);
 
-    parsed.sort_by(|a, b| raw_versions[&b.raw].cmp(&raw_versions[&a.raw]));
-    parsed.truncate(10);
-    let adapted = parsed.iter().any(|v| v.raw == verified);
-    let adapted_versions = parsed
+    entries.sort_by(|(left_published, left), (right_published, right)| {
+        right_published
+            .cmp(left_published)
+            .then_with(|| right.cmp(left))
+    });
+    entries.truncate(10);
+    let adapted = entries.iter().any(|(_, version)| version.raw == verified);
+    let adapted_versions = entries
         .iter()
-        .filter(|candidate| has_bundled_patch(&candidate.raw))
-        .map(|candidate| candidate.raw.clone())
+        .filter(|(_, candidate)| has_bundled_patch(&candidate.raw))
+        .map(|(_, candidate)| candidate.raw.clone())
         .collect();
     // Only a listed stable baseline can be suggested. Avoid a preselected downgrade.
     let recommended = adapted
         && Pep440Version::parse(verified).is_some_and(|version| !version.is_beta())
         && determine_action(current_version, verified) != "downgrade";
-    let items: Vec<VersionItem> = parsed
+    let items: Vec<VersionItem> = entries
         .into_iter()
-        .map(|v| {
-            let action = determine_action(current_version, &v.raw).to_string();
+        .map(|(published, version)| {
+            let action = determine_action(current_version, &version.raw).to_string();
             VersionItem {
-                published_at: raw_versions[&v.raw].clone(),
-                is_beta: v.is_beta(),
+                published_at: published.clone(),
+                is_beta: version.is_beta(),
                 action,
-                version: v.raw,
+                version: version.raw,
             }
         })
         .collect();
@@ -347,6 +356,72 @@ mod tests {
 
     fn index(versions: &[String]) -> crate::version_index::Releases {
         versions.iter().cloned().map(|v| (v, None)).collect()
+    }
+
+    #[test]
+    fn single_pass_sort_matches_the_previous_two_pass_order() {
+        let mut mirror = crate::version_index::Releases::new();
+        for (raw, published) in [
+            ("2.3.1", Some("2026-12-01T00:00:00Z")),
+            ("v2.3.1", Some("2026-12-01T00:00:00Z")),
+            ("2.3.1.post1", Some("2026-12-01T00:00:00Z")),
+            ("2.3.1b3", Some("2026-12-02T00:00:00Z")),
+            ("2.3.0", None),
+            ("2.3.0.post1", Some("2026-11-30T00:00:00Z")),
+            ("2.10.0", Some("2026-12-03T00:00:00Z")),
+            ("1.9.9", None),
+            ("2.4.0", Some("2026-12-04T00:00:00Z")),
+            ("2.5.0", Some("2026-12-05T00:00:00Z")),
+            ("2.6.0", Some("2026-12-06T00:00:00Z")),
+            ("2.7.0", Some("2026-12-07T00:00:00Z")),
+        ] {
+            mirror.insert(raw.to_string(), published.map(str::to_string));
+        }
+        let list = build_version_list(&mirror, "2.3.0");
+
+        // 旧实现：先按版本降序去重，再稳定地按发布时间降序，最后截断十项。
+        let mut reference: Vec<Pep440Version> = mirror
+            .keys()
+            .filter_map(|raw| Pep440Version::parse(raw))
+            .collect();
+        reference.sort_by(|left, right| right.cmp(left));
+        reference.dedup_by(|left, right| left.raw == right.raw);
+        let mut latest_stable = String::new();
+        let mut latest_beta = String::new();
+        for version in &reference {
+            if !version.is_beta() && latest_stable.is_empty() {
+                latest_stable = version.raw.clone();
+            } else if version.is_beta() && latest_beta.is_empty() {
+                latest_beta = version.raw.clone();
+            }
+        }
+        reference.sort_by(|left, right| mirror[&right.raw].cmp(&mirror[&left.raw]));
+        reference.truncate(10);
+
+        let expected: Vec<(String, Option<String>, bool)> = reference
+            .iter()
+            .map(|version| {
+                (
+                    version.raw.clone(),
+                    mirror[&version.raw].clone(),
+                    version.is_beta(),
+                )
+            })
+            .collect();
+        let actual: Vec<(String, Option<String>, bool)> = list
+            .versions
+            .iter()
+            .map(|item| {
+                (
+                    item.version.clone(),
+                    item.published_at.clone(),
+                    item.is_beta,
+                )
+            })
+            .collect();
+        assert_eq!(actual, expected);
+        assert_eq!(list.latest_stable, latest_stable);
+        assert_eq!(list.latest_beta, latest_beta);
     }
 
     #[test]

@@ -139,6 +139,13 @@ export BUILD_ID
   exit 1
 }
 
+# 控制台单文件与字节预算门禁（只读检查 web/dist，失败必须终止出包）
+echo "控制台字节预算检查 ..."
+"$NODE_BIN" "$PROJ_DIR/scripts/check-panel-budget.mjs" || {
+  echo -e "${RED}ERROR: 控制台字节预算或单文件契约检查失败,终止出包${NC}"
+  exit 1
+}
+
 # [2/4] staging 唯一权威白名单目录树与权限归一化
 echo "[2/4] staging 唯一权威白名单物化与权限归一化 ..."
 # 顶层纯净白名单:清单/许可/图标 (mode 0644)

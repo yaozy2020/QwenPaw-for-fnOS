@@ -11,7 +11,10 @@ pub use channel::*;
 pub(crate) use io::{atomic_write_0600, sweep_stale_tmp_files};
 use pip::{PipSpawner, RealSpawner};
 pub(crate) use process::wait_for_version_deadline_at;
-pub(crate) use process::{run_with_output_limit, run_with_timeout};
+pub(crate) use process::{
+    process_exit_monitor, run_cancellable_probe, run_with_output_limit, run_with_timeout,
+    wait_for_version_deadline_monitored,
+};
 use process::{signal_process_group, version_matches, ExecutableIdentity, ProcessIdentity};
 use std::{
     path::Path,
@@ -29,6 +32,8 @@ pub(crate) use process::{wait_for_version_cancellable, wait_for_version_cancella
 use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(test)]
 use transaction::{copy_tree, write_tx_record};
+
+pub(crate) const INSTALL_HEALTH_TIMEOUT: Duration = crate::kernel::READY_TIMEOUT;
 
 pub fn truncate_utf8(raw: &str, max_bytes: usize) -> String {
     if raw.len() <= max_bytes {
@@ -51,6 +56,7 @@ pub struct InstallSnapshot {
     pub error: String,
     pub seq: u64,
     pub running: bool,
+    pub starting_secs: Option<u64>,
     pub recovery_required: bool,
     pub recovery_error: Option<String>,
 }
@@ -63,6 +69,7 @@ struct Inner {
     error: String,
     seq: u64,
     running: bool,
+    starting_at: Option<std::time::Instant>,
     pid: u32,
     pgid: i32,
     session: i32,
@@ -135,6 +142,7 @@ impl InstallState {
                 error: String::new(),
                 seq: 0,
                 running: false,
+                starting_at: None,
                 pid: 0,
                 pgid: 0,
                 session: 0,
@@ -172,6 +180,10 @@ impl InstallState {
             error: g.error.clone(),
             seq: g.seq,
             running: g.running,
+            starting_secs: g
+                .starting_at
+                .filter(|_| g.running && g.phase == Phase::Starting)
+                .map(|at| at.elapsed().as_secs()),
             recovery_required: g.recovery_error.is_some(),
             recovery_error: g.recovery_error.clone(),
         }
@@ -570,23 +582,35 @@ impl InstallState {
                     this.check_cancelled()?;
                     this.set(|g| {
                         g.phase = Phase::Starting;
+                        g.starting_at = Some(std::time::Instant::now());
                         g.message = format!("内核包已安装 v{actual}，等待服务就绪");
                     });
                     this.check_cancelled()?;
-                    (on_success)().map_err(|e| format!("内核启动失败 (spawn_failed): {e}"))?;
+                    let kernel_pid =
+                        (on_success)().map_err(|e| format!("内核启动失败 (spawn_failed): {e}"))?;
+                    this.check_cancelled()?;
+                    let exited = process::process_exit_monitor(kernel_pid);
                     let health_base_path = crate::runtime::web_base_path(Path::new(&venv_dir));
-                    let health = process::wait_for_version_cancellable_at(
+                    let health_deadline = std::time::Instant::now() + INSTALL_HEALTH_TIMEOUT;
+                    let health = process::wait_for_version_deadline_monitored(
                         kernel_port(),
                         &actual,
-                        30,
+                        health_deadline,
                         &|| this.cancelled(),
+                        &exited,
                         health_base_path,
                     );
                     this.check_cancelled()?;
                     if let Err(error) = health {
-                        return Err(format!(
-                            "内核包已安装，但在宽限期内启动健康检查超时 (health_timeout): {error}"
-                        ));
+                        return Err(match error.kind {
+                            process::HealthFailureKind::Exited => format!(
+                                "内核包已安装，但内核进程启动后提前退出 (kernel_exited): {error}"
+                            ),
+                            _ => format!(
+                                "内核包已安装，但在 {} 秒启动健康检查期限内未就绪 (health_timeout): {error}",
+                                INSTALL_HEALTH_TIMEOUT.as_secs()
+                            ),
+                        });
                     }
                     this.check_cancelled()?;
                     transaction.record.resolved_version = Some(actual.clone());

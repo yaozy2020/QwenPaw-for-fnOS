@@ -100,6 +100,29 @@ for (const outcome of ["success", "failure"]) {
   });
 }
 
+test("starting shows server elapsed seconds and reads pip output again only at completion", async t => {
+  let current = running(), line = "pip";
+  const host = fixture(t, { status: async () => response(current),
+    logs: async () => response({ success: true, logs: [{ message: line }] }) });
+  host.panel.attach(42, "worker-a");
+  await flush();
+  const initial = host.panel.view.lines;
+  current = { ...running(), phase: "starting", starting_secs: 20 };
+  await host.tick();
+  assert.equal(host.panel.view.lines, initial);
+  assert.equal(host.logQueries.length, 2);
+  current = { ...current, starting_secs: 40 };
+  await host.tick();
+  assert.match(host.panel.view.subtitle, /40/);
+  assert.equal(host.logQueries.length, 2);
+  line = "done";
+  current = { ...current, phase: "done", running: false, upgrading: false, success: true };
+  await host.tick();
+  assert.equal(host.logQueries.length, 3);
+  assert.deepEqual(host.panel.view.lines, [{ message: "done" }]);
+  assert.equal(host.timers.size, 0);
+});
+
 test("late task logs are discarded after switching task identities", async t => {
   const held = deferred();
   const host = fixture(t, {

@@ -231,6 +231,7 @@ pub(super) fn render_snapshot_with_auth_timeout(
     json!({
         "success": true,
         "running": st.running,
+        "startup": state.kernel.startup_for(st.pid),
         "pid": st.pid.to_string(),
         "startAt": start_epoch,
         "version": version,

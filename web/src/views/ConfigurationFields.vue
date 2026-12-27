@@ -58,7 +58,7 @@ function changeScope(event: Event) {
   <section class="settings-group">
     <h3>{{ t('config.networkSection') }}</h3>
     <div class="info-row">
-      <span class="info-label">{{ t('config.servicePort') }}</span>
+      <span class="info-label">{{ state.portSeconds === null ? t('config.servicePort') : t('settings.portApplying', { seconds: state.portSeconds }) }}</span>
       <div class="row-inline">
         <span id="valPort" class="info-val">{{ service.servicePort === '0' ? t('config.autoAssign') : service.servicePort }}</span>
         <button id="btnChangeServicePort" type="button" class="btn-outline btn-xs" :disabled="!service.reachable || state.saving" :aria-disabled="state.pending || !service.reachable" :title="service.reachable ? '' : t('config.portNotSyncedTitle')" @click="emit('servicePort')">{{ t('config.changePort') }}</button>

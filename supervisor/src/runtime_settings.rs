@@ -1,4 +1,6 @@
-use std::{path::Path, sync::Arc, time::Duration};
+#[cfg(test)]
+use std::time::Duration;
+use std::{path::Path, sync::Arc};
 
 use crate::{
     management::{ManagementCore, ManagementError},
@@ -115,6 +117,11 @@ impl SettingsPatch {
     }
 }
 
+// A failed change can require two stops and two full startup windows.
+// Synchronous private/legacy clients must wait through rollback as well.
+pub(crate) const SETTINGS_RESPONSE_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(2 * crate::kernel::READY_TIMEOUT.as_secs() + 40);
+
 pub struct ApplyOutcome {
     pub result: Result<String, ManagementError>,
     pub notify_observers: bool,
@@ -142,7 +149,7 @@ async fn spawn_healthy(core: &ManagementCore) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
         kernel.spawn()?;
         kernel
-            .wait_healthy(Duration::from_secs(10))
+            .wait_healthy(crate::kernel::READY_TIMEOUT)
             .map_err(|error| format!("内核健康检查未通过: {error}"))
     })
     .await
@@ -284,7 +291,7 @@ pub async fn apply(core: &ManagementCore, patch: SettingsPatch) -> ApplyOutcome 
                 Ok(()) => {
                     core.kernel.set_port(old_port);
                     let _ = core.kernel.set_log_level(&old_level);
-                    let restored = if installed && restart {
+                    let restored = if installed && restart && !core.kernel.shutting_down() {
                         spawn_healthy(core).await
                     } else {
                         Ok(())

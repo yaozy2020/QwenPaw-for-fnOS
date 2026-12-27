@@ -399,6 +399,7 @@ fn build_router_with_supervisors(
 ) -> Router {
     let mut web_connector = hyper_util::client::legacy::connect::HttpConnector::new();
     web_connector.set_connect_timeout(Some(Duration::from_secs(3)));
+    web_connector.set_nodelay(true);
     let web_client =
         hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
             .build(web_connector);
@@ -416,6 +417,16 @@ fn build_router_with_supervisors(
     Router::new().fallback(dispatch).with_state(state)
 }
 
+/// 动态压缩只作用于足够大的响应：保留默认 predicate 的 gRPC、图片与 SSE 排除，
+/// 仅把最小体积由 32B 提到 1KiB，避免几百字节的管理 JSON 也进入压缩器。
+fn dynamic_compression_predicate() -> impl tower_http::compression::predicate::Predicate {
+    use tower_http::compression::predicate::{NotForContentType, Predicate, SizeAbove};
+    SizeAbove::new(1024)
+        .and(NotForContentType::GRPC)
+        .and(NotForContentType::IMAGES)
+        .and(NotForContentType::SSE)
+}
+
 #[cfg(test)]
 pub fn web_tcp_router(app: AppState) -> Router {
     web_tcp_router_with_access(app, false)
@@ -426,6 +437,7 @@ pub(crate) use api::current_auth_status as public_access_auth_status;
 pub fn web_tcp_router_with_access(app: AppState, public: bool) -> Router {
     let mut web_connector = hyper_util::client::legacy::connect::HttpConnector::new();
     web_connector.set_connect_timeout(Some(Duration::from_secs(3)));
+    web_connector.set_nodelay(true);
     let web_client =
         hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
             .build(web_connector);
@@ -447,7 +459,10 @@ pub fn web_tcp_router_with_access(app: AppState, public: bool) -> Router {
         )
         .fallback(web_tcp_dispatch)
         .layer(axum::middleware::from_fn(tcp_policy::cache_policy))
-        .layer(tower_http::compression::CompressionLayer::new())
+        .layer(
+            tower_http::compression::CompressionLayer::new()
+                .compress_when(dynamic_compression_predicate()),
+        )
         .with_state(state)
 }
 
@@ -711,9 +726,13 @@ async fn dispatch(
         if let Ok(uid) = identity.userid.parse::<u64>() {
             parts.extensions.insert(GatewayUser(uid));
         }
+        let timeout = if method == Method::POST && matches!(api_path, "port" | "settings") {
+            crate::runtime_settings::SETTINGS_RESPONSE_TIMEOUT
+        } else {
+            Duration::from_secs(90)
+        };
         let request = Request::from_parts(parts, Body::from(body));
-        return match tokio::time::timeout(Duration::from_secs(90), state.api.oneshot(request)).await
-        {
+        return match tokio::time::timeout(timeout, state.api.oneshot(request)).await {
             Ok(Ok(mut response)) => {
                 response.headers_mut().remove("x-supervisor-token");
                 response
