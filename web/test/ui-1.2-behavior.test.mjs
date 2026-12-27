@@ -2253,6 +2253,74 @@ browserTest("mobile dark theme primary actions keep at least 4.5:1 text contrast
   }
 });
 
+for (const [uiStyle, theme] of [["miuix", "light"], ["miuix", "dark"], ["fnos", "light"], ["fnos", "dark"]]) {
+  browserTest(`warning degraded capsules and badges keep AA contrast in ${uiStyle} ${theme}`, async t => {
+    const { page, state } = await fixture(t, {
+      viewport: { width: 390, height: 844 },
+      status: { ...runningStatus, startup: "unconfirmed" },
+      uiStyle,
+      initScript: (mode) => { localStorage.setItem('qwenpaw_theme_v2', mode); },
+      initScriptArgs: theme,
+    });
+    await page.goto(origin + prefix);
+    const expectedWarning = {
+      "miuix/light": "rgb(145, 89, 8)",
+      "miuix/dark": "rgb(210, 153, 34)",
+      "fnos/light": "rgb(145, 89, 8)",
+      "fnos/dark": "rgb(232, 179, 57)",
+    }[`${uiStyle}/${theme}`];
+    const scenarios = [
+      { label: "unconfirmed", status: { ...runningStatus, startup: "unconfirmed" }, text: "尚未确认就绪" },
+      { label: "recovery", status: { ...runningStatus, running: false, install: { running: false, recovery_required: true, recovery_error: "无法核验进程身份" } }, text: "需要恢复" },
+    ];
+    for (const scenario of scenarios) {
+      state.status = scenario.status;
+      await page.evaluate(() => window.fetchStatus());
+      await expect(page.locator('#statusCardMount .status-head[data-state="degraded"] .status-text')).toHaveText(scenario.text);
+      await expect(page.locator('#statusCardMount .status-head[data-state="degraded"]')).toBeVisible();
+      for (const width of [390, 1280]) {
+        await page.setViewportSize({ width, height: 844 });
+        const samples = await page.evaluate(() => {
+          const parse = value => {
+            const m = /rgba?\(([^)]+)\)/.exec(value);
+            if (!m) return null;
+            const parts = m[1].split(',').map(Number.parseFloat);
+            return { r: parts[0], g: parts[1], b: parts[2], a: parts.length > 3 ? parts[3] : 1 };
+          };
+          const over = (fg, bg) => ({ r: fg.r * fg.a + bg.r * (1 - fg.a), g: fg.g * fg.a + bg.g * (1 - fg.a), b: fg.b * fg.a + bg.b * (1 - fg.a), a: 1 });
+          const lum = c => {
+            const f = v => { const s = v / 255; return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; };
+            return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b);
+          };
+          const backgroundOf = el => {
+            const chain = [];
+            for (let node = el; node; node = node.parentElement) chain.push(node);
+            let acc = { r: 255, g: 255, b: 255, a: 1 };
+            for (const node of chain.reverse()) {
+              const c = parse(getComputedStyle(node).backgroundColor);
+              if (c && c.a > 0) acc = c.a >= 1 ? c : over(c, acc);
+            }
+            return acc;
+          };
+          return [...document.querySelectorAll('#statusCardMount .status-head[data-state="degraded"], #statusBadge.badge-warning')].filter(el => el.getBoundingClientRect().width > 0).map(el => {
+            const style = getComputedStyle(el);
+            const bg = backgroundOf(el);
+            const parsed = parse(style.color);
+            const fg = parsed.a < 1 ? over(parsed, bg) : parsed;
+            const l1 = lum(fg), l2 = lum(bg);
+            return { selector: el.id ? `#${el.id}` : '.status-head', color: style.color, ratio: (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05) };
+          });
+        });
+        assert.equal(samples.length, width === 390 ? 1 : 2, `${uiStyle}/${theme} ${width}px expected visible warning samples`);
+        for (const sample of samples) {
+          assert.equal(sample.color, expectedWarning, `${uiStyle}/${theme} ${scenario.label} ${width}px warning token changed unexpectedly`);
+          assert.ok(sample.ratio >= 4.5, `${uiStyle}/${theme} ${scenario.label} ${width}px ${sample.selector} contrast ${sample.ratio.toFixed(2)} below 4.5`);
+        }
+      }
+    }
+  });
+}
+
 for (const uiStyle of ["miuix", "fnos"]) {
   browserTest(`mobile ${uiStyle} log panel keeps AA contrast, 12px text and no overflow at 320px`, async t => {
     const { page } = await fixture(t, { viewport: { width: 320, height: 844 }, status: runningStatus, uiStyle });
