@@ -20,7 +20,7 @@
 | 1.8.0 | **已上架**（2026-12-19 用户确认）。post1 登录清理及健康检查诊断的签名、包内复验见下节 |
 | 1.8.1 | 未单独发布；该批未发布变更已合并入当前开发版本 1.8.3 |
 | 1.8.2 | 未单独发布；该批未发布变更（Miuix/飞牛双风格、首装引导、日志来源切换、端口回退与升级保留、响应速度优化、移动端修复，以及 2026-12-27 内核安装 60 秒健康窗口、提前退出快速回滚与 `supervisor.log` 记录 `err`）已合并入当前开发版本 1.8.3。前序签名包 `47c4fc3f…`（监督者 `d6af8a26…`）**从未在线提交开发者中心**，不含健康窗口修复与 1.8.3 延迟 SDK 适配，不再作为送审候选；其签名、包级与 VM4 证据仅对该历史包有效，见下方历史小节 |
-| 1.8.3 | 当前开发版本（`manifest` 为 1.8.3），累计未发布的 1.8.1、1.8.2 批次，并为 `2.3.1.post1` 随包适配合入延迟导入 Anthropic、Gemini、Playwright SDK（930 文件载荷、安装器与 FPK 审计精确路径门禁、轻量及真实 SDK 回归）。**尚未构建 1.8.3 FPK、未签名、未送审、未发布，未做真机验收**；下方 1.8.2 历史小节中的「当前最新」「送审提交指引」等措辞均只针对当时的 1.8.2 物料，不得据此上传 `47c4fc3f…` |
+| 1.8.3 | 当前开发版本（`manifest` 为 1.8.3），累计未发布的 1.8.1、1.8.2 批次，并为 `2.3.1.post1` 随包适配合入延迟导入 Anthropic、Gemini、Playwright SDK（930 文件载荷、安装器与 FPK 审计精确路径门禁、轻量及真实 SDK 回归）。**尚未签名、未送审、未发布，未做真机验收**；下方 1.8.2 历史小节中的「当前最新」「送审提交指引」等措辞均只针对当时的 1.8.2 物料，不得据此上传 `47c4fc3f…` |
 
 > **发布状态订正（2026-12-19）**：1.8.0 已上架。本文档其余「未送审」「尚未送审」表述记录的是
 > 各自签名包在其构建日期时的状态，属于历史证据，按项目约定保留不改；判断当前发布状态
@@ -30,53 +30,49 @@
 
 更新日志按实际发布批次：单版本只写本版；多个未发布版本一起发布时才累计这批变更，不重复已发布历史。现有 1.6.6 送审包在规则明确前生成，包内仍包含 1.6.0–1.6.6 累计日志；本次文档清理保留该不可变物料，不修改 manifest 或重签包，后续说明按新规则执行。
 
-## 1.8.3 版本推进与 post1 延迟 SDK 适配（2026-12-27，开发工作树，未构建 FPK、未签名、未送审、未发布）
+## 1.8.3 版本推进与 post1 延迟 SDK 适配（2026-12-27，未签名、未送审、未发布）
 
-本节记录当前开发版本；下方 1.8.2 各节（含「`manifest` 版本仍为 1.8.2」「changelog 为 385/397/334 字」「925 个补丁文件」以及按需导入补丁「仅在本地验证目录、未随包」等表述）均为当时实验或构建快照的历史记录，按约定保留原文不改。该本地候选补丁自 1.8.3 起已正式进入 `2.3.1.post1` 随包载荷。
+本节记录当前开发版本。下方 1.8.2 各节的标题与正文均保留当时原文，其中的版本号、changelog 字数、文件数和「未随包」等表述均指历史时点；该本地候选补丁自 1.8.3 起进入 `2.3.1.post1` 随包载荷。
 
 ### 版本与累计更新日志
 
-- `manifest` 版本由未发布的 `1.8.2` 推进为 `1.8.3`，`python3 -B scripts/sync-version.py` 已同步 README badge、`supervisor/Cargo.toml`（`1.8.3`）与 `Cargo.lock`（仅 `qwenpaw-supervisor` 版本行）并通过 `--check`。`1.8.1`、`1.8.2` 均未单独发布，其未发布变更与本版合并为同一发布批次；已上架 `1.8.0`（2026-12-19 用户确认）状态及 README `### 1.8.0 更新日志` 原文不变。
-- README 当前日志合并为单一 `### 1.8.3 更新日志`（不另留 1.8.1/1.8.2 并列段），`docs/management-contract-inventory.md` 工作树指称改为 `1.8.3`。`manifest desc`、安装/升级向导文件未改。
-- `manifest changelog` 为 **394 字**（前序为 397 字），全文如下（重打包后须核对包内 `manifest` 与平台 `update/info` 的 `wizardInfo.changeLog` 逐字一致）：
+- `manifest` 版本为 `1.8.3`，README badge、`supervisor/Cargo.toml` 与 `Cargo.lock` 已用 `scripts/sync-version.py` 同步。`1.8.1`、`1.8.2` 均未单独发布，其未发布变更与本版合并为同一发布批次；已上架 `1.8.0`（2026-12-19 用户确认）状态及 README `### 1.8.0 更新日志` 原文不变。
+- README 当前日志合并为单一 `### 1.8.3 更新日志`，契约文档工作树指称改为 `1.8.3`，`manifest desc` 与安装/升级向导文件未改。`manifest changelog` 为 **393 字**（前序为 397 字），全文如下（正式打包后须核对包内 `manifest` 与平台 `update/info` 的 `wizardInfo.changeLog` 逐字一致）：
 
-  `v1.8.3 控制台、端口、日志与低负载启动适配更新。界面风格可选「Miuix」或「飞牛」并修复冷启动主题闪烁，改善移动端触控体验；首装引导与版本管理分开；日志支持内核与面板切换。内核固定端口被占用时自动回退并保留偏好。内核安装、设置重启和升级后就绪检查窗口为 60 秒，安装时提前退出快速回滚并记录原因。2.3.1.post1 适配延后加载 Anthropic、Gemini 和 Playwright SDK，减少启动阶段提前导入开销；首次初始化相关模型或使用浏览器功能仍需承担加载耗时，可能稍慢。优化管理接口与独立反代响应速度。保留 2.3.1、2.3.0.post1 完整适配，不再随包适配旧 Beta。 【升级提示】需 fnOS 1.2.1200 或更高版本。升级保留内核版本、已选下载源、端口偏好和登录方式；已装 2.3.1.post1 按原版本更新补丁，可能需联网下载原版本。`
+  `v1.8.3 控制台、端口、日志与内核启动优化更新。界面风格可选「Miuix」或「飞牛」并修复冷启动主题闪烁，改善移动端触控体验；首装引导与版本管理分开；日志支持内核与面板切换。内核固定端口被占用时自动回退并保留偏好。内核安装、设置重启和升级后就绪检查窗口为 60 秒，安装时提前退出快速回滚并记录原因。2.3.1.post1 适配延后加载 Anthropic、Gemini 和 Playwright SDK，减少启动阶段提前导入开销；首次初始化相关模型或使用浏览器功能仍需承担加载耗时，可能稍慢。优化管理接口与独立反代响应速度。保留 2.3.1、2.3.0.post1 完整适配，不再随包适配旧 Beta。 【升级提示】需 fnOS 1.2.1200 或更高版本。升级保留内核版本、已选下载源、端口偏好和登录方式；已装 2.3.1.post1 按原版本更新补丁，可能需联网下载原版本。`
 
-### 集成内容与事实边界
+### 载荷与行为边界
 
-- **纳入的前置提交**（各自均经独立审查 clean/merge；本工作树不直接提交这些文件，仅在隔离组合副本验证）：M9 `a29f5080084ede4106f0cda35b707f5d9cb1455b`（post1 源补丁与五个后端载荷、生成器限制）、M10 `752f682780649c8ea2faaafcc64b95a7fe3e1917`（安装器 `relative_payload_path` 与 `audit-fpk.sh` 精确路径及回归，保留既有 173 行预检优化）、M11 `b256e7ee08a231a259f9b02cf276af99f6ff34d1`（轻量延迟导入门禁接入既有入口与离线真实 SDK 专项脚本）。
-- **载荷与清单**：`2.3.1.post1` 清单由 925 增至 **930** 个文件，逻辑载荷合计由 55,062,568 增至 **55,162,182** 字节；`manifest.json` SHA-256 为 `3ae4afaa1b03b90a2620f3198fc2e9d363610c7ee71059b60b9866867f7fc3ce`，源补丁 SHA-256 为 `7c772be2c7d04d0d16c7774350e70952c62827f6bb9ecfa8377e7e0f7b126bc2`（原补丁字节前缀保留，尾部拼接实验补丁 `7d14bc3c…`）。新增 5 个载荷路径为 `providers/anthropic_provider.py`、`providers/gemini_provider.py`、`providers/adapters/anthropic.py`、`providers/model_error_policy.py` 与 `browser/control_link/playwright/adapter.py`；原 925 项逐字段不变，`delete_files` 仍为 1,815 条，`original_sha256` 对应官方 wheel 原文件，无 `previous_sha256`，未声明 `equivalent_runtime_fingerprints`。
-- **范围未变项**：`patches/verified-version`（`2.3.1.post1`）与 `patches/retained-versions`（`2.3.0.post1`、`2.3.1`）未动；`2.3.1`、`2.3.0.post1` 载荷、三版依赖锁、上游版本钉、Beta 非随包规则、`manifest` 的 `platform=x86` 均未改；未新增 ARM64 打包或支持声明。Rust 与 `audit-fpk.sh` 只新增 4 个精确 provider 文件路径，`providers/` 未整目录放行，`browser` 规则不变。
-- **延迟导入与首次开销表述**：导入服务或 provider 模块不提前加载 `anthropic`、`google.genai`、`playwright.async_api`；连接检查、provider 客户端获取及 Anthropic 适配器 `_request_client` 通过工作线程 `run_sync_io` 加载。用户可见文案只承诺「减少启动阶段提前导入开销」。首次初始化相关模型仍需承担首次加载成本，其中上游 `AnthropicChatModel` 基类构造可同步加载 `anthropic`，首次浏览器功能也有加载耗时；不宣称所有异步路径首次使用都不阻塞，不承诺所有模型请求路径完全无感。前序本地候选的 8.63→6.02 秒、3.80→2.63 秒及 RSS 数据是合入前实验快照（见下节历史记录），本次未在最终 930 文件载荷上重测同口径基准，未把该组数字写成 1.8.3 随包实测收益。
+- `2.3.1.post1` 清单由 925 增至 **930** 个文件，逻辑载荷合计 **55,162,182** 字节（原 55,062,568）；`manifest.json` SHA-256 为 `3ae4afaa1b03b90a2620f3198fc2e9d363610c7ee71059b60b9866867f7fc3ce`，源补丁 SHA-256 为 `7c772be2c7d04d0d16c7774350e70952c62827f6bb9ecfa8377e7e0f7b126bc2`。新增 5 个载荷路径为 `providers/anthropic_provider.py`、`providers/gemini_provider.py`、`providers/adapters/anthropic.py`、`providers/model_error_policy.py` 与 `browser/control_link/playwright/adapter.py`；原 925 项逐字段不变，`delete_files` 仍为 1,815 条，无 `previous_sha256` 与 `equivalent_runtime_fingerprints`。
+- `patches/verified-version`、`patches/retained-versions`、`2.3.1` 与 `2.3.0.post1` 随包载荷、三版依赖锁、上游版本钉、Beta 非随包规则及 `manifest` 的 `platform=x86` 均未改变；未新增 ARM64 打包或支持承诺。安装器与 FPK 审计只新增 4 个精确 provider 文件路径，`providers/` 未整目录放行，`browser` 规则不变。
+- 导入服务或 provider 模块不提前加载 `anthropic`、`google.genai`、`playwright.async_api`。provider 的连接检查、模型拉取与多模态探测等路径把 SDK 导入和 HTTP 客户端 `_client` 构造经工作线程 `run_sync_io` 执行；Anthropic 适配器 `_request_client` 仅在 `_qp_cached_client is None` 时在工作线程执行首次 `anthropic` 导入，随后的客户端构造仍在调用线程同步完成。上游 `AnthropicChatModel` 基类构造在调用线程同步加载 `anthropic` 并构造客户端，Gemini 模型初始化同样同步导入 `google.genai.types`，因此首次初始化 Anthropic 或 Gemini 模型、首次使用浏览器功能仍可能承担首次同步加载耗时；不宣称所有异步路径首次使用都不阻塞。下节 8.63→6.02 秒等数据属于合入前本地候选实验快照，本次未在最终 930 文件载荷上重测同口径基准，不作为 1.8.3 随包实测收益。
 
 ### 升级应用规则核对
 
-- **换源规则**：`supervisor/src/platform.rs` 的 `pending_upgrade_mirror` 仅在目标版本精确等于 `1.8.0` 时返回腾讯云；升级至 `1.8.3` 返回 `None`，保留已选下载源，不生成 `pip-mirror-1.8.0` 标记。
-- **设置与版本钉保留**：`install_callback` 在 `TRIM_APP_STATUS=UPGRADE` 下忽略平台回灌的 `wizard_port`/`wizard_log_level` 并提交空 `SettingsPatch`（见管理契约端口条款），版本钉、下载源、端口偏好、日志级别和登录方式均保留。`wizard/upgrade` 现有提示已说明更新适配补丁时可能需要联网重新下载原版本，本次未改向导文件。
-- **补丁更新判定**：已装 post1 的补丁标记为旧清单指纹时，`needs_update` 因当前指纹不同且不在 `equivalent_runtime_fingerprints` 中而返回真，升级回调按原版本钉进入既有安装事务更新适配。官方原文件字节匹配 5 个新增覆盖项的 `original_sha256`，前置条件可满足；哈希和权限 `0644` 已匹配的其余文件不重复写入。下载 wheel 若本地缓存缺失需访问已选 HTTPS 源；失败按未提交事务回滚环境与版本钉并恢复旧服务。本次核对源码逻辑，尚未在 1.8.3 包上做真机升级实测。
+- `pending_upgrade_mirror` 仅在目标版本精确为 `1.8.0` 时切换腾讯云；升级至 `1.8.3` 保留已选下载源且不生成 `pip-mirror-1.8.0` 标记。`UPGRADE` 下 `install_callback` 提交空 `SettingsPatch`，保留版本钉、端口偏好、日志级别与登录方式。`wizard/upgrade` 已提示更新适配补丁时可能需联网下载原版本，本次未改向导文件。
+- 旧 post1 补丁标记因清单指纹不同且不在 `equivalent_runtime_fingerprints` 中，`BasePathPatch::needs_apply` 返回真，升级回调按原版本钉进入既有安装事务更新适配。5 个新增覆盖项的 `original_sha256` 对应官方 wheel 原文件，满足覆盖前置条件；内容哈希与权限 `0644` 已匹配的文件跳过写入。本地缓存缺失原版本 wheel 时需从已选 HTTPS 源下载，失败按未提交事务回滚环境与版本钉并恢复旧服务。上述升级逻辑已核对源码，尚未在 1.8.3 安装包上做真机升级实测。
 
-### 本次实际验证（隔离组合副本）
+### 已执行的验证
 
-组合目录为本 worktree 内 gitignored 的 `build/m12-release183/combined`：先用 `git archive HEAD` 展开工作树基线快照 `a07ae00`，再用 `git archive <commit> <指定文件>` 只读抽取 M9（8 文件）、M10（2 文件）、M11（4 文件）覆盖，随后拷入 M12 修改后的 `manifest`、`README.md`、`supervisor/Cargo.toml`、`supervisor/Cargo.lock`、`docs/management-contract-inventory.md` 及生成的 `AUDIT_REPORT.md`。所有测试隔离 `HOME`、`TMPDIR`、`XDG_CACHE_HOME`、`UV_CACHE_DIR`、`PIP_CACHE_DIR` 到 `build/m12-release183/` 下，清空 `TRIM_*`、`wizard_*`、`PYTHONPATH`、`VIRTUAL_ENV`；未改主仓源码或缓存，未签名、未打包、未触碰真实 NAS 服务。
+在包含新 post1 载荷、安装器与审计路径门禁、配套测试及本次版本文档改动的隔离组合副本中运行以下检查（隔离 HOME/TMPDIR 与缓存，清空平台 `TRIM_*` 和向导 `wizard_*` 变量，离线使用本地缓存与依赖），全部退出码为 0：
 
-- `python3 -B scripts/gen-audit.py` 在组合副本生成 `AUDIT_REPORT.md`（版本 v1.8.3，post1 930 文件、55,162,182 字节、`3ae4afaa…`），复制回工作树后，`python3 -B scripts/gen-audit.py --check` 在组合副本通过（rc=0）。单独在工作树运行该 `--check` 会因工作树不含 M9 的 930 文件载荷而预期报过期。
-- `python3 -B scripts/sync-version.py --check` 通过（README、`Cargo.toml`、`Cargo.lock` 均为 1.8.3）；`bash scripts/preflight.sh` 7 步全部通过；`STRICT_CI=1 bash scripts/lint.sh` 全部通过（shellcheck 0.10.0 从主仓既有缓存复制到隔离 `XDG_CACHE_HOME`，SHA-256 `f35ae15a…` 校验一致，未联网下载）。
-- `bash scripts/audit-fpk.sh --self-test` 通过（rc=0，含 M10 新增精确路径正/负例与随包清单自测）。
-- `python3 -B scripts/test-base-path-source.py`：12 项通过（OK，含 lazy SDK 结构与保留载荷用例）。
-- `python3 -B scripts/run-console-static-tests.py --all-shipping --wheelhouse <主仓只读 wheelhouse-console-static>`：离线安装轻量测试 venv 后，三版各 34 项 Console 测试 OK；`2.3.1.post1` 输出 `LAZY_SDK_GATE_PASS` 及 4 个新进程子项 PASS，`2.3.0.post1` 与 `2.3.1` 各输出 `LAZY_SDK_GATE_CONDITIONAL_SKIP`（仅跳过 post1 专属 lazy 断言）；总退出码 0，自动临时目录已清理。
-- `python3 -B scripts/test-deferred-sdk.py --python <compat-231-post1/full-venv>/bin/python --patch-root <组合副本 post1 载荷目录>`：以只读全依赖环境加私有符号链接覆盖层离线运行，`service-import`、`anthropic-first-use`、`anthropic-adapter`、`gemini-first-use`、`playwright-first-use` 共 **5 个场景全部 PASS**（`SDK_DEFERRED_ALL_PASS`，rc=0），未连真实模型 API、未下载浏览器页面。
-- 日志保存在本 worktree `build/m12-release183/logs/`。M10 审查者另在独立环境跑过 `cargo test --locked --offline base_path_patch`（33/33）、严格 Clippy 和 `cargo fmt --check`；本 M12 未改 Rust 源码，未在本组合副本重复构建 Rust 二进制。M13 的真实 Rust 安装与 930 文件离线安装验证由独立任务执行，结果未计入本节。
+- `python3 -B scripts/gen-audit.py` 及 `--check`（`AUDIT_REPORT.md` 已按组合树再生并随本分支提交）、`python3 -B scripts/sync-version.py --check`、`bash scripts/preflight.sh`、`STRICT_CI=1 bash scripts/lint.sh`（shellcheck 使用本地已有二进制，未联网下载）。
+- `bash scripts/audit-fpk.sh --self-test`。
+- `python3 -B scripts/test-base-path-source.py`：12 项通过。
+- `python3 -B scripts/run-console-static-tests.py --all-shipping`（离线 wheelhouse）：三版各 34 项 Console 测试通过；`2.3.1.post1` 通过 `LAZY_SDK_GATE_PASS`（含 4 个新进程子项），`2.3.0.post1` 与 `2.3.1` 仅条件跳过 post1 专属 lazy 断言。
+- `scripts/test-deferred-sdk.py`（只读全依赖环境加私有覆盖层离线运行）：`service-import`、`anthropic-first-use`、`anthropic-adapter`、`gemini-first-use`、`playwright-first-use` 共 5 个真实 SDK 场景全部通过，未连接真实模型 API、未下载浏览器页面。
 
-### 未覆盖与主工作区合入注意事项
+单独在只含本次版本文档改动的分支上运行 `gen-audit.py --check` 会因 post1 清单仍是旧值而报过期，须在包含新载荷的组合树或最终合入树运行。本次未改 Rust 源码，未在该组合副本重跑 Rust 测试或完整 Rust 二进制构建。
 
-1. **合入顺序与审计再生**：M12 的 `AUDIT_REPORT.md` 基于「M9+M10+M11+M12」组合树生成。**不能单独把 M12 分支合入不含 M9 载荷的树后期待 `gen-audit.py --check` 通过**。须先合入 M9、M10、M11（或四者同批合入）并同时落入 M12 其余 6 个文件；合入后务必在主仓最终树重跑 `python3 -B scripts/gen-audit.py` 与 `--check`，核对 post1 为 930 文件、55,162,182 字节且其余两版摘要未变。
-2. **不覆盖主仓既有 WIP**：本分支基线为捕获主仓未提交内容的快照 `a07ae00`，M12 自己的提交只含上述 7 个范围内文件的增量（提交 diff 不含快照本身的用户改动）。截至本次核对，主仓这 7 个文件与 `a07ae00` 完全一致，但主仓其他文件仍有大量用户 WIP。集成时按增量合入，不用本分支整树覆盖主仓，也不提交无关用户修改。
-3. **历史物料与送审指引**：下方 1.8.2 签名包 `47c4fc3f…`、旧「送审提交指引」中的版本号 `1.8.2` 与 334 字日志均为历史记录，本次按要求保留未改，**送审 1.8.3 时不得照抄**。1.8.3 必须在最终合入源码上重新构建 FPK、重新签名验签、跑构建内与独立 `audit-fpk.sh <fpk>`、包内 musl 黑盒与真实 `2.3.1.post1` 930 文件安装/从旧 post1 补丁事务升级验收，并核对平台 `wizardInfo.changeLog`。
-4. **待补门禁**：托管 CI（含多 UID 的 `test-callback-ownership.py`、Gateway UDS 权限用例与 Playwright Gateway E2E）尚未在本环境运行；`FPK_MODE=debug bash build.sh` 完整 FPK 审计、musl 交叉构建、真实 NAS/VM 的 1.8.0→1.8.3 及旧 post1 载荷→新 post1 载荷升级验收、J1900/J5005 实机与 ARM64 验证均未做。`platform.rs` 单测数组 `["1.7.3", "1.8.0-1", "1.8.1", "1.8.2", "1.9.0"]` 已覆盖非 1.8.0 目标逻辑，是否补列 `"1.8.3"` 可由集成方按需要处理（不在 M12 范围内）。
+### 当前状态、合入与待验门禁
 
-## 1.8.2 低性能设备兼容和启动验证（2026-12-27，开发工作树，历史记录）
+1. 当前 **尚未签名、未送审、未发布，未做真机验收**。后续未签名调试包的构建与离线验证可作为送审前检查，但不替代正式签名验签或真机验收。下方 1.8.2 旧签名包 `47c4fc3f…` 及旧「送审提交指引」中的版本号 `1.8.2`、334 字日志均为保留的历史记录，送审时不得上传旧包或照抄旧指引。
+2. 合入时须先落入延迟 SDK 载荷、安装器与审计路径门禁及配套测试改动（或与本次版本文档提交同批合入），再在主仓最终树重跑 `python3 -B scripts/gen-audit.py` 与 `--check`，核对 post1 为 930 文件、55,162,182 字节且其余两版摘要不变。主仓存在其他未提交修改时只叠加本分支对范围内文件的增量，不用分支整树覆盖，也不代提交无关改动。
+3. 送审前须完成正式 FPK 构建审计与签名验签、包内 musl 程序黑盒与审计、真实 `2.3.1.post1` 930 文件安装及从旧 post1 补丁事务升级验收、托管 CI（含多 UID 权限用例与 Gateway E2E）和真实 NAS 的 1.8.0→1.8.3 升级验收，并核对平台 `wizardInfo.changeLog`。J1900、J5005 等具体机型实机与 ARM64 未在本次验证范围内。
 
-本节接续下方健康窗口修复，记录当时未随包实验阶段。`manifest` 版本当时仍为 1.8.2，该次编辑后的 changelog 为 397 字（当前版本与 changelog 以上方 1.8.3 节为准）。旧签名包 `47c4fc3f…` 不含本轮源码。后续送审须重新构建、签名，核对包内及平台更新日志，并对包内 musl 程序做审计、黑盒和真机验收。本次没有安装到实体 NAS。
+## 1.8.2 低性能设备兼容和启动验证（2026-12-27，开发工作树）
+
+本节接续下方健康窗口修复。`manifest` 版本仍为 1.8.2，本次编辑后的 changelog 为 397 字。旧签名包 `47c4fc3f…` 不含本轮源码。后续送审须重新构建、签名，核对包内及平台更新日志，并对包内 musl 程序做审计、黑盒和真机验收。本次没有安装到实体 NAS。
 
 - 就绪检查以实际版本为准，不按 CPU 型号分支。安装、设置重启、旧服务恢复、初始化后重启和升级后版本核对，每个检查窗口 60 秒。安装进度显示 `starting_secs`，等待期间暂停重复读 pip 日志。手动及自动启动的 `startup` 用于显示进程就绪情况，观察超时保留进程和入口。关停和进程换代会使旧观察作废。具体时序及结果查询见[管理契约](management-contract-inventory.md)。
 - 管理面板端口修改采用异步受理，按监督者实例和序号查询终态。断线、任务被替换或状态无法确认时不重复写入。旧客户端的同步设置路径仍保留。测试运行时的暂停夹具改为 90 秒，避免与 60 秒健康期限竞争。断连后第 25 秒仍检查配置事务和操作锁。
