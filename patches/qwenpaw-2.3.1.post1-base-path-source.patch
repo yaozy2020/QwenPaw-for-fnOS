@@ -6749,3 +6749,111 @@
  
          launch_kwargs, context_kwargs = _build_launch_kwargs(params)
          self._opening[owner] = context_kind
+--- a/console/vite.config.ts
++++ b/console/vite.config.ts
+@@ -74,4 +74,17 @@
+       chatScrollPolicyPlugin,
+       chatSubmitGuardPlugin,
++      {
++        name: "defer-chat-code-block",
++        enforce: "pre",
++        apply: "build",
++        resolveId(source, importer) {
++          if (
++            source === "./core/components/CodeBlock" &&
++            importer?.endsWith("/@agentscope-ai/chat/lib/Markdown/Markdown.js")
++          ) {
++            return path.resolve(__dirname, "src/components/LazyChatCode.tsx");
++          }
++        },
++      } satisfies Plugin,
+       ...(desktop
+         ? [
+@@ -281,5 +294,9 @@
+                 chatPackageIndex + chatPackageRoot.length,
+               );
+-              if (!chatRelativePath.includes("node_modules/")) {
++              if (
++                chatRelativePath !==
++                  "lib/Markdown/core/components/CodeBlock.js" &&
++                !chatRelativePath.includes("node_modules/")
++              ) {
+                 return "chat-vendor";
+               }
+--- /dev/null
++++ b/console/src/components/LazyChatCode.tsx
+@@ -0,0 +1,23 @@
++import { lazy, Suspense, type ComponentProps } from "react";
++
++type CodeProps = ComponentProps<
++  typeof import("@agentscope-ai/chat/lib/Markdown/core/components/CodeBlock").default
++>;
++
++function PlainCode({ children, className }: CodeProps) {
++  return <code className={className}>{children}</code>;
++}
++
++const CodeBlock = lazy(() =>
++  import("@agentscope-ai/chat/lib/Markdown/core/components/CodeBlock").catch(
++    () => ({ default: PlainCode }),
++  ),
++);
++
++export default function LazyChatCode(props: CodeProps) {
++  return (
++    <Suspense fallback={<PlainCode {...props} />}>
++      <CodeBlock {...props} />
++    </Suspense>
++  );
++}
+--- /dev/null
++++ b/console/src/components/LazyChatCode.test.tsx
+@@ -0,0 +1,48 @@
++import { act, cleanup, render, screen } from "@testing-library/react";
++import { afterEach, expect, it, vi } from "vitest";
++
++const modulePath = "@agentscope-ai/chat/lib/Markdown/core/components/CodeBlock";
++
++afterEach(() => {
++  cleanup();
++  vi.doUnmock(modulePath);
++  vi.resetModules();
++});
++
++it("keeps source readable while loading and forwards the original props", async () => {
++  const load = vi.fn(() => ({
++    default: (props: { className: string; children: string }) => (
++      <pre className={props.className}>{props.children}</pre>
++    ),
++  }));
++  vi.doMock(modulePath, load);
++  const { default: Code } = await import("./LazyChatCode");
++  expect(load).not.toHaveBeenCalled();
++  render(
++    <Code className="language-js" domNode={{} as never} streamStatus="done">
++      const x = 1
++    </Code>,
++  );
++  expect(screen.getByText("const x = 1").tagName).toBe("CODE");
++  const highlighted = await screen.findByText("const x = 1", {
++    selector: "pre",
++  });
++  expect(highlighted.className).toBe("language-js");
++});
++
++it("preserves text if the code renderer cannot load", async () => {
++  const load = vi.fn(() => {
++    throw new Error("chunk unavailable");
++  });
++  vi.doMock(modulePath, load);
++  const { default: Code } = await import("./LazyChatCode");
++  render(
++    <Code domNode={{} as never} streamStatus="done">
++      {"<source>"}
++    </Code>,
++  );
++  await act(async () => {
++    await vi.waitFor(() => expect(load).toHaveBeenCalledOnce());
++  });
++  expect(screen.getByText("<source>").tagName).toBe("CODE");
++});

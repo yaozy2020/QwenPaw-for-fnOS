@@ -32,6 +32,24 @@ class ShippingConsoleTests(unittest.TestCase):
             self.assertNotIn(removed, versions)
             self.assertNotIn(removed, SOURCE_COMMITS)
 
+    def test_chat_vendor_does_not_eagerly_load_heavy_code_renderers(self):
+        _, patch = shipping_patch()
+        console = patch / 'payload/console'
+        manifest = json.loads((console / '.vite/manifest.json').read_bytes())
+        pending = [key for key, entry in manifest.items() if entry.get('name') == 'chat-vendor']
+        self.assertEqual(len(pending), 1)
+        visited = set()
+        while pending:
+            key = pending.pop()
+            if key in visited:
+                continue
+            visited.add(key)
+            chunk = manifest[key]
+            pending.extend(chunk.get('imports', []))
+            file = console / chunk['file']
+            if file.suffix == '.js':
+                self.assertLess(file.stat().st_size, 2.5 * 1024 * 1024, file.name)
+
     def test_staged_console_objects_reconstruct_every_shipping_payload(self):
         expected_versions = [version for version, _ in shipping_patches()]
         with tempfile.TemporaryDirectory() as tmp:
