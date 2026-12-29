@@ -521,21 +521,22 @@ impl InstallState {
                             })
                     });
                     crate::runtime::RuntimeAdapter::ensure_supported_python(&python)?;
-                    let transaction = VenvTransaction::prepare_with_python_cancellable(
-                        Path::new(&venv_dir),
-                        task_seq,
-                        target_hint,
-                        Path::new(&pin_path),
-                        &python,
-                        &this,
-                        &pid_file,
-                    )
-                    .map_err(|e| format!("无法准备独立安装环境: {e}"))?;
+                    let (transaction, external_pip) =
+                        VenvTransaction::prepare_with_python_cancellable(
+                            Path::new(&venv_dir),
+                            task_seq,
+                            target_hint,
+                            Path::new(&pin_path),
+                            &python,
+                            &this,
+                            &pid_file,
+                        )
+                        .map_err(|e| format!("无法准备独立安装环境: {e}"))?;
                     pending_transaction = Some(transaction);
                     let transaction = pending_transaction.as_mut().unwrap();
                     let python = transaction.python();
                     let plan = base_path_patch::InstallPlan::prepare(&channel)?;
-                    this.run_uv(&python, &plan, &mirror, &pip_log)?;
+                    this.run_uv(&python, external_pip, &plan, &mirror, &pip_log)?;
                     let metadata = runtime.metadata_command_for(&python);
                     let metadata = this
                         .run_cancellable_command(

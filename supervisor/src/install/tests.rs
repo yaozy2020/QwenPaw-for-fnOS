@@ -396,7 +396,7 @@ mod tests {
         std::fs::write(
             &base_python,
             format!(
-                "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf 'Python 3.12.0\\n'; exit 0; fi\nprintf '%s\\n' \"$@\" > '{}'\ntouch '{}'\nsleep 30 &\nwait\n",
+                "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf 'Python 3.12.0\\n'; exit 0; fi\nif [ \"$1\" = \"-IB\" ]; then printf '  --python-version <version>\\n'; exit 0; fi\nprintf '%s\\n' \"$@\" > '{}'\ntouch '{}'\nsleep 30 &\nwait\n",
                 root.join("venv-argv").display(),
                 root.join("venv-started").display()
             ),
@@ -1315,6 +1315,56 @@ mod tests {
     }
 
     #[test]
+    fn external_pip_seeds_only_staging_and_never_retries_a_failed_install() {
+        let dir = fake_venv("external-pip");
+        let base = dir.join("venv/base-python");
+        let pin = dir.join("pin");
+        std::fs::write(&pin, "1.0.0\n").unwrap();
+        std::fs::write(
+            &base,
+            r#"#!/usr/bin/python3
+import os, pathlib, sys
+root = pathlib.Path(__file__).parent.parent
+args = sys.argv[1:]
+if args == ['--version']:
+    print('Python 3.12.0')
+elif args == ['-IB', '-m', 'pip', '--help']:
+    print('  --python <python>  Run pip using another interpreter')
+elif args[:3] == ['-m', 'venv', '--without-pip']:
+    stage = pathlib.Path(args[3])
+    assert stage.parent == root and stage.name.startswith('.venv.staging.')
+    (stage / 'bin').mkdir(parents=True)
+    (stage / 'bin/python3').touch()
+    (root / 'stage').write_text(str(stage))
+elif args[:4] == ['-IB', '-m', 'pip', '--python']:
+    assert args[4] == str(pathlib.Path((root / 'stage').read_text()) / 'bin/python3')
+    assert args[5] == 'install' and '--no-compile' in args
+    assert '--require-hashes' in args and '--no-deps' in args and '--requirement' in args
+    assert os.environ['PIP_REQUIRE_VIRTUALENV'] == '1'
+    with (root / 'attempts').open('a') as f: f.write('pip\n')
+    sys.exit(1)
+else:
+    (root / 'unexpected').touch()
+    sys.exit(2)
+"#,
+        )
+        .unwrap();
+        let state = InstallState::new(Arc::new(|_| {}), Arc::new(|| Ok(0)));
+        assert!(start_fake_install(&state, &dir, 0, &pin));
+        let snapshot = wait_for_terminal(&state);
+        assert_eq!(snapshot.phase, Phase::Failed);
+        assert!(snapshot.error.contains("pip 安装失败"), "{}", snapshot.error);
+        assert_eq!(std::fs::read_to_string(dir.join("attempts")).unwrap(), "pip\n");
+        assert!(!dir.join("unexpected").exists());
+        assert!(!dir.join("install.pid").exists());
+        assert!(!dir.join("uv-cache-v2").exists());
+        assert!(base.is_file());
+        assert_eq!(std::fs::read_to_string(pin).unwrap(), "1.0.0\n");
+        assert!(pending_transactions(&dir.join("venv")).unwrap().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn uv_bootstrap_and_install_reuse_persistent_caches_and_stop_on_failures() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -1346,6 +1396,7 @@ with (root / 'installer-trace').open('a') as trace:
         'cache': os.environ.get('PIP_CACHE_DIR' if module == 'pip' else 'UV_CACHE_DIR'),
         'index': os.environ.get('PIP_INDEX_URL' if module == 'pip' else 'UV_DEFAULT_INDEX'),
         'link_mode': os.environ.get('UV_LINK_MODE'),
+        'downloads': os.environ.get('UV_CONCURRENT_DOWNLOADS'),
         'trusted_host': os.environ.get('PIP_TRUSTED_HOST')}}) + '\n')
 if (root / ('fail-' + module)).exists():
     sys.exit(1)
@@ -1367,10 +1418,10 @@ if module == 'pip':
         let state = InstallState::new(Arc::new(|_| {}), Arc::new(|| Ok(0)));
         let channel = InstallChannel::Exact("2.2.2.post1".into());
         let plan = super::base_path_patch::InstallPlan::prepare(&channel).unwrap();
-        state.run_uv(&python, &plan, mirror, log).unwrap();
+        state.run_uv(&python, None, &plan, mirror, log).unwrap();
         std::fs::write(var.join("pip-cache/sentinel"), "pip cache").unwrap();
         std::fs::write(var.join("uv-cache-v2/sentinel"), "uv cache").unwrap();
-        state.run_uv(&python, &plan, mirror, log).unwrap();
+        state.run_uv(&python, None, &plan, mirror, log).unwrap();
         assert_eq!(
             std::fs::read_to_string(var.join("pip-cache/sentinel")).unwrap(),
             "pip cache"
@@ -1381,13 +1432,13 @@ if module == 'pip':
         );
 
         let http_mirror = "http://mirror.example:8080/simple/";
-        state.run_uv(&python, &plan, http_mirror, log).unwrap();
+        state.run_uv(&python, None, &plan, http_mirror, log).unwrap();
 
         std::fs::write(dir.join("fail-pip"), "").unwrap();
-        assert!(state.run_uv(&python, &plan, mirror, log).is_err());
+        assert!(state.run_uv(&python, None, &plan, mirror, log).is_err());
         std::fs::remove_file(dir.join("fail-pip")).unwrap();
         std::fs::write(dir.join("fail-uv"), "").unwrap();
-        assert!(state.run_uv(&python, &plan, mirror, log).is_err());
+        assert!(state.run_uv(&python, None, &plan, mirror, log).is_err());
 
         assert_eq!(
             std::fs::read_to_string(&legacy_cache).unwrap(),
@@ -1440,6 +1491,11 @@ if module == 'pip':
                 );
             } else {
                 assert_eq!(call["link_mode"], "copy");
+                let inherited = std::env::var("UV_CONCURRENT_DOWNLOADS").ok();
+                let default = std::thread::available_parallelism()
+                    .is_ok_and(|n| n.get() <= 2)
+                    .then_some("4");
+                assert_eq!(call["downloads"].as_str(), inherited.as_deref().or(default));
                 assert_eq!(
                     call["program"],
                     python.with_file_name("uv").to_str().unwrap()
@@ -1459,7 +1515,7 @@ if module == 'pip':
         }
         std::fs::remove_file(dir.join("fail-uv")).unwrap();
         std::fs::write(dir.join("grow-cache"), "").unwrap();
-        let result = state.run_uv(&python, &plan, mirror, log);
+        let result = state.run_uv(&python, None, &plan, mirror, log);
         assert!(var.join("uv-cache-v2/sparse").is_file());
         assert!(result.unwrap_err().contains("缓存"));
         assert!(!dir.join("venv/.installer-tmp").exists());

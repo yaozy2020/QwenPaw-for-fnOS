@@ -214,28 +214,55 @@ impl VenvTransaction {
         pin_path: &Path,
         python: &Path,
     ) -> std::io::Result<Self> {
-        Self::prepare_using(active, seq, target_version, pin_path, python, |cmd| {
-            run_with_timeout(cmd, std::time::Duration::from_secs(180), "创建 venv")
-        })
+        Self::prepare_using(
+            active,
+            seq,
+            target_version,
+            pin_path,
+            python,
+            false,
+            |cmd| run_with_timeout(cmd, std::time::Duration::from_secs(180), "创建 venv"),
+        )
     }
 
-    pub(crate) fn prepare_with_python_cancellable(
+    pub(super) fn prepare_with_python_cancellable<'a>(
         active: &Path,
         seq: u64,
         target_version: &str,
         pin_path: &Path,
-        python: &Path,
+        python: &'a Path,
         state: &InstallState,
         pid_file: &Path,
-    ) -> std::io::Result<Self> {
-        Self::prepare_using(active, seq, target_version, pin_path, python, |cmd| {
-            state.run_cancellable_command(
-                cmd,
-                std::time::Duration::from_secs(180),
-                "创建 venv",
-                pid_file,
-            )
-        })
+    ) -> std::io::Result<(Self, Option<&'a Path>)> {
+        let mut probe = crate::child_process::runtime(python);
+        probe.args(["-IB", "-m", "pip", "--help"]);
+        let help = state.run_cancellable_command(
+            probe,
+            std::time::Duration::from_secs(15),
+            "检查 pip 引导能力",
+            pid_file,
+        )?;
+        let external = help.status.success()
+            && String::from_utf8_lossy(&help.stdout)
+                .lines()
+                .any(|line| line.split_whitespace().next() == Some("--python"));
+        let tx = Self::prepare_using(
+            active,
+            seq,
+            target_version,
+            pin_path,
+            python,
+            external,
+            |cmd| {
+                state.run_cancellable_command(
+                    cmd,
+                    std::time::Duration::from_secs(180),
+                    "创建 venv",
+                    pid_file,
+                )
+            },
+        )?;
+        Ok((tx, external.then_some(python)))
     }
 
     fn prepare_using<F>(
@@ -244,6 +271,7 @@ impl VenvTransaction {
         target_version: &str,
         pin_path: &Path,
         python: &Path,
+        without_pip: bool,
         run_command: F,
     ) -> std::io::Result<Self>
     where
@@ -266,7 +294,11 @@ impl VenvTransaction {
         let had_active = active.exists() && active.join("bin/python3").exists();
 
         let mut cmd = crate::child_process::runtime(python);
-        cmd.arg("-m").arg("venv").arg(&staged);
+        cmd.args(["-m", "venv"]);
+        if without_pip {
+            cmd.arg("--without-pip");
+        }
+        cmd.arg(&staged);
         let prepared = run_command(cmd).and_then(|output| {
             if output.status.success() {
                 Ok(())

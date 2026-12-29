@@ -93,8 +93,8 @@ fn cache_requires_isolation(path: &Path, uid: libc::uid_t) -> bool {
 }
 
 #[derive(Clone, Copy)]
-enum InstallerTool {
-    PipBootstrap,
+enum InstallerTool<'a> {
+    PipBootstrap(Option<&'a Path>),
     Uv,
 }
 
@@ -183,6 +183,7 @@ impl InstallState {
     pub(super) fn run_uv(
         &self,
         python: &Path,
+        external_pip: Option<&Path>,
         plan: &super::base_path_patch::InstallPlan<'_>,
         mirror: &str,
         pip_log: &str,
@@ -197,7 +198,7 @@ impl InstallState {
             .mode(0o700)
             .create(&scratch)
             .map_err(|e| format!("创建安装临时目录失败: {e}"))?;
-        let result = [InstallerTool::PipBootstrap, InstallerTool::Uv]
+        let result = [InstallerTool::PipBootstrap(external_pip), InstallerTool::Uv]
             .into_iter()
             .try_for_each(|tool| self.run_installer(python, plan, mirror, pip_log, tool, &scratch));
         let cleanup =
@@ -211,7 +212,7 @@ impl InstallState {
         plan: &super::base_path_patch::InstallPlan<'_>,
         mirror: &str,
         pip_log: &str,
-        tool: InstallerTool,
+        tool: InstallerTool<'_>,
         scratch: &Path,
     ) -> Result<(), String> {
         let append_log = matches!(tool, InstallerTool::Uv);
@@ -223,7 +224,7 @@ impl InstallState {
             .parent()
             .ok_or("安装日志路径缺少父目录")?;
         let cache_dir = var.join(match tool {
-            InstallerTool::PipBootstrap => "pip-cache",
+            InstallerTool::PipBootstrap(_) => "pip-cache",
             // Older installs patched hardlinked cache entries in place.
             InstallerTool::Uv => "uv-cache-v2",
         });
@@ -232,12 +233,19 @@ impl InstallState {
         std::fs::create_dir_all(&cache_dir)
             .map_err(|error| format!("创建安装缓存目录失败: {error}"))?;
         let mut cmd = match tool {
-            InstallerTool::PipBootstrap => {
-                let mut cmd = crate::child_process::runtime(python);
+            InstallerTool::PipBootstrap(external) => {
                 let requirements = plan.bootstrap_lock()?;
-                cmd.arg("-m")
-                    .arg("pip")
-                    .args(uv_bootstrap_args(&requirements));
+                let mut cmd = crate::child_process::runtime(external.unwrap_or(python));
+                if external.is_some() {
+                    cmd.args(["-IB", "-m", "pip", "--python"])
+                        .arg(python)
+                        .env("PIP_REQUIRE_VIRTUALENV", "1")
+                        .args(uv_bootstrap_args(&requirements))
+                        .arg("--no-compile");
+                } else {
+                    cmd.args(["-m", "pip"])
+                        .args(uv_bootstrap_args(&requirements));
+                }
                 if !mirror.is_empty() {
                     cmd.env("PIP_INDEX_URL", mirror);
                 }
@@ -256,13 +264,18 @@ impl InstallState {
                     // Patch files must never share an inode with the installer cache.
                     .env("UV_LINK_MODE", "copy")
                     .env("UV_DEFAULT_INDEX", mirror);
+                if std::env::var_os("UV_CONCURRENT_DOWNLOADS").is_none()
+                    && std::thread::available_parallelism().is_ok_and(|n| n.get() <= 2)
+                {
+                    cmd.env("UV_CONCURRENT_DOWNLOADS", "4");
+                }
                 cmd
             }
         };
         cmd.env("TMPDIR", scratch);
         cmd.env(
             match tool {
-                InstallerTool::PipBootstrap => "PIP_CACHE_DIR",
+                InstallerTool::PipBootstrap(_) => "PIP_CACHE_DIR",
                 InstallerTool::Uv => "UV_CACHE_DIR",
             },
             cache_dir,
