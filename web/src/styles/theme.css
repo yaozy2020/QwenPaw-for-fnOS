@@ -2,6 +2,14 @@
    颜色与品牌调色板全部在这里定义；共享层 css/*.css 只消费 var(--*)，不含颜色字面量。
    每个 token 组合（深/浅 × Miuix/飞牛）都必须定义契约里的 required 项。 */
 
+html[data-ui-style="miuix"] {
+  --control-border: var(--card-border);
+  --input-border: var(--hairline);
+  --switch-knob: var(--miuix-switch-knob);
+  --switch-knob-shadow: var(--miuix-switch-knob-shadow);
+  --switch-off: var(--miuix-switch-off);
+}
+
 /* 1. 飞牛风格 · 暗夜模式 */
 html[data-ui-style="fnos"][data-theme="dark"] {
   --bg: #141518;

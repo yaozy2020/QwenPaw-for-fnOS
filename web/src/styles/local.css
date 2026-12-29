@@ -226,9 +226,6 @@ html[data-theme="light"]:not([data-ui-style="miuix"]) :is(.brand-icon, .rail-bra
     color-scheme: dark
 }
 @media (max-width: 768px) {
-    .rail-brand {
-        display: none
-    }
     .icon-button {
         border-color: transparent;
         background: transparent;
@@ -400,60 +397,6 @@ html[data-ui-style][data-theme] .overview-web-cta {
 }
 
 @media (max-width: 768px) {
-    html[data-ui-style="miuix"][data-theme] {
-        scroll-padding-bottom: calc(104px + env(safe-area-inset-bottom, 0px))
-    }
-    html[data-ui-style="fnos"][data-theme] {
-        scroll-padding-bottom: calc(84px + env(safe-area-inset-bottom, 0px))
-    }
-    html[data-ui-style="miuix"][data-theme] body {
-        padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px))
-    }
-    html[data-ui-style="fnos"][data-theme] body {
-        padding-bottom: calc(76px + env(safe-area-inset-bottom, 0px))
-    }
-
-    html[data-ui-style] .section-nav a {
-        gap: 3px;
-        min-width: 0;
-        padding: 4px 0
-    }
-
-    /* 底栏用不透明底：构建管线只保留 -webkit-backdrop-filter，Chromium/WebView 不认该前缀，
-       半透明底会把下方文字直接透出来，看起来像重叠错位。 */
-    html[data-ui-style="miuix"][data-theme] .section-nav {
-        left: max(12px, env(safe-area-inset-left, 0px));
-        right: max(12px, env(safe-area-inset-right, 0px));
-        bottom: calc(12px + env(safe-area-inset-bottom, 0px));
-        gap: 0;
-        padding: 5px 6px;
-        border: 1px solid var(--hairline);
-        border-radius: var(--r-full);
-        background: var(--card-bg);
-        box-shadow: var(--shadow-pop)
-    }
-    html[data-ui-style="miuix"][data-theme] .section-nav a {
-        min-height: 50px;
-        padding: 4px 2px;
-        border-radius: var(--r-full)
-    }
-    html[data-ui-style="miuix"][data-theme] .section-nav a[aria-current="page"] {
-        background: var(--primary-soft);
-        color: var(--primary-text)
-    }
-
-    html[data-ui-style="fnos"][data-theme] .section-nav {
-        left: 0;
-        right: 0;
-        bottom: 0;
-        padding: 5px max(6px, env(safe-area-inset-right, 0px)) calc(5px + env(safe-area-inset-bottom, 0px)) max(6px, env(safe-area-inset-left, 0px));
-        border-radius: 0
-    }
-    html[data-ui-style="fnos"][data-theme] .section-nav a {
-        min-height: 50px;
-        padding: 4px 2px
-    }
-
     html[data-ui-style="miuix"][data-theme] .card {
         border: 1px solid transparent;
         border-radius: var(--r-lg);

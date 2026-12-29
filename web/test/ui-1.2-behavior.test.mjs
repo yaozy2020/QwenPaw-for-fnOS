@@ -3343,12 +3343,16 @@ browserTest("precheck business conflicts show bilingual port hints and never rea
       },
     },
   });
+  await page.clock.install();
   await page.goto(origin + prefix + "#configuration");
   await expect(page.locator("#btnChangeServicePort")).toBeEnabled();
   await page.locator("#btnChangeServicePort").click();
   await page.locator("#modalInput").fill(String(supervisorConflictPort));
   await page.locator("#modalConfirmBtn").click();
-  await expect(page.locator("#toast")).toContainText(`端口 ${supervisorConflictPort} 已被管理控制台占用，请改用 0 或空闲端口`);
+  const toast = page.locator("#toast");
+  await expect(toast).toContainText(`端口 ${supervisorConflictPort} 已被管理控制台占用，请改用 0 或空闲端口`);
+  await expect(toast).toHaveClass(/\bshow\b/);
+  await page.clock.fastForward(1500);
   await expect(page.locator("#customModal")).not.toHaveClass(/active/);
   assert.deepEqual(state.portChecksSeen, [{ method: "GET", port: supervisorConflictPort, target: "kernel" }]);
   assert.equal(state.posts.length, 0);
@@ -3356,7 +3360,11 @@ browserTest("precheck business conflicts show bilingual port hints and never rea
   await page.getByRole("button", { name: "修改反代端口" }).click();
   await page.locator("#modalInput").fill("19332");
   await page.locator("#modalConfirmBtn").click();
-  await expect(page.locator("#toast")).toContainText("端口 19332 已被 QwenPaw 内核占用，请改用 0 或空闲端口");
+  await expect(toast).toHaveText("端口 19332 已被 QwenPaw 内核占用，请改用 0 或空闲端口");
+  await page.clock.fastForward(1100);
+  await expect(toast).toHaveClass(/\bshow\b/);
+  await page.clock.fastForward(1400);
+  await expect(toast).not.toHaveClass(/\bshow\b/);
   await expect(page.locator("#customModal")).not.toHaveClass(/active/);
   assert.equal(state.posts.length, 0);
 });

@@ -1,12 +1,8 @@
-// 样式分三层：共享层骨架与两套风格层、消费方主题配色、消费方本地差异。
-// 顺序不能改：base.css 提供几何 token 与中性结构，两套风格层在其上覆盖；
-// 本地层必须排在共享层之后，靠"后者胜出"守住原有层叠结果。
-import "fnos-console-ui/css/base.css";
-import "fnos-console-ui/css/fnos.css";
-import "fnos-console-ui/css/miuix.css";
+import "./styles/console.css";
 import "./styles/theme.css";
 import "./styles/local.css";
 import { createApp, reactive, watch } from "vue";
+import { useToast } from "fnos-console-ui/toast";
 import App from "./App.vue";
 import { panelKey } from "./panelContext";
 declare const __PANEL_TEST__: boolean;
@@ -30,17 +26,16 @@ const prompt = createPrompt();
 const showModal = prompt.show;
 const trimApp = new TrimApp();
 
-// 新提示重置计时器，避免被上一条提示提前关闭。
-const toast = reactive({ message: "", visible: false });
-let toastTimer: ReturnType<typeof setTimeout> | null = null;
-function showToast(msg: string) {
-  toast.message = msg;
-  toast.visible = true;
-  if (toastTimer !== null) clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => {
-    toast.visible = false;
-    toastTimer = null;
-  }, 2500);
+const { toasts, push, dismiss } = useToast();
+const toast = reactive({
+  id: 0,
+  message: "",
+  get visible(): boolean { return toasts.some(item => item.id === this.id); },
+});
+function showToast(message: string) {
+  if (toast.id) dismiss(toast.id);
+  toast.message = message;
+  toast.id = push({ message, timeout: 2500 });
 }
 
 function errorMessage(error: unknown): string {
@@ -203,10 +198,7 @@ app.onUnmount(() => {
   authorizedDirsPanel.destroy();
   statusEvents?.close();
   statusEvents = null;
-  if (toastTimer !== null) {
-    clearTimeout(toastTimer);
-    toastTimer = null;
-  }
+  if (toast.id) dismiss(toast.id);
   window.removeEventListener("popstate", closeWebEntryOverlay);
   document.removeEventListener("keydown", handleOverlayKeydown);
   document.removeEventListener("visibilitychange", resumeVisiblePage);

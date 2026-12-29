@@ -1,27 +1,28 @@
 <script setup lang="ts">
 import { computed, useTemplateRef } from 'vue';
+import { MxPreferenceGroup } from 'fnos-console-ui/console';
 import ResetPasswordDialog from './ResetPasswordDialog.vue';
 import type { SettingsState } from '../settingsPanel';
 import type { StatusView } from '../statusPanel';
-import { localeMode, setLocaleMode, t, type LocaleMode, type MessageKey } from '../i18n';
-import { setThemeMode, setUiStyle, themeMode, uiStyle, type ThemeMode, type UiStyle } from '../theme';
+import { localeMode, setLocaleMode, t } from '../i18n';
+import { setThemeMode, setUiStyle, themeMode, uiStyle } from '../theme';
 
-const localeOptions: readonly { value: LocaleMode; labelKey: MessageKey }[] = [
-  { value: 'system', labelKey: 'config.languageSystem' },
-  { value: 'zh-CN', labelKey: 'config.languageZh' },
-  { value: 'en', labelKey: 'config.languageEn' },
-];
+const localeOptions = computed(() => [
+  { value: 'system', label: t('config.languageSystem') },
+  { value: 'zh-CN', label: t('config.languageZh') },
+  { value: 'en', label: t('config.languageEn') },
+] as const);
 
-const themeOptions: readonly { value: ThemeMode; labelKey: MessageKey }[] = [
-  { value: 'system', labelKey: 'config.themeSystem' },
-  { value: 'light', labelKey: 'config.themeLight' },
-  { value: 'dark', labelKey: 'config.themeDark' },
-];
+const themeOptions = computed(() => [
+  { value: 'system', label: t('config.themeSystem') },
+  { value: 'light', label: t('config.themeLight') },
+  { value: 'dark', label: t('config.themeDark') },
+] as const);
 
-const uiStyleOptions: readonly { value: UiStyle; labelKey: MessageKey }[] = [
-  { value: 'miuix', labelKey: 'config.uiStyleMiuix' },
-  { value: 'fnos', labelKey: 'config.uiStyleFnos' },
-];
+const uiStyleOptions = computed(() => [
+  { value: 'miuix', label: t('config.uiStyleMiuix') },
+  { value: 'fnos', label: t('config.uiStyleFnos') },
+] as const);
 
 const props = defineProps<{ state: SettingsState; service: Pick<StatusView, 'servicePort' | 'reachable' | 'auth'> }>();
 const emit = defineEmits<{ servicePort: []; proxyPort: []; retryProxy: []; scope: [value: boolean]; reset: [password: string]; migrate: [] }>();
@@ -36,24 +37,12 @@ function changeScope(event: Event) {
 <template>
   <section class="settings-group">
     <h3>{{ t('config.appearanceSection') }}</h3>
-    <div class="info-row">
-      <span class="info-label" id="languageFieldLabel">{{ t('config.language') }}</span>
-      <div class="log-level-group" id="localeModeGroup" role="group" aria-labelledby="languageFieldLabel">
-        <button v-for="option in localeOptions" :key="option.value" type="button" class="btn-outline btn-xs log-level-btn" :data-locale-option="option.value" :aria-pressed="localeMode === option.value" @click="setLocaleMode(option.value)">{{ t(option.labelKey) }}</button>
-      </div>
-    </div>
-    <div class="info-row">
-      <span class="info-label" id="themeFieldLabel">{{ t('config.theme') }}</span>
-      <div class="log-level-group" id="themeModeGroup" role="group" aria-labelledby="themeFieldLabel">
-        <button v-for="option in themeOptions" :key="option.value" type="button" class="btn-outline btn-xs log-level-btn" :data-theme-option="option.value" :aria-pressed="themeMode === option.value" @click="setThemeMode(option.value)">{{ t(option.labelKey) }}</button>
-      </div>
-    </div>
-    <div class="info-row">
-      <span class="info-label" id="uiStyleFieldLabel">{{ t('config.uiStyle') }}</span>
-      <div class="log-level-group" id="uiStyleGroup" role="group" aria-labelledby="uiStyleFieldLabel">
-        <button v-for="option in uiStyleOptions" :key="option.value" type="button" class="btn-outline btn-xs log-level-btn" :data-ui-style-option="option.value" :aria-pressed="uiStyle === option.value" @click="setUiStyle(option.value)">{{ t(option.labelKey) }}</button>
-      </div>
-    </div>
+    <MxPreferenceGroup name="locale" :label="t('config.language')" :buttons="{ labelId: 'languageFieldLabel', groupId: 'localeModeGroup' }"
+      :options="localeOptions" :active="localeMode" @select="setLocaleMode" />
+    <MxPreferenceGroup name="theme" :label="t('config.theme')" :buttons="{ labelId: 'themeFieldLabel', groupId: 'themeModeGroup' }"
+      :options="themeOptions" :active="themeMode" @select="setThemeMode" />
+    <MxPreferenceGroup name="ui-style" :label="t('config.uiStyle')" :buttons="{ labelId: 'uiStyleFieldLabel', groupId: 'uiStyleGroup' }"
+      :options="uiStyleOptions" :active="uiStyle" @select="setUiStyle" />
   </section>
   <section class="settings-group">
     <h3>{{ t('config.networkSection') }}</h3>
