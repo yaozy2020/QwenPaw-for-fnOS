@@ -1,11 +1,15 @@
 <script setup lang="ts">
 import { computed, useTemplateRef } from 'vue';
 import { MxAboutDialog } from 'fnos-console-ui/console';
+import { usePanel } from '../panelContext';
+import { statusSummary } from '../statusSummary';
 import { t, type MessageKey } from '../i18n';
 
 declare const __APP_VERSION__: string;
 const appVersion = __APP_VERSION__;
 const dialog = useTemplateRef<InstanceType<typeof MxAboutDialog>>('dialog');
+const panel = usePanel();
+const runtime = computed(() => statusSummary(panel.status.view.data));
 const faqItems: readonly { q: MessageKey; a: MessageKey }[] = [
   { q: 'about.faq1.q', a: 'about.faq1.a' },
   { q: 'about.kernelPatch.q', a: 'about.kernelPatch.a' },
@@ -31,5 +35,18 @@ defineExpose({ open: () => dialog.value?.open() });
     :links-label="t('about.linksAria')"
     :links="links"
     :faq-title="t('about.faqTitle')" :questions="questions"
-    :feedback="{ label: t('about.feedbackGroup'), value: feedbackGroup, copy: t('about.copyGroup'), copied: t('about.groupCopied'), failed: t('about.copyFailed') }" />
+    :feedback="{ label: t('about.feedbackGroup'), value: feedbackGroup, copy: t('about.copyGroup'), copied: t('about.groupCopied'), failed: t('about.copyFailed') }">
+    <template #runtime>
+      <div class="about-runtime">
+        <div class="info-row">
+          <span class="info-label">{{ t('deploy.currentKernelVersion') }}</span>
+          <strong class="info-val">{{ panel.status.view.version }}</strong>
+        </div>
+        <div class="info-row">
+          <span class="info-label">{{ t('about.runtimeState') }}</span>
+          <span class="info-val is-text">{{ runtime.title }}</span>
+        </div>
+      </div>
+    </template>
+  </MxAboutDialog>
 </template>

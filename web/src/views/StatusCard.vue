@@ -1,25 +1,12 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { formatMem, type StatusData } from '../statusStore';
-import { currentLocale, t } from '../i18n';
+import { isRunning, statusSummary } from '../statusSummary';
+import { t } from '../i18n';
 
 const props = defineProps<{ data: StatusData | null; uptime: string; cpu: number | null; memKB: number | null }>();
-const running = computed(() => props.data?.running && props.data.installed !== false && !props.data.degraded);
-const summary = computed(() => {
-  const data = props.data;
-  if (!data) return { state: 'connecting', title: t('overview.connecting'), description: t('overview.connectingDesc') };
-  if (data.degraded) {
-    const detail = data.degradedDetail ? (currentLocale.value === 'en' ? ` (${data.degradedDetail})` : `（${data.degradedDetail}）`) : '';
-    return { state: 'degraded', title: t('status.unreachable'), description: t('status.desc.unreachable', { detail }) };
-  }
-  if (data.recoveryReason) return { state: 'degraded', title: t('status.recovery'), description: t('status.desc.recovery', { reason: data.recoveryReason }) };
-  if (data.installed === false) return { state: 'uninstalled', title: t('status.uninstalled'), description: t('status.desc.uninstalled') };
-  if (running.value && data.startup === 'starting') return { state: 'connecting', title: t('status.starting'), description: t('status.desc.starting') };
-  if (running.value && data.startup === 'unconfirmed') return { state: 'degraded', title: t('status.unconfirmed'), description: t('status.desc.unconfirmed') };
-  return running.value
-    ? { state: 'running', title: t('status.running'), description: t('status.desc.running') }
-    : { state: 'stopped', title: t('status.stopped'), description: data.autostartPaused ? t('status.desc.paused') : t('status.desc.stopped') };
-});
+const running = computed(() => isRunning(props.data));
+const summary = computed(() => statusSummary(props.data));
 </script>
 
 <template>

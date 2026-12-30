@@ -616,7 +616,8 @@ browserTest("DSH overview keeps service and deployment cards together in four ex
     const { page, state } = await fixture(t, { viewport: {width, height: 844}, status: runningStatus, uiStyle: 'fnos' });
     await page.goto(origin + prefix);
     const nav = page.getByRole("navigation", {name: "控制台分区"});
-    await expect(nav.getByRole("link")).toHaveText(["概览", "配置", "授权与备份", "日志"]);
+    await expect(nav.locator(".desktop-nav-label")).toHaveText(["概览", "配置", "授权与备份", "日志"]);
+    await expect(nav.locator(".mobile-nav-label")).toHaveText(["概览", "配置", "授权", "日志"]);
     await expect(page.locator("#version")).toBeVisible();
     const service = await box(page.locator("#overview"));
     const version = await box(page.locator("#version"));
@@ -632,17 +633,17 @@ browserTest("DSH overview keeps service and deployment cards together in four ex
       assert.ok(version.y >= service.y + service.height);
       for (const link of await nav.getByRole("link").all()) {
         const icon = await box(link.locator("svg"));
-        const label = await box(link.locator("span"));
+        const label = await box(link.locator(".mobile-nav-label"));
         assert.ok(icon.y + icon.height <= label.y);
       }
     }
     assert.ok(!state.requestPaths.some(({path}) => path === "kernel/versions"));
     await page.getByRole('button', {name:'检查更新', exact: true }).click();
-    await expect(nav.locator('[aria-current="page"]')).toHaveText("概览");
+    await expect(nav.locator('[aria-current="page"] .desktop-nav-label')).toHaveText("概览");
     await expect(page.locator("#overview")).toBeVisible();
     await expect(page.locator("#btnUpgradeAction")).toBeEnabled();
     await page.goto(origin + prefix + "#plugins");
-    await expect(nav.locator('[aria-current="page"]')).toHaveText("概览");
+    await expect(nav.locator('[aria-current="page"] .desktop-nav-label')).toHaveText("概览");
     await expect(page).toHaveURL(/#overview$/);
   }
 });
@@ -1984,7 +1985,8 @@ for (const uiStyle of ["miuix", "fnos"]) {
       await page.goto(origin + prefix);
       const nav = page.locator("#mobileSectionNav");
       await expect(nav).toBeVisible();
-      await expect(nav.locator("a")).toHaveText(["概览", "配置", "授权与备份", "日志"]);
+      await expect(nav.locator(".desktop-nav-label")).toHaveText(["概览", "配置", "授权与备份", "日志"]);
+      await expect(nav.locator(".mobile-nav-label")).toHaveText(["概览", "配置", "授权", "日志"]);
 
       const geometry = await nav.evaluate(element => {
         const r = element.getBoundingClientRect();
@@ -1992,7 +1994,7 @@ for (const uiStyle of ["miuix", "fnos"]) {
           x: r.x, width: r.width, top: r.top, bottom: r.bottom, height: r.height,
           links: [...element.querySelectorAll("a")].map(a => {
             const ar = a.getBoundingClientRect();
-            const span = a.querySelector("span").getBoundingClientRect();
+            const span = a.querySelector(".mobile-nav-label").getBoundingClientRect();
             return { width: ar.width, height: ar.height, labelHeight: span.height, scrollHeight: a.scrollHeight, clientHeight: a.clientHeight };
           }),
         };
@@ -2002,7 +2004,8 @@ for (const uiStyle of ["miuix", "fnos"]) {
         assert.equal(geometry.width, width);
         assert.ok(Math.abs(geometry.bottom - 844) <= 1);
       } else {
-        assert.ok(geometry.x <= 16 && geometry.x + geometry.width >= width - 16, `Miuix floating bar too narrow: ${JSON.stringify(geometry)}`);
+        assert.ok(geometry.x >= 8 && geometry.x <= 36, `Miuix floating bar inset out of range: ${JSON.stringify(geometry)}`);
+        assert.ok(Math.abs(geometry.x - (width - geometry.x - geometry.width)) <= 1, `Miuix floating bar is not centred: ${JSON.stringify(geometry)}`);
       }
       for (const link of geometry.links) {
         assert.ok(link.width >= 44 && link.height >= 44, `link below touch target: ${JSON.stringify(link)}`);
@@ -2182,7 +2185,8 @@ for (const uiStyle of ["miuix", "fnos"]) {
       const { page } = await fixture(t, { viewport: { width, height: 844 }, status: runningStatus, uiStyle, locale: "en" });
       await page.goto(origin + prefix);
       const nav = page.locator("#mobileSectionNav");
-      await expect(nav.locator("a")).toHaveText(["Overview", "Settings", "Auth & Backup", "Logs"]);
+      await expect(nav.locator(".desktop-nav-label")).toHaveText(["Overview", "Settings", "Access & Backup", "Logs"]);
+      await expect(nav.locator(".mobile-nav-label")).toHaveText(["Overview", "Settings", "Access", "Logs"]);
 
       const links = await nav.evaluate(element => [...element.querySelectorAll("a")].map(a => {
         const walker = document.createTreeWalker(a, NodeFilter.SHOW_TEXT, { acceptNode: n => n.nodeValue.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT });
@@ -2194,7 +2198,7 @@ for (const uiStyle of ["miuix", "fnos"]) {
           for (const r of range.getClientRects()) if (r.width > 0 && r.height > 0) tops.add(Math.round(r.top));
         }
         const rect = a.getBoundingClientRect();
-        const label = a.querySelector("span");
+        const label = a.querySelector(".mobile-nav-label");
         return {
           text: a.textContent.trim(), lines: tops.size, width: rect.width, height: rect.height,
           clipped: label ? label.scrollWidth > label.clientWidth + 1 : false,
@@ -2473,7 +2477,8 @@ browserTest("mobile navigation exposes four pages and synchronizes hash and hist
   await expect(nav).toHaveCSS("display", "grid");
   await expect(nav).toHaveCSS("position", "fixed");
   assert.equal(await nav.locator("a").count(), 4);
-  await expect(nav.locator("a")).toHaveText(["概览", "配置", "授权与备份", "日志"]);
+  await expect(nav.locator(".desktop-nav-label")).toHaveText(["概览", "配置", "授权与备份", "日志"]);
+  await expect(nav.locator(".mobile-nav-label")).toHaveText(["概览", "配置", "授权", "日志"]);
   for (const link of await nav.locator("a").all()) {
     const size = await link.boundingBox();
     assert.ok(size && size.width >= 44 && size.height >= 44);
@@ -2508,6 +2513,30 @@ browserTest("mobile navigation exposes four pages and synchronizes hash and hist
   await page.keyboard.press("Enter");
   await expect(configuration).toHaveAttribute("aria-current", "page");
   assert.equal(await page.evaluate(() => location.hash), "#configuration");
+});
+
+browserTest("section navigation keeps long accessible names and swaps labels per breakpoint", async t => {
+  for (const [viewport, wide] of [[desktop, true], [{ width: 390, height: 844 }, false]]) {
+    const { page } = await fixture(t, { viewport, status: runningStatus });
+    await page.goto(origin + prefix);
+    const nav = page.locator("#mobileSectionNav");
+    const names = await nav.locator("a").evaluateAll(links => links.map(link => link.getAttribute("aria-label")));
+    assert.deepEqual(names, ["概览", "配置", "授权与备份", "日志"], "links keep the long label as accessible name");
+    if (wide) {
+      await expect(nav.locator(".desktop-nav-label").first()).toBeVisible();
+      await expect(nav.locator(".mobile-nav-label").first()).toBeHidden();
+    } else {
+      await expect(nav.locator(".desktop-nav-label").first()).toBeHidden();
+      await expect(nav.locator(".mobile-nav-label").first()).toBeVisible();
+    }
+  }
+
+  const { page } = await fixture(t, { viewport: { width: 390, height: 844 }, status: runningStatus, locale: "en" });
+  await page.goto(origin + prefix);
+  const nav = page.locator("#mobileSectionNav");
+  await expect(nav.locator(".mobile-nav-label")).toHaveText(["Overview", "Settings", "Access", "Logs"]);
+  const names = await nav.locator("a").evaluateAll(links => links.map(link => link.getAttribute("aria-label")));
+  assert.deepEqual(names, ["Overview", "Settings", "Access & Backup", "Logs"], "English links keep the long accessible name");
 });
 
 for (const width of [360, 390, 768, 1440]) {
@@ -3185,7 +3214,7 @@ browserTest('blocked pushState leaves native anchors and manual log reads availa
 browserTest('version and log history keep title, active link, focus and reads in sync', async t => {
   const { page, state } = await fixture(t, { status: runningStatus, initScript: installStatusEventHost });
   await page.goto(origin + prefix + '#version');
-  const active = page.locator('#mobileSectionNav a[aria-current="page"]');
+  const active = page.locator('#mobileSectionNav a[aria-current="page"] .desktop-nav-label');
   await expect(active).toHaveText('概览');
   await expect(page.locator('#sectionTitle')).toHaveText('概览');
   assert.deepEqual(state.liveLogQueries, []);

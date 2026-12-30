@@ -409,3 +409,24 @@ html[data-ui-style="miuix"] .log-level-btn[aria-pressed="true"] {
 html[data-ui-style="miuix"] #toast {
   border-color: transparent;
 }
+
+/* 移动底栏沿用共享层在 KimiCode 已验证的紧凑尺寸：命中区 44px、选中态 10px 圆角、
+   更大的两侧留白与收小的标签字号。桌面侧栏不受影响。
+   底色仍用共享层默认的 --card-bg：本项目的 --tabbar-bg 在 Miuix 下是半透明，
+   用作底栏底色会让页面文字透出来。 */
+@media (max-width: 768px) {
+  html[data-ui-style] {
+    --bar-height: 44px;
+    --bar-padding: 0 1px;
+    --bar-space: 104px;
+    --bar-scroll: 120px;
+    --bar-radius: 10px;
+  }
+  html[data-ui-style="miuix"] {
+    --bar-inset: clamp(8px, (100vw - 280px) / 2, var(--nav-inset));
+    --bar-bottom: max(var(--nav-inset), env(safe-area-inset-bottom, 0px));
+  }
+  html[data-ui-style][data-theme] .section-nav .mobile-nav-label {
+    font-size: clamp(11px, 3vw, 12px);
+  }
+}

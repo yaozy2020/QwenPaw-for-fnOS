@@ -7,7 +7,7 @@ export const en: Record<MessageKey, string> = {
   "nav.overview": "Overview",
   "nav.configuration": "Settings",
   "nav.authorization": "Access & Backup",
-  "nav.authorizationShort": "Auth & Backup",
+  "nav.authorizationShort": "Access",
   "nav.logs": "Logs",
 
   // Header entry & badge
@@ -528,6 +528,7 @@ export const en: Record<MessageKey, string> = {
 
   "about.title": "About QwenPaw",
   "about.versionBadge": "Version v{version}",
+  "about.runtimeState": "Service status",
   "about.linksAria": "Project links",
   "about.upstreamTitle": "Upstream QwenPaw Repository",
   "about.wrapperTitle": "QwenPaw for fnOS Repository",

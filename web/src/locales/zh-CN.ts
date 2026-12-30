@@ -5,7 +5,7 @@ export const zhCN = {
   "nav.overview": "概览",
   "nav.configuration": "配置",
   "nav.authorization": "授权与备份",
-  "nav.authorizationShort": "授权与备份",
+  "nav.authorizationShort": "授权",
   "nav.logs": "日志",
 
   // Header entry & badge
@@ -526,6 +526,7 @@ export const zhCN = {
 
   "about.title": "关于 QwenPaw",
   "about.versionBadge": "当前版本 v{version}",
+  "about.runtimeState": "服务状态",
   "about.linksAria": "项目地址",
   "about.upstreamTitle": "上游 QwenPaw 项目",
   "about.wrapperTitle": "QwenPaw for fnOS 项目",

@@ -2,7 +2,7 @@
 import { computed } from 'vue';
 import { MxSectionNav, type SectionNavItem } from 'fnos-console-ui';
 import PawIcon from './PawIcon.vue';
-import { sectionNavLabel, sectionOrder, type Section } from '../navigation';
+import { sectionLabel, sectionNavLabel, sectionOrder, type Section } from '../navigation';
 import { usePanel } from '../panelContext';
 import { t } from '../i18n';
 const { navigation } = usePanel();
@@ -19,7 +19,8 @@ const items = computed<readonly SectionNavItem[]>(() =>
   sectionOrder.map((id) => ({
     id,
     href: `#${id}`,
-    label: sectionNavLabel(id),
+    label: sectionLabel(id),
+    shortLabel: sectionNavLabel(id),
     icon: iconBySection[id],
   })),
 );
