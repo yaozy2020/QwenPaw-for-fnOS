@@ -49,6 +49,8 @@ html[data-ui-style="fnos"][data-theme="dark"] {
   --danger: #dc4446;
   --on-danger: #ffffff;
   --danger-text: #ff7875;
+  /* 实心危险按钮的填充色（契约必填）：--danger-text 在深色下是浅红，配白字达不到 4.5:1 */
+  --danger-fill: #c53334;
   --danger-bg: rgba(220, 68, 70, 0.16);
   --danger-border: rgba(255, 120, 117, 0.28);
   --terminal-bg: #141414;
@@ -113,6 +115,8 @@ html[data-ui-style="fnos"][data-theme="light"] {
   --danger: #c53334;
   --on-danger: #fff;
   --danger-text: #bb3035;
+  /* 实心危险按钮的填充色（契约必填）：与 --danger-text 同值，浅色下本就达标 */
+  --danger-fill: #bb3035;
   --danger-bg: rgba(255, 77, 79, 0.09);
   --danger-border: rgba(255, 77, 79, 0.22);
   --terminal-bg: #1a1a1a;
@@ -181,7 +185,9 @@ html[data-ui-style="miuix"][data-theme="light"] {
   --warning-bg: #fbf1e0;
   --warning-border: #f0d9b8;
   --danger: #c0392b;
-  --on-danger: var(--text-main);
+  /* 实心危险按钮：填充色配白字在两种风格下都达到 4.5:1 */
+  --on-danger: #fff;
+  --danger-fill: #c0392b;
   --danger-text: #c0392b;
   --danger-bg: #fbeaea;
   --danger-border: #f0cccc;
@@ -246,7 +252,8 @@ html[data-ui-style="miuix"][data-theme="dark"] {
   --warning-bg: rgba(210, 153, 34, 0.14);
   --warning-border: rgba(210, 153, 34, 0.28);
   --danger: #ff7b72;
-  --on-danger: var(--text-main);
+  --on-danger: #fff;
+  --danger-fill: #c0392b;
   --danger-text: #ff7b72;
   --danger-bg: rgba(248, 81, 73, 0.14);
   --danger-border: rgba(248, 81, 73, 0.28);

@@ -246,7 +246,8 @@ html[data-theme="light"]:not([data-ui-style="miuix"]) :is(.brand-icon, .rail-bra
         border-color: var(--danger-border);
         border-radius: var(--r-sm)
     }
-    .card .btn-primary {
+    .card .btn-primary,
+    .card .btn-danger {
         border-radius: var(--r-sm)
     }
     .card .btn-xs {
@@ -462,9 +463,12 @@ html[data-ui-style][data-theme] .overview-web-cta {
         color: var(--danger-text)
     }
     html[data-ui-style="miuix"][data-theme] .service-actions .btn-primary,
-    html[data-ui-style="miuix"][data-theme] #version > .card-actions .btn-primary {
+    html[data-ui-style="miuix"][data-theme] #version > .card-actions :is(.btn-primary, .btn-danger) {
         border: 1px solid transparent;
-        border-radius: 14px;
+        border-radius: 14px
+    }
+    html[data-ui-style="miuix"][data-theme] .service-actions .btn-primary,
+    html[data-ui-style="miuix"][data-theme] #version > .card-actions .btn-primary {
         background: var(--primary);
         color: var(--on-primary)
     }

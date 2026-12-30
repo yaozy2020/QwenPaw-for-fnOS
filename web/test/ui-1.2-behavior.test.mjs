@@ -525,7 +525,16 @@ browserTest("downgrade warning and kernel removal keep their layouts when reveal
   await expect(page.locator("#targetVersion")).toContainText("2.0.0");
   await expect(page.locator("#downgradeWarnBar")).toBeHidden();
   await page.evaluate(() => window.pickVersion("1.9.0"));
-  await expect(page.locator("#btnUpgradeAction")).toHaveText("降级至 v1.9.0");
+  const downgrade = page.locator("#btnUpgradeAction");
+  await expect(downgrade).toHaveText("降级至 v1.9.0");
+  const settledFill = () => downgrade.evaluate(async el => {
+    await Promise.all(el.getAnimations().map(animation => animation.finished));
+    return getComputedStyle(el).backgroundColor;
+  });
+  const fill = await settledFill();
+  await downgrade.hover();
+  await expect(downgrade).toHaveCSS("filter", "brightness(0.94)");
+  assert.equal(await settledFill(), fill);
   await expect(page.locator("#downgradeWarnBar")).toBeVisible();
   await expect(page.locator("#downgradeWarnBar")).toHaveCSS("display", "flex");
   await page.evaluate(() => window.pickVersion("2.0.0"));
