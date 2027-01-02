@@ -58,7 +58,7 @@ HUB_SOURCE_URL = (
     f"{UPSTREAM_COMMIT}/src/qwenpaw/hub/static_files.py"
 )
 APP_MODULES = ("app/console_static.py", "app/base_path.py", "app/_app.py", "app/auth.py")
-EXPECTED_TESTS = 34
+EXPECTED_TESTS = 36
 
 
 def checked_bytes(path: Path, digest: str) -> bytes:

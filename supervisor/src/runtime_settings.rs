@@ -144,10 +144,13 @@ fn failed(message: impl Into<String>) -> ManagementError {
     ManagementError::OperationFailed(message.into())
 }
 
-async fn spawn_healthy(core: &ManagementCore) -> Result<(), String> {
+async fn spawn_healthy(
+    core: &ManagementCore,
+    plan: Option<crate::runtime::RuntimePlan>,
+) -> Result<(), String> {
     let kernel = Arc::clone(&core.kernel);
     tokio::task::spawn_blocking(move || {
-        kernel.spawn()?;
+        kernel.spawn_with(plan.as_ref())?;
         kernel
             .wait_healthy(crate::kernel::READY_TIMEOUT)
             .map_err(|error| format!("内核健康检查未通过: {error}"))
@@ -176,6 +179,14 @@ pub async fn apply(core: &ManagementCore, patch: SettingsPatch) -> ApplyOutcome 
             Ok(installed) => installed,
             Err(error) => return outcome(Err(failed(error.to_string())), false, false),
         }
+    };
+    let plan = if installed && restart {
+        match core.preflight_runtime().await {
+            Ok(plan) => Some(plan),
+            Err(error) => return outcome(Err(failed(error)), false, false),
+        }
+    } else {
+        None
     };
     let var = core.var_dir.clone();
     let ui = core.ui_config_file.clone();
@@ -237,7 +248,7 @@ pub async fn apply(core: &ManagementCore, patch: SettingsPatch) -> ApplyOutcome 
         .map_err(|error| error.to_string())?
         .map_err(|error| format!("写入配置失败: {error}"))?;
         if installed && restart {
-            spawn_healthy(core).await?;
+            spawn_healthy(core, plan.clone()).await?;
         }
         let ui = core.ui_config_file.clone();
         tokio::task::spawn_blocking(move || {
@@ -292,7 +303,7 @@ pub async fn apply(core: &ManagementCore, patch: SettingsPatch) -> ApplyOutcome 
                     core.kernel.set_port(old_port);
                     let _ = core.kernel.set_log_level(&old_level);
                     let restored = if installed && restart && !core.kernel.shutting_down() {
-                        spawn_healthy(core).await
+                        spawn_healthy(core, plan.clone()).await
                     } else {
                         Ok(())
                     };
@@ -540,7 +551,7 @@ mod tests {
         let python = root.join("home/venv/bin/python3");
         std::fs::write(
             &python,
-            "#!/usr/bin/python3\nimport sys\nfrom http.server import BaseHTTPRequestHandler, HTTPServer\nif '-c' in sys.argv:\n    print('2.3.0'); sys.exit(0)\nport = int(sys.argv[sys.argv.index('--port') + 1])\nclass H(BaseHTTPRequestHandler):\n    def do_GET(self):\n        body = b'{\"version\":\"2.3.0\"}'\n        self.send_response(200); self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)\n    def log_message(self, *a):\n        pass\nHTTPServer(('127.0.0.1', port), H).serve_forever()\n",
+            "#!/usr/bin/python3\nimport sys\nfrom http.server import BaseHTTPRequestHandler, HTTPServer\nif '-c' in sys.argv:\n    print('2.3.0'); sys.exit(0)\nport = int(sys.argv[sys.argv.index('--port') + 1])\nclass H(BaseHTTPRequestHandler):\n    def do_GET(self):\n        body = b'{\"version\":\"2.3.0\",\"fnos_core_ready\":true}'\n        self.send_response(200); self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)\n    def log_message(self, *a):\n        pass\nHTTPServer(('127.0.0.1', port), H).serve_forever()\n",
         )
         .unwrap();
         let _kernel = crate::api::test_support::KernelGuard(Arc::clone(&core.kernel));

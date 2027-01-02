@@ -61,8 +61,8 @@ fn upload_time(raw: &str) -> Option<String> {
 }
 
 fn record(releases: &mut Releases, filename: &str, date: Option<&str>) {
-    if let Some(version) = artifact_version(filename) {
-        let first = releases.entry(version.to_string()).or_default();
+    if let Some(version) = artifact_version(filename).and_then(crate::version::exact_version) {
+        let first = releases.entry(version).or_default();
         if let Some(date) = date.and_then(upload_time) {
             if first.as_ref().is_none_or(|existing| &date < existing) {
                 *first = Some(date);
@@ -75,6 +75,7 @@ fn parse_json_index(body: &[u8]) -> Result<Releases, IndexError> {
     #[derive(serde::Deserialize)]
     struct File {
         filename: String,
+        yanked: Option<serde_json::Value>,
         #[serde(rename = "upload-time")]
         date: Option<String>,
     }
@@ -85,7 +86,9 @@ fn parse_json_index(body: &[u8]) -> Result<Releases, IndexError> {
     let index: Index = serde_json::from_slice(body).map_err(|_| IndexError::Empty)?;
     let mut versions = Releases::new();
     for file in index.files {
-        record(&mut versions, &file.filename, file.date.as_deref());
+        if file.yanked.is_none_or(|value| value == false) {
+            record(&mut versions, &file.filename, file.date.as_deref());
+        }
     }
     if versions.is_empty() {
         Err(IndexError::Empty)
@@ -99,7 +102,7 @@ pub fn parse_simple_index(base: &Url, html: &str) -> Result<Releases, IndexError
     use scraper::{Html, Selector};
 
     let document = Html::parse_document(html);
-    let selector = Selector::parse("a[href]").expect("static link selector");
+    let selector = Selector::parse("a[href]:not([data-yanked])").expect("static link selector");
     let mut versions = Releases::new();
     for anchor in document.select(&selector) {
         let Some(href) = anchor.value().attr("href") else {
@@ -312,6 +315,23 @@ mod tests {
                 .map(str::to_string)
                 .collect()
         );
+    }
+
+    #[test]
+    fn floating_install_excludes_withdrawn_files_for_both_index_formats() {
+        let base = Url::parse("https://example.org/simple/qwenpaw/").unwrap();
+        let html = r#"<a href="qwenpaw-3.0.zip" data-yanked>withdrawn</a>
+            <a href="qwenpaw-2.3.1.POST1.zip">stable</a>"#;
+        let json = br#"{"files":[{"filename":"qwenpaw-3.0.zip","yanked":"reason"},
+            {"filename":"qwenpaw-4.0.zip","yanked":true},
+            {"filename":"qwenpaw-2.3.1.post1.zip","yanked":false}]}"#;
+        for releases in [
+            parse_simple_index(&base, html).unwrap(),
+            parse_json_index(json).unwrap(),
+        ] {
+            assert_eq!(releases.len(), 1);
+            assert!(releases.contains_key("2.3.1.post1"));
+        }
     }
 
     #[test]

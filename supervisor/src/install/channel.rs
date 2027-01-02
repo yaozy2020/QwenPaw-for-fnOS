@@ -37,12 +37,35 @@ pub enum InstallChannel {
 impl InstallChannel {
     /// 控制台/桥送来的 version 字段 → 渠道;非法值返回 None(调用方拒绝请求)。
     pub fn parse(v: &str) -> Option<InstallChannel> {
-        match v {
-            "latest" => Some(InstallChannel::Latest),
-            "beta" | "pre" => Some(InstallChannel::Beta),
-            other if is_safe_exact_version(other) => Some(InstallChannel::Exact(other.to_string())),
-            _ => None,
+        match v.to_ascii_lowercase().as_str() {
+            "latest" => Some(Self::Latest),
+            "beta" | "pre" => Some(Self::Beta),
+            _ => crate::version::exact_version(v).map(Self::Exact),
         }
+    }
+
+    pub(super) fn resolve(
+        self,
+        fetch: impl FnOnce() -> Result<crate::version_index::Releases, String>,
+    ) -> Result<String, String> {
+        if let Self::Exact(version) = self {
+            return crate::version::exact_version(&version).ok_or_else(|| "精确版本无效".into());
+        }
+        let beta = self == Self::Beta;
+        let versions = crate::version::build_version_list(&fetch()?, "");
+        let picked = if beta {
+            versions.latest_beta
+        } else {
+            versions.latest_stable
+        };
+        crate::version::exact_version(&picked).ok_or_else(|| {
+            if beta {
+                "下载源未提供可用的预发布版本"
+            } else {
+                "下载源未提供可用的稳定版本"
+            }
+            .into()
+        })
     }
 }
 
@@ -74,19 +97,13 @@ pub fn uv_bootstrap_args(requirements: &Path) -> Vec<String> {
 }
 
 /// uv 只向当前暂存 venv 安装；镜像经 UV_DEFAULT_INDEX 传递。
-pub fn uv_args(channel: &InstallChannel) -> Vec<String> {
-    let mut args: Vec<String> = ["pip", "install", "--upgrade"]
-        .iter()
-        .map(|value| (*value).to_string())
-        .collect();
-    if channel == &InstallChannel::Beta {
-        args.push("--pre".into());
-    }
-    args.push(match channel {
-        InstallChannel::Exact(version) => format!("qwenpaw=={version}"),
-        _ => "qwenpaw".into(),
-    });
-    args
+pub(super) fn uv_args(version: &str) -> Vec<String> {
+    vec![
+        "pip".into(),
+        "install".into(),
+        "--upgrade".into(),
+        format!("qwenpaw=={version}"),
+    ]
 }
 
 /// Mirror URLs use the same narrow alphabet at platform configuration and install time.
@@ -149,6 +166,36 @@ pub fn sanitize_mirror(mirror: &str) -> String {
         mirror.to_string()
     } else {
         String::new()
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::InstallChannel;
+
+    #[test]
+    fn exact_selection_rejects_overflow_and_ambiguous_separators() {
+        for input in ["1.0.post18446744073709551616", "1.0.-post1", "v1.0-b2."] {
+            assert_eq!(InstallChannel::parse(input), None);
+        }
+    }
+
+    #[test]
+    fn floating_selection_is_resolved_once_before_any_installer_runs() {
+        let index = || Ok([("V2.3.1.POST1".into(), None), ("2.4.0b1".into(), None)].into());
+        let stable = InstallChannel::Latest.resolve(index).unwrap();
+        assert_eq!(stable, "2.3.1.post1");
+        assert_eq!(InstallChannel::Beta.resolve(index).unwrap(), "2.4.0b1");
+        let retry = InstallChannel::parse(&stable)
+            .unwrap()
+            .resolve(|| panic!("retry must not fetch"));
+        assert_eq!(retry.unwrap(), stable);
+        assert!(InstallChannel::Latest
+            .resolve(|| Ok([("3.0.0rc1".into(), None)].into()))
+            .is_err());
+        assert!(InstallChannel::Beta
+            .resolve(|| Ok([("3.0.0".into(), None)].into()))
+            .is_err());
     }
 }
 

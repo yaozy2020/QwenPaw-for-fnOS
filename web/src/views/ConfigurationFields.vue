@@ -2,6 +2,7 @@
 import { computed, useTemplateRef } from 'vue';
 import { MxPreferenceGroup } from 'fnos-console-ui/console';
 import ResetPasswordDialog from './ResetPasswordDialog.vue';
+import ConsoleAddon from './ConsoleAddon.vue';
 import type { SettingsState } from '../settingsPanel';
 import type { StatusView } from '../statusPanel';
 import { localeMode, setLocaleMode, t } from '../i18n';
@@ -25,8 +26,8 @@ const uiStyleOptions = computed(() => [
 ] as const);
 
 const props = defineProps<{ state: SettingsState; service: Pick<StatusView, 'servicePort' | 'reachable' | 'auth'> }>();
-const emit = defineEmits<{ servicePort: []; proxyPort: []; retryProxy: []; scope: [value: boolean]; reset: [password: string]; migrate: [] }>();
-const proxyKnown = computed(() => props.state.proxyPort !== null && props.state.proxyPublic !== null);
+const emit = defineEmits<{ servicePort: []; proxyPort: []; retryProxy: []; scope: [value: boolean]; reset: [password: string] }>();
+const proxyKnown = computed(() => props.state.proxyKnown);
 const recovery = useTemplateRef<InstanceType<typeof ResetPasswordDialog>>('recovery');
 
 function changeScope(event: Event) {
@@ -46,6 +47,7 @@ function changeScope(event: Event) {
   </section>
   <section class="settings-group">
     <h3>{{ t('config.networkSection') }}</h3>
+    <p v-if="state.error" id="settingsActionError" class="notice notice-danger" role="alert">{{ state.error }}</p>
     <div class="info-row">
       <span class="info-label">{{ state.portSeconds === null ? t('config.servicePort') : t('settings.portApplying', { seconds: state.portSeconds }) }}</span>
       <div class="row-inline">
@@ -58,7 +60,7 @@ function changeScope(event: Event) {
       <div class="row-inline">
         <span id="valWebProxyPort" class="info-val" role="status">{{ state.proxyReadState === 'loading' ? t('config.proxyLoading') : state.proxyPort ?? t(state.proxyReadState === 'error' ? 'config.proxyReadFailed' : 'config.proxyUnknown') }}</span>
         <button v-if="state.proxyReadState !== 'ready'" id="retryWebProxyPort" type="button" class="btn-outline btn-xs" :disabled="state.proxyReadState === 'loading' || state.pending" @click="emit('retryProxy')">{{ t('config.retryProxy') }}</button>
-        <button type="button" class="btn-outline btn-xs" :disabled="state.saving" :aria-disabled="state.pending" @click="emit('proxyPort')">{{ t('config.changeProxyPort') }}</button>
+        <button v-else type="button" class="btn-outline btn-xs" :disabled="!proxyKnown || state.saving" :aria-disabled="state.pending" @click="emit('proxyPort')">{{ t('config.changeProxyPort') }}</button>
       </div>
     </div>
     <p v-if="state.proxyReadState === 'error'" id="proxyReadError" class="card-note" role="status">{{ t('config.proxyUnknownTitle') }}</p>
@@ -76,6 +78,7 @@ function changeScope(event: Event) {
   </section>
   <section class="settings-group">
     <h3>{{ t('config.authSection') }}</h3>
+    <p v-if="state.authError" id="authActionError" class="notice notice-danger" role="alert">{{ state.authError }}</p>
     <div class="info-row">
       <span class="info-label">{{ t('config.webLoginAuth') }}</span>
       <span id="valAuthStatus" class="info-val is-muted" :style="{ color: `var(--${service.auth.tone})` }">{{ service.auth.label }}</span>
@@ -84,7 +87,7 @@ function changeScope(event: Event) {
       <span class="info-label">{{ t('config.adminIdentity') }}</span>
       <span id="valAdminStatus" class="info-val is-muted" :style="{ color: `var(--${service.auth.tone})` }">{{ service.auth.admin }}</span>
     </div>
-    <p id="valAuthDesc" class="card-note">{{ service.auth.description }}</p>
+    <p id="valAuthDesc" class="card-note">{{ service.auth.state === 'protected' && state.entryLogin === false ? t('config.bindEntryHint') : service.auth.description }}</p>
     <template v-if="state.entryLogin === true">
       <div class="info-row" id="entryLoginState">
         <span class="info-label">{{ t('config.desktopEntry') }}</span>
@@ -92,10 +95,10 @@ function changeScope(event: Event) {
       </div>
       <p id="entryLoginDescription" class="card-note">{{ t('config.entryLoginDesc') }}</p>
     </template>
-    <div class="card-actions">
-      <button v-if="state.entryLogin !== true" type="button" class="btn-outline btn-sm btn-block" :disabled="state.entryLogin !== false || state.saving" :aria-disabled="state.pending" @click="emit('migrate')">{{ t('config.migrateEntry') }}</button>
+    <div v-if="service.auth.state === 'protected'" class="card-actions">
       <button id="resetAuthBtn" type="button" class="btn-outline btn-sm btn-block" :disabled="state.pending" @click="!state.pending && recovery?.open()">{{ t('config.resetAdminPassword') }}</button>
       <ResetPasswordDialog ref="recovery" :disabled="state.pending" @submit="p => emit('reset', p)" />
     </div>
   </section>
+  <ConsoleAddon />
 </template>

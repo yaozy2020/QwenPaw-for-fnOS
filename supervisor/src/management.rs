@@ -12,6 +12,7 @@ pub type OperationGuard = tokio::sync::OwnedMutexGuard<()>;
 #[derive(Debug, PartialEq, Eq)]
 pub enum ManagementError {
     OperationInProgress,
+    StaleRevision,
     RecoveryPending(String),
     InstallBusy,
     InvalidSettings(String),
@@ -22,6 +23,7 @@ impl fmt::Display for ManagementError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::OperationInProgress => write!(formatter, "另一个运维操作正在进行中,请稍后重试"),
+            Self::StaleRevision => write!(formatter, "对话前端偏好已变化，请刷新后重试"),
             Self::RecoveryPending(reason) => write!(formatter, "恢复尚未完成: {reason}"),
             Self::InstallBusy => write!(formatter, "内核安装正在进行中,当前操作已被拒绝"),
             Self::InvalidSettings(message) | Self::OperationFailed(message) => {
@@ -46,6 +48,11 @@ pub struct ManagementCore {
     pub kernel_log: String,
     pub operations: Arc<tokio::sync::Mutex<()>>,
     pub supervisor_port: u16,
+}
+
+pub enum InstallOrigin {
+    Manual { backup: bool },
+    Platform { start: bool },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,11 +127,19 @@ impl ManagementCore {
         &self,
         version: &str,
         mirror: Option<&str>,
+        start: bool,
+        request_id: Option<String>,
     ) -> Result<InstallAcceptance, ManagementError> {
         let operation = self.try_operation()?;
         let (channel, mirror) = self.resolve_install_request(version, mirror)?;
-        self.submit_install_prepared(channel, mirror, operation, false, true)
-            .await
+        self.submit_install_prepared(
+            channel,
+            mirror,
+            operation,
+            InstallOrigin::Platform { start },
+            request_id,
+        )
+        .await
     }
 
     pub async fn submit_install_prepared(
@@ -132,9 +147,15 @@ impl ManagementCore {
         channel: InstallChannel,
         mirror: String,
         _operation: OperationGuard,
-        backup: bool,
-        automatic: bool,
+        origin: InstallOrigin,
+        request_id: Option<String>,
     ) -> Result<InstallAcceptance, ManagementError> {
+        if request_id
+            .as_ref()
+            .is_some_and(|id| id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err(ManagementError::InvalidSettings("安装请求标识无效".into()));
+        }
         self.ensure_recovery_ready()?;
         let snapshot = self.install_snapshot();
         if self.install.is_busy() {
@@ -143,28 +164,30 @@ impl ManagementCore {
 
         let runtime = Path::new(&self.home_dir).join("venv");
         let log = self.kernel_log.clone();
-        tokio::task::spawn_blocking(move || {
-            crate::storage::install_space(&runtime, Path::new(&log))
+        let kernel = Arc::clone(&self.kernel);
+        let was_running = tokio::task::spawn_blocking(move || {
+            crate::storage::install_space(&runtime, Path::new(&log))?;
+            kernel.running_before_install()
         })
         .await
         .map_err(|err| ManagementError::OperationFailed(err.to_string()))?
         .map_err(ManagementError::OperationFailed)?;
-        if automatic {
-            crate::storage::Automatic::Repair
-                .reserve(&self.var_dir)
-                .map_err(ManagementError::OperationFailed)?;
+        let worker = match origin {
+            InstallOrigin::Manual { backup } => self.install.clone().with_install_context(
+                was_running,
+                backup.then(|| Path::new(&self.share_dir).to_owned()),
+            ),
+            InstallOrigin::Platform { start } => {
+                crate::storage::Automatic::Repair
+                    .reserve(&self.var_dir)
+                    .map_err(ManagementError::OperationFailed)?;
+                self.install
+                    .clone()
+                    .with_install_context(was_running, None)
+                    .with_platform_start(start)
+            }
         }
-        let mut worker = self.install.clone();
-        if backup {
-            worker = worker.with_preinstall_backup(
-                Path::new(&self.share_dir),
-                self.kernel.status_now().running,
-            );
-        }
-        self.kernel.stop().await;
-        if let Some(error) = self.kernel.stop_verification_error() {
-            return Err(ManagementError::OperationFailed(error));
-        }
+        .with_request_id(request_id);
         let kernel = Arc::clone(&self.kernel);
         let started = worker.try_start(
             self.runtime_adapter(),
@@ -198,6 +221,17 @@ impl ManagementCore {
         )
     }
 
+    pub(crate) async fn preflight_runtime(&self) -> Result<crate::runtime::RuntimePlan, String> {
+        let adapter = self.runtime_adapter();
+        let record = self.kernel.entry_record();
+        tokio::task::spawn_blocking(move || {
+            crate::entry_login::check_required(&record, adapter.venv_dir())?;
+            adapter.preflight()
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
     pub fn runtime_health(&self) -> serde_json::Value {
         self.health_snapshot(false)
     }
@@ -229,16 +263,25 @@ impl ManagementCore {
                 Duration::from_millis(300),
             )
             .is_ok();
+        let installed = self.kernel.installed();
+        let capabilities = crate::install::base_path_patch::capabilities(
+            adapter.venv_dir(),
+            &self.var_dir,
+            installed,
+            &version,
+        );
         let error = metadata_error.or(data_error);
         serde_json::json!({
-            "installed": self.kernel.installed(),
+            "installed": installed,
+            "capabilities": capabilities,
             "version": version,
             "initialized": initialized,
             "running": status.running,
             "pid": status.pid,
             "autostart_paused": self.kernel.autostart_paused(),
             "reachable": reachable,
-            "healthy": error.is_none() && !version.is_empty() && initialized && reachable,
+            "readiness": self.kernel.readiness_for(status.pid),
+            "healthy": error.is_none() && capabilities.runnable && initialized && reachable && self.kernel.startup_for(status.pid) == Some("ready"),
             "error": error,
             "metadata_repairable": metadata_repairable,
             "port": self.kernel.port(),
@@ -272,6 +315,11 @@ impl ManagementCore {
         let apply_pending = crate::project_dirs::has_pending(Path::new(&self.var_dir));
         let was_running = self.kernel.status_now().running;
         if !had_initial_data || apply_pending {
+            if was_running {
+                self.preflight_runtime()
+                    .await
+                    .map_err(ManagementError::OperationFailed)?;
+            }
             self.kernel.stop().await;
         }
         let install = self.install.clone();

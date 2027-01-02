@@ -53,6 +53,20 @@ test("port changes request an asynchronous receipt and poll its encoded identity
   assert.equal(calls[1].init.method ?? "GET", "GET");
 });
 
+test("chat front-end selection uses the admin route and a revision", async () => {
+  const calls = [];
+  const api = createApiClient({ pathname: '/app/qwenpaw/', cookie: () => 'qwenpaw_csrf=admin', now: () => 3,
+    fetch: async (url, init) => { calls.push({ url, init }); return jsonResponse({ success: true }); },
+  });
+  const input = { selection: 'dsh-web', revision: '0' };
+  await api.consoleAddon();
+  await api.changeConsoleAddon(input);
+  assert.equal(calls[0].url, '/app/qwenpaw/api/console-addon?_t=3');
+  assert.equal(calls[1].url, '/app/qwenpaw/api/console-addon');
+  assert.equal(calls[1].init.headers.get('X-CSRF-Token'), 'admin');
+  assert.deepEqual(JSON.parse(calls[1].init.body), input);
+});
+
 test("fetchJson aborts a stalled request", async () => {
   let signal;
   const pending = fetchJson("/app/qwenpaw/api/authorized-dirs/check", { method: "POST" }, 15, async (_url, init) => {

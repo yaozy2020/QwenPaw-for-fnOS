@@ -132,19 +132,27 @@ pub(crate) fn process_exit_monitor(pid: i32) -> impl Fn() -> Option<String> {
     }
 }
 
+enum ProbeWindow {
+    Running(std::time::Instant),
+    Starting(std::time::Instant),
+    #[cfg(test)]
+    Attempts(usize),
+}
+
 pub(crate) fn wait_for_version_deadline_at(
     port: u16,
     target_version: &str,
     deadline: std::time::Instant,
     base_path: &str,
 ) -> Result<(), String> {
-    wait_for_version_deadline_monitored(
+    probe_version(
         port,
         target_version,
-        deadline,
+        ProbeWindow::Running(deadline),
         &|| false,
         &|| None,
         base_path,
+        &|_| {},
     )
     .map_err(|error| error.to_string())
 }
@@ -156,15 +164,16 @@ pub(crate) fn wait_for_version_deadline_monitored(
     cancelled: &dyn Fn() -> bool,
     exited: &dyn Fn() -> Option<String>,
     base_path: &str,
+    protocol: &dyn Fn(bool),
 ) -> Result<(), HealthCheckError> {
     probe_version(
         port,
         target_version,
-        usize::MAX,
-        Some(deadline),
+        ProbeWindow::Starting(deadline),
         cancelled,
         exited,
         base_path,
+        protocol,
     )
 }
 
@@ -189,11 +198,11 @@ pub(crate) fn wait_for_version_cancellable_at(
     probe_version(
         port,
         target_version,
-        attempts,
-        None,
+        ProbeWindow::Attempts(attempts),
         cancelled,
         &|| None,
         base_path,
+        &|_| {},
     )
     .map_err(|error| error.to_string())
 }
@@ -201,15 +210,19 @@ pub(crate) fn wait_for_version_cancellable_at(
 fn probe_version(
     port: u16,
     target_version: &str,
-    attempts: usize,
-    overall_deadline: Option<std::time::Instant>,
+    window: ProbeWindow,
     cancelled: &dyn Fn() -> bool,
     exited: &dyn Fn() -> Option<String>,
     base_path: &str,
+    protocol: &dyn Fn(bool),
 ) -> Result<(), HealthCheckError> {
-    use std::io::{Read, Write};
     use std::time::Instant;
-
+    let (attempts, overall_deadline, immediate) = match window {
+        ProbeWindow::Running(deadline) => (usize::MAX, Some(deadline), true),
+        ProbeWindow::Starting(deadline) => (usize::MAX, Some(deadline), false),
+        #[cfg(test)]
+        ProbeWindow::Attempts(count) => (count, None, false),
+    };
     let endpoint = format!("http://127.0.0.1:{port}{base_path}/api/version");
     let started = Instant::now();
     let mut attempted = 0;
@@ -264,16 +277,18 @@ fn probe_version(
             .max(Duration::from_millis(1))
     };
 
-    let request = format!(
-        "GET {base_path}/api/version HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
-    );
-    for _ in 0..attempts {
+    'round: for _ in 0..attempts {
         // Poll less often on long starts, keeping the original cadence near the deadline.
         let slow = started.elapsed() >= Duration::from_secs(20)
             && overall_deadline.is_some_and(|limit| {
                 limit.saturating_duration_since(Instant::now()) > Duration::from_secs(2)
             });
-        for _ in 0..(if slow { 20 } else { 10 }) {
+        let slices = match (immediate && attempted == 0, slow) {
+            (true, _) => 0,
+            (_, true) => 20,
+            _ => 10,
+        };
+        for _ in 0..slices {
             if let Some(error) = check_stop(attempted, &last_failure, false) {
                 return Err(error);
             }
@@ -292,101 +307,137 @@ fn probe_version(
             return Err(error);
         }
         attempted += 1;
-        let mut stream = match std::net::TcpStream::connect_timeout(
-            &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
-            capped_timeout(Duration::from_millis(500)),
-        ) {
-            Ok(stream) => stream,
-            Err(error) => {
-                last_failure = format!("连接内核失败: {error}");
-                continue;
+        let mut request = |path: &str,
+                           label: &str|
+         -> Result<Result<serde_json::Value, String>, HealthCheckError> {
+            use std::io::Write;
+            let mut stopped = || check_stop(attempted, &last_failure, false);
+            let request = format!("GET {base_path}/api/{path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Fnos-Readiness: 1\r\nConnection: close\r\n\r\n");
+            let mut stream = match std::net::TcpStream::connect_timeout(
+                &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+                capped_timeout(Duration::from_millis(500)),
+            ) {
+                Ok(stream) => stream,
+                Err(error) => {
+                    return Ok(Err(format!("连接内核失败: {error}")));
+                }
+            };
+            let _ = stream.set_read_timeout(Some(capped_timeout(Duration::from_millis(100))));
+            let _ = stream.set_write_timeout(Some(capped_timeout(Duration::from_millis(100))));
+            if let Err(error) = stream.write_all(request.as_bytes()) {
+                return Ok(Err(format!("发送{label}请求失败: {error}")));
             }
-        };
-        let _ = stream.set_read_timeout(Some(capped_timeout(Duration::from_millis(100))));
-        let _ = stream.set_write_timeout(Some(capped_timeout(Duration::from_millis(100))));
-        if let Err(error) = stream.write_all(request.as_bytes()) {
-            last_failure = format!("发送版本请求失败: {error}");
-            continue;
-        }
-        let response_budget = capped_timeout(Duration::from_millis(500));
-        let response_deadline = Instant::now() + response_budget;
-        let mut buf = Vec::new();
-        let mut chunk = [0; 4096];
-        let mut complete = false;
-        let mut read_error = None;
-        while Instant::now() < response_deadline && buf.len() <= 64 * 1024 {
-            if let Some(error) = check_stop(attempted, &last_failure, false) {
+            let response_budget = capped_timeout(Duration::from_millis(500));
+            let response_deadline = Instant::now() + response_budget;
+            let mut buf = Vec::new();
+            let mut chunk = [0; 4096];
+            let mut complete = false;
+            let mut read_error = None;
+            while Instant::now() < response_deadline && buf.len() <= 64 * 1024 {
+                if let Some(error) = stopped() {
+                    return Err(error);
+                }
+                match stream.read(&mut chunk) {
+                    Ok(0) => {
+                        complete = true;
+                        break;
+                    }
+                    Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) => {}
+                    Err(error) => {
+                        read_error = Some(error);
+                        break;
+                    }
+                }
+            }
+            if let Some(error) = stopped() {
                 return Err(error);
             }
-            match stream.read(&mut chunk) {
-                Ok(0) => {
-                    complete = true;
-                    break;
-                }
-                Ok(n) => buf.extend_from_slice(&chunk[..n]),
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                    ) => {}
-                Err(error) => {
-                    read_error = Some(error);
-                    break;
-                }
+            if buf.len() > 64 * 1024 {
+                return Ok(Err(format!("{label}响应超过 64 KiB 上限")));
             }
-        }
-        if let Some(error) = check_stop(attempted, &last_failure, false) {
-            return Err(error);
-        }
-        if buf.len() > 64 * 1024 {
-            last_failure = "版本响应超过 64 KiB 上限".into();
-            continue;
-        }
-        if let Some(error) = read_error {
-            last_failure = format!("读取版本响应失败: {error}");
-            continue;
-        }
-        if !complete {
-            last_failure = format!("版本响应在 {} ms 内未完整返回", response_budget.as_millis());
-            continue;
-        }
-        let response = String::from_utf8_lossy(&buf);
-        if !response.starts_with("HTTP/1.1 200") && !response.starts_with("HTTP/1.0 200") {
-            let status_line = response.split("\r\n").next().unwrap_or("空响应");
-            let status = status_line.split_whitespace().nth(1).unwrap_or("未知");
-            last_failure = format!(
-                "内核返回 HTTP {}，状态行: {}",
-                diagnostic_text(status),
-                diagnostic_text(status_line)
-            );
-            continue;
-        }
-        let Some(body_idx) = response.find("\r\n\r\n") else {
-            last_failure = "版本响应缺少 HTTP 头结束标记".into();
-            continue;
+            if let Some(error) = read_error {
+                return Ok(Err(format!("读取{label}响应失败: {error}")));
+            }
+            if !complete {
+                return Ok(Err(format!(
+                    "{label}响应在 {} ms 内未完整返回",
+                    response_budget.as_millis()
+                )));
+            }
+            let response = String::from_utf8_lossy(&buf);
+            let mut fields = response
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .split_whitespace();
+            let http = fields.next();
+            let status = fields.next().unwrap_or("未知");
+            if !matches!(http, Some("HTTP/1.1" | "HTTP/1.0")) || status != "200" {
+                return Ok(Err(format!("内核返回 HTTP {}", diagnostic_text(status))));
+            }
+            let Some(body_idx) = response.find("\r\n\r\n") else {
+                return Ok(Err(format!("{label}响应缺少 HTTP 头结束标记")));
+            };
+            let payload = match serde_json::from_str::<serde_json::Value>(&response[body_idx + 4..])
+            {
+                Ok(payload) => payload,
+                Err(error) => {
+                    return Ok(Err(format!("{label}响应 JSON 无效: {error}")));
+                }
+            };
+            Ok(Ok(payload))
         };
-        let payload = match serde_json::from_str::<serde_json::Value>(&response[body_idx + 4..]) {
-            Ok(payload) => payload,
-            Err(error) => {
-                last_failure = format!("版本响应 JSON 无效: {error}");
+        let payload = match request("version", "版本")? {
+            Ok(value) => value,
+            Err(detail) => {
+                protocol(false);
+                last_failure = detail;
                 continue;
             }
         };
         let Some(actual_version) = payload.get("version").and_then(|value| value.as_str()) else {
+            protocol(false);
             last_failure = "版本响应缺少字符串字段 version".into();
             continue;
         };
-        if actual_version == target_version {
-            if let Some(error) = check_stop(attempted, &last_failure, true) {
-                return Err(error);
-            }
-            return Ok(());
+        if !version_matches(actual_version, target_version) {
+            protocol(false);
+            last_failure = format!(
+                "内核版本不一致：期望 {}，实际 {}",
+                diagnostic_text(target_version),
+                diagnostic_text(actual_version)
+            );
+            continue;
         }
-        last_failure = format!(
-            "内核版本不一致：期望 {}，实际 {}",
-            diagnostic_text(target_version),
-            diagnostic_text(actual_version)
-        );
+        protocol(true);
+        let ready = match payload.get("fnos_core_ready") {
+            Some(value) => value.as_bool() == Some(true),
+            None => match request("healthz", "就绪")? {
+                Ok(health) => {
+                    health["status"] == "ok"
+                        && health["agents_loaded"]
+                            .as_array()
+                            .is_some_and(|ids| ids.iter().any(|id| id == "default"))
+                }
+                Err(detail) => {
+                    last_failure = format!("默认 Agent /api/healthz 检查失败: {detail}");
+                    continue 'round;
+                }
+            },
+        };
+        if !ready {
+            last_failure = "版本已匹配，默认 Agent 尚未就绪".into();
+            continue;
+        }
+        if let Some(error) = check_stop(attempted, &last_failure, true) {
+            return Err(error);
+        }
+        return Ok(());
     }
     Err(health_check_error(
         HealthFailureKind::AttemptsExhausted,
@@ -815,6 +866,13 @@ impl InstallState {
                 format!("{label} 已取消"),
             ));
         }
+        let deadline = self.stage_deadline(timeout);
+        if deadline <= std::time::Instant::now() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("{label} 安装超时 (budget_exhausted)"),
+            ));
+        }
         cmd.stdin(if input.is_some() {
             Stdio::piped()
         } else {
@@ -865,7 +923,6 @@ impl InstallState {
             }
         }
 
-        let started = std::time::Instant::now();
         loop {
             match child.try_wait() {
                 Ok(Some(_)) => {
@@ -891,11 +948,11 @@ impl InstallState {
                         format!("{label} 已取消"),
                     ));
                 }
-                Ok(None) if started.elapsed() >= timeout => {
+                Ok(None) if std::time::Instant::now() >= deadline => {
                     self.stop_registered_child(child, pid, pid_file, label, None)?;
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::TimedOut,
-                        format!("{label} 超时({}s),已终止", timeout.as_secs_f64()),
+                        format!("{label} 超时(阶段上限 {}s),已终止", timeout.as_secs_f64()),
                     ));
                 }
                 Ok(None) => std::thread::sleep(Duration::from_millis(25)),
@@ -1018,8 +1075,8 @@ pub(crate) fn terminate_process_group(
 /// 实际版本 vs 请求版本:PEP 440 允许前导 v 且大小写不敏感,其余按字面比较。
 /// 不相等即失败 —— 宁可报错也不静默装错版本。
 pub(super) fn version_matches(actual: &str, want: &str) -> bool {
-    let norm = |s: &str| s.trim().trim_start_matches(['v', 'V']).to_ascii_lowercase();
-    norm(actual) == norm(want)
+    crate::version::exact_version(actual.trim())
+        .is_some_and(|actual| crate::version::exact_version(want.trim()).as_ref() == Some(&actual))
 }
 
 #[cfg(test)]

@@ -5,6 +5,7 @@
  * @property {number|null} taskSeq
  * @property {string|null} taskInstance
  * @property {ClaimSource|null} claimedBy
+ * @property {string} [requestId]
  */
 /**
  * @typedef {Object} InstallObservation
@@ -12,7 +13,7 @@
  * @property {boolean} owned
  * @property {boolean} terminal
  * @property {"done" | "failed" | null} outcome
- * @property {"accepted" | "attach" | "adopted" | "seq-mismatch" | "instance-mismatch" | "status-missing-seq" | "status-missing-instance" | "unclaimed"} reason
+ * @property {"accepted" | "attach" | "adopted" | "seq-mismatch" | "instance-mismatch" | "request-mismatch" | "status-missing-seq" | "status-missing-instance" | "unclaimed"} reason
  */
 
 const TERMINAL_PHASES = new Set(["done", "failed"]);
@@ -21,7 +22,7 @@ export const INSTALL_TASK_STORAGE_KEY = "qwenpaw.install-task.v1";
 // seq 与 instance 共同构成身份;instance 每次 supervisor 启动不同,跨重启 seq 复用也不会匹配。
 /** @param {unknown} value */
 function toSeq(value) {
-  return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null;
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
 /** @param {unknown} value */
@@ -79,6 +80,7 @@ export function persistInstallTask(storage, state) {
     storage.setItem(INSTALL_TASK_STORAGE_KEY, JSON.stringify({
       seq: state.taskSeq,
       instance: state.taskInstance,
+      request_id: state.requestId,
     }));
     return true;
   } catch {
@@ -102,7 +104,10 @@ export function restoreInstallTask(storage) {
       attachSeq: saved.seq,
       attachInstance: saved.instance,
     });
-    return task.taskSeq !== null && task.taskInstance !== null ? task : null;
+    if (task.taskSeq === null || task.taskInstance === null) return null;
+    if (saved.request_id === undefined) return task;
+    if (typeof saved.request_id !== "string" || !saved.request_id) return null;
+    return { ...task, attach: false, claimedBy: null, requestId: saved.request_id };
   } catch {
     return null;
   }
@@ -140,12 +145,16 @@ export function observeInstallStatus(state, status) {
   let owned = false;
 
   if (state.taskSeq !== null && state.taskInstance !== null) {
-    owned = seq === state.taskSeq && instance === state.taskInstance;
-    if (owned) reason = state.claimedBy || "accepted";
-    else if (seq === null) reason = "status-missing-seq";
+    if (seq === null) reason = "status-missing-seq";
     else if (instance === null) reason = "status-missing-instance";
+    else if (instance !== state.taskInstance) reason = "instance-mismatch";
     else if (seq !== state.taskSeq) reason = "seq-mismatch";
-    else reason = "instance-mismatch";
+    else if (state.requestId && s.request_id !== state.requestId) reason = "request-mismatch";
+    else {
+      reason = state.claimedBy || "accepted";
+      owned = true;
+      if (!state.claimedBy) next = { ...state, claimedBy: reason };
+    }
   } else if (
     state.attach &&
     state.taskSeq === null &&

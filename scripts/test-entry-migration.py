@@ -46,7 +46,12 @@ async def lifespan(app):
 app=FastAPI(lifespan=lifespan)
 app.include_router(router,prefix='/api')
 @app.get('/api/version')
-async def version(): return {'version':os.environ['FIXTURE_VERSION']}
+async def version(r:Request):
+    result = {'version':os.environ['FIXTURE_VERSION']}
+    if r.headers.get('x-fnos-readiness') == '1': result['fnos_core_ready'] = True
+    return result
+@app.get('/api/settings/language')
+async def language(): return {'language':'en'}
 @app.get('/api/fixture')
 @app.get('/api/files/preview/fixture.txt')
 async def fixture(r:Request): return {'user':r.state.user}
@@ -96,21 +101,29 @@ uvicorn.run(app,host='127.0.0.1',port=int(sys.argv[sys.argv.index('--port')+1]),
 '''
 
 
-def migrate_in_browser(req, gw, old, password, *, kernel, proxy, recovery=False):
+def check_gateway_in_browser(req, gw, password, *, kernel, proxy, recovery=False, registration=False):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from threading import Thread
     from playwright.sync_api import expect, sync_playwright
 
+    closing_console = False
+
     class Gateway(BaseHTTPRequestHandler):
         def forward(self):
-            headers = {k: self.headers[k] for k in ('Host', 'Origin', 'Referer', 'Sec-Fetch-Site', 'Cookie', 'X-CSRF-Token', 'Content-Type') if k in self.headers}
+            headers = {k: self.headers[k] for k in ('Host', 'Origin', 'Referer', 'Sec-Fetch-Site', 'Cookie', 'Authorization', 'X-CSRF-Token', 'Content-Type') if k in self.headers}
             body = self.rfile.read(int(self.headers.get('Content-Length', 0))) or None
             s, data, response_headers = req(None, self.command, self.path, body, {**headers, **gw})
             self.send_response(s)
             for k, v in response_headers.items():
                 if k.lower() in ('content-type', 'set-cookie', 'location', 'cache-control'): self.send_header(k, v)
-            self.send_header('Content-Length', str(len(data))); self.end_headers(); self.wfile.write(data)
-        do_GET = do_POST = forward
+            self.send_header('Content-Length', str(len(data)))
+            try:
+                self.end_headers()
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                if not closing_console:
+                    raise
+        do_GET = do_POST = do_DELETE = forward
         def log_message(self, *args): pass
 
     with ThreadingHTTPServer(('127.0.0.1', 0), Gateway) as server, sync_playwright() as pw:
@@ -119,7 +132,51 @@ def migrate_in_browser(req, gw, old, password, *, kernel, proxy, recovery=False)
         try:
             webkit = os.environ.get('QWENPAW_TEST_WEBKIT')
             browser = pw.webkit.launch(executable_path=webkit) if webkit else pw.chromium.launch(executable_path=os.environ.get('QWENPAW_TEST_CHROMIUM') or shutil.which('chromium'), args=['--no-sandbox'])
-            page = browser.new_page()
+            page = browser.new_page(locale='zh-CN')
+            entry = f'http://127.0.0.1:{server.server_port}{PREFIX}'
+            if not recovery:
+                language_requests = []
+                page.on('request', lambda r: language_requests.append(r.method) if r.url.endswith('/api/settings/language') else None)
+                assert page.goto(entry + '/').status == 200
+                if registration:
+                    expect(page.locator('h2')).to_have_text('创建账户')
+                    expect(page.locator('button[type=submit]')).to_have_text(re.compile(r'注\s*册'))
+                    assert page.evaluate("localStorage.getItem('language')") == 'zh'
+                    page.evaluate("localStorage.setItem('language','en')")
+                    assert page.goto(entry + '/login').status == 200
+                    expect(page.locator('h2')).to_have_text('Create Account')
+                    assert page.evaluate("localStorage.getItem('language')") == 'en'
+                    assert not language_requests, language_requests
+                    print('PASS: shipping registration defaults to Chinese and preserves explicit English')
+                action = 'register' if registration else 'login'
+                page.locator('input#username').fill('owner')
+                page.locator('input#password').fill(password)
+                with page.expect_response(lambda r: r.url.endswith('/api/auth/'+action) and r.request.method == 'POST') as auth:
+                    page.locator('button[type=submit]').click()
+                assert auth.value.status == 200, auth.value.status
+                token = auth.value.json()['token']
+                assert token
+                expect(page.locator('main').first).to_be_visible(timeout=20000)
+                assert page.evaluate("async () => (await fetch('/app/qwenpaw/web/api/fixture')).json()") == {'user':'owner'}
+                closing_console = True
+                page.context.close()
+                page = browser.new_page(locale='zh-CN')
+                closing_console = False
+                with page.expect_response(lambda r: r.url.endswith('/api/auth/status')) as status:
+                    assert page.goto(entry + '/').status == 200
+                assert status.value.json().get('fnos_entry') is True
+                expect(page.locator('main').first).to_be_visible(timeout=20000)
+                expect(page.locator('input#username')).to_have_count(0)
+                assert page.evaluate("localStorage.getItem('qwenpaw_auth_token')") is None
+                assert page.evaluate("async () => (await fetch('/app/qwenpaw/web/api/fixture')).json()") == {'user':'owner'}
+                print('PASS: fresh browser enters the Console directly after gateway '+action)
+                closing_console = True
+                if registration:
+                    browser.close()
+                    return token
+                page.context.close()
+                page = browser.new_page(locale='zh-CN')
+                closing_console = False
             page.add_init_script('delete window.EventSource')
             page.goto(f'http://127.0.0.1:{server.server_port}/app/qwenpaw/#configuration')
             if not (page.locator('html').get_attribute('lang') or '').startswith('zh'):
@@ -146,16 +203,8 @@ def migrate_in_browser(req, gw, old, password, *, kernel, proxy, recovery=False)
                     page.get_by_role('button', name='保存新密码').click()
                 assert response.value.status == 200
                 expect(page.locator('#toast')).to_contain_text('密码已重置')
-            elif old:
-                page.evaluate("t => localStorage.setItem('qwenpaw_auth_token', t)", old)
-                button = page.get_by_role('button', name='迁移旧账号到入口登录'); button.click()
-                page.keyboard.press('Escape'); expect(button).to_be_focused()
-                button.click()
-                with page.expect_response(lambda r: r.url.endswith('/api/entry-login/migrate') and r.request.method=='POST') as response:
-                    page.get_by_role('button', name='确认迁移').click()
-                assert response.value.status == 200, response.value.status
-                expect(page.locator('#entryLoginState')).to_contain_text('使用飞牛管理员会话')
-                expect(button).to_have_count(0)
+            expect(page.locator('#entryLoginState')).to_contain_text('使用飞牛管理员会话')
+            expect(page.get_by_role('button', name='迁移旧账号到入口登录')).to_have_count(0)
             assert page.evaluate("localStorage.getItem('qwenpaw_auth_token') === null")
             browser.close()
         except Exception:
@@ -460,13 +509,37 @@ def run(binary, wheel, panel):
                 # proxy is unavailable altogether before registration; local API auth still applies.
                 api_status = req(proxy,'GET','/api/fixture')[0]
                 assert api_status == (503 if panel else 401), api_status
-                assert admin('/entry-login/migrate',{'token':'invalid-fixture'})==401 and not record.exists()
+                assert admin('/entry-login/migrate', {}) == 404 and not record.exists()
                 reset = '/kernel/admin-password'
                 assert admin(reset, {'password':'fixture'}) == 409
                 native_password=secrets.token_urlsafe(32)
                 gw={'x-trim-userid':'1000','x-trim-username':'nas-fixture','x-trim-isadmin':'true'}
-                s,b,_=req(None,'POST',PREFIX+'/api/auth/register',json.dumps({'username':'owner','password':native_password}),{**gw,'Host':'nas.fixture','Origin':'http://nas.fixture','Referer':'http://nas.fixture/app/qwenpaw/','Content-Type':'application/json'}); assert s==200,s
-                old=json.loads(b)['token']; assert admin('/entry-login/migrate',{'token':'invalid-fixture'})==401 and not record.exists()
+                entry_headers = {**gw, 'Host':'nas.fixture', 'Origin':'http://nas.fixture', 'Referer':'http://nas.fixture/app/qwenpaw/', 'Content-Type':'application/json'}
+                def gateway_auth(action, password, headers=entry_headers):
+                    return req(None, 'POST', PREFIX+'/api/auth/'+action, json.dumps({'username':'owner','password':password}), headers)[:2]
+                def check_binding():
+                    assert record.exists(), 'gateway authentication did not bind the desktop entry'
+                    assert json.loads(record.read_text()) == {'v':1,'instance':'default','owner':'owner'}
+                    assert record.stat().st_mode & 0o777 == 0o600
+                    code, raw, _ = req(None, 'GET', PREFIX+'/api/auth/status', headers=gw)
+                    status = json.loads(raw)
+                    assert code == 200 and status.get('fnos_entry') and status['enabled'] and status['has_users']
+                    assert req(None, 'GET', PREFIX+'/api/fixture', headers=gw)[:2] == (200,b'{"user":"owner"}')
+                    assert req(proxy, 'GET', PREFIX+'/api/fixture', headers=gw)[0] == 401
+                    for extra in ({}, {'Authorization':'Bearer invalid-fixture'}):
+                        code, _, headers = req(None, 'POST', PREFIX+'/api/auth/preview-session', headers={**entry_headers, **extra})
+                        assert code == 401 and 'set-cookie' not in headers, code
+                if panel:
+                    old = check_gateway_in_browser(req, gw, native_password, kernel=kernel, proxy=proxy, registration=True)
+                else:
+                    s, b = gateway_auth('register', native_password)
+                    assert s == 200, s
+                    old = json.loads(b)['token']
+                assert old
+                check_binding()
+                print('PASS: first registration links the desktop entry; standalone port still requires native login')
+                # Simulate a previously registered installation with no desktop binding.
+                record.unlink()
                 for port in (None, proxy):
                     for scheme in ('http', 'https'):
                         headers = {**(gw if port is None else {}), 'Host':'nas.fixture',
@@ -502,15 +575,29 @@ def run(binary, wheel, panel):
                 old = check_reset(native_password, replacement, old)
                 native_password = replacement
                 before=account_digest()
-                assert req(None,'POST','/app/qwenpaw/api/entry-login/migrate',json.dumps({'token':old}),{**gw,'Content-Type':'application/json'})[0]==403 and not record.exists()
+                assert login(proxy, native_password)[0] == 200 and not record.exists()
+                assert gateway_auth('login', native_password, {**entry_headers, 'x-trim-isadmin':'false'})[0] == 403
+                assert gateway_auth('login', native_password, {**entry_headers, 'Origin':'https://other.fixture'})[0] == 403
+                assert gateway_auth('login', 'invalid-fixture')[0] == 401 and not record.exists()
+                assert req(None, 'GET', PREFIX+'/api/auth/verify', headers={**gw, 'Authorization':'Bearer '+old})[0] == 200
+                assert not record.exists()
+                try:
+                    probe_mode.write_text('verify-unavailable')
+                    code, result = gateway_auth('login', native_password)
+                    assert code == 200 and json.loads(result)['token'] and not record.exists()
+                finally:
+                    probe_mode.write_text('normal')
+                print('PASS: standalone login, rejected requests, read-only verification and failed owner proof cannot bind')
                 native={'Authorization':'Bearer '+old}
                 def check_native(port):
                     s, status_body, _ = req(port,'GET',PREFIX+'/api/auth/status')
                     assert s == 200, ('native status', 'proxy' if port==proxy else 'kernel', s, p.poll())
                     assert not json.loads(status_body).get('fnos_entry')
-                    if port == kernel:
+                    if port == kernel and VERSION != '2.3.0.post1':
                         assert req(port,'GET','/api/fixture',headers=native)[0] == 404, ('kernel unprefixed must 404', port)
-                    paths_to_check = (PREFIX+'/api/fixture',) if port == kernel else ('/api/fixture',PREFIX+'/api/fixture')
+                        paths_to_check = (PREFIX+'/api/fixture',)
+                    else:
+                        paths_to_check = ('/api/fixture', PREFIX+'/api/fixture')
                     for path in paths_to_check:
                         got_gw = req(port,'GET',path,headers=gw)[0]
                         assert got_gw==401, (port,path,'gw',got_gw)
@@ -519,7 +606,11 @@ def run(binary, wheel, panel):
                     status, body, _ = req(port,'POST',PREFIX+'/crons/jobs','{}',{'Content-Type':'application/json'})
                     assert status in (401,403) and b'"created":true' not in body.lower(), (port,status,body)
                 s,_,hh=req(kernel,'GET',PREFIX); assert s in (302,303,307,308) and PREFIX+'/' in str(hh), (s,hh)
-                s_unpref,_,_=req(kernel,'GET','/'); assert s_unpref==404, s_unpref
+                s_unpref, _, root_headers = req(kernel, 'GET', '/')
+                if VERSION == '2.3.0.post1':
+                    assert s_unpref == 307 and root_headers.get('location') == PREFIX+'/', s_unpref
+                else:
+                    assert s_unpref == 404, s_unpref
                 check_native(kernel); check_native(proxy)
                 if panel:
                     management_headers = {'x-supervisor-token': key}
@@ -581,10 +672,13 @@ def run(binary, wheel, panel):
                 assert retired[0]==404 and not any(k.lower()=='set-cookie' for k in retired[2])
                 h={'Cookie':'qwenpaw-proxy-default='+secrets.token_hex(32)}
                 assert req(proxy,'GET',PREFIX+'/api/fixture',headers=h)[0]==401
-                if panel: migrate_in_browser(req, gw, old, None, kernel=kernel, proxy=proxy)
-                else: assert admin('/entry-login/migrate',{'token':old})==200
-                assert json.loads(record.read_text())=={'v':1,'instance':'default','owner':'owner'} and (record.stat().st_mode & 0o777)==0o600
-                assert admin('/entry-login/migrate',{'token':old})==409
+                assert not record.exists()
+                if panel:
+                    check_gateway_in_browser(req, gw, native_password, kernel=kernel, proxy=proxy)
+                else:
+                    s, b = gateway_auth('login', native_password)
+                    assert s == 200 and json.loads(b)['token']
+                check_binding()
                 check_native(kernel)
                 assert req(None,'GET',PREFIX+'/api/fixture',headers={**gw,'x-trim-isadmin':'false'})[0]==403
                 assert req(None,'GET',PREFIX+'/api/fixture',headers=gw)[:2]==(200,b'{"user":"owner"}')
@@ -619,7 +713,18 @@ def run(binary, wheel, panel):
                 assert verify(kernel, old) == 401 and old_account.read_bytes() == b'{broken'
                 assert login(kernel, replacement)[0] == 401 and old_account.read_bytes() == b'{broken'
                 old_account.write_bytes(saved_account)
-                if panel: migrate_in_browser(req, gw, None, replacement, kernel=kernel, proxy=proxy, recovery=True)
+                if panel:
+                    # Startup can cache an unknown auth status before the kernel is ready.
+                    deadline = time.monotonic() + 7
+                    while True:
+                        code, raw, _ = req(manage, 'GET', '/status', headers=management_headers)
+                        assert code == 200
+                        auth_status = json.loads(raw)['authStatus']
+                        if auth_status == 'protected':
+                            break
+                        assert auth_status == 'unknown' and time.monotonic() < deadline, auth_status
+                        time.sleep(.2)
+                    check_gateway_in_browser(req, gw, replacement, kernel=kernel, proxy=proxy, recovery=True)
                 else: assert admin(reset, {'password':replacement}) == 200
                 token = check_reset(native_password, replacement, old)
                 assert verify(proxy, old) == 401 and verify(proxy, token) == 200
@@ -645,7 +750,7 @@ def run(binary, wheel, panel):
 
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('--binary',type=Path,required=True);p.add_argument('--wheel',type=Path,required=True)
-    p.add_argument('--panel-html', type=Path, help='Exercise migration in Chromium or WebKit with the management HTML from the same FPK')
+    p.add_argument('--panel-html', type=Path, help='Exercise automatic desktop binding in Chromium or WebKit with the management HTML from the same FPK')
     p.add_argument('--version', choices=dict(shipping_patches()), default=VERSION)
     a=p.parse_args()
     VERSION, PAYLOAD = a.version, dict(shipping_patches())[a.version]

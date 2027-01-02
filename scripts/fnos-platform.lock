@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "spec": "c9b50d72b11975dcb86d35637e0a99143625d5c47d380ba0fb659177cbe985be",
+  "files": {
+    "scripts/fnos_platform.py": "21433df7cf6b7f287258922391af3471e592d0832d4b58b7c2521f37770f6773",
+    "supervisor/src/target_profile.rs": "c9b3b3edb95ee7caf93d55b4d1b1f131b7cd6d5b1f09e396b265c3f801adb3bc"
+  }
+}

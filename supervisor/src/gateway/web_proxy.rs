@@ -86,10 +86,10 @@ async fn forward_impl(
     request: Request<Body>,
     path: &str,
     secure: bool,
-    rewrite_paths: bool,
+    mounted: bool,
 ) -> Response {
     let native_base_path = !state.app.core.kernel.base_path().is_empty();
-    let rewrite_paths = rewrite_paths && !native_base_path;
+    let rewrite_paths = mounted && !native_base_path;
     let method = request.method().clone();
     let head_request = method == Method::HEAD;
     let path = if matches!(method, Method::GET | Method::HEAD) {
@@ -101,7 +101,7 @@ async fn forward_impl(
     };
     let relative = path
         .strip_prefix(WEB_PREFIX)
-        .filter(|p| p.starts_with('/'))
+        .filter(|p| p.is_empty() || p.starts_with('/'))
         .unwrap_or(path);
     let preview = relative.starts_with("/api/files/preview/");
     let html_entry = method == Method::GET
@@ -152,11 +152,11 @@ async fn forward_impl(
         Ok(headers) => headers,
         Err(status) => return status.into_response(),
     };
+    let console_document = is_console_document(relative);
     let needs_identity = !preview
-        && is_rewritable_path(path)
-        && (rewrite_paths
-            || matches!(path, "/" | "/login" | "/console")
-            || path.ends_with(".html"));
+        && (console_document
+            || (!native_base_path && path.ends_with(".html"))
+            || (rewrite_paths && is_rewritable_path(path)));
     let rewrite_head = head_request && needs_identity;
     if matches!(method, Method::GET | Method::HEAD) && needs_identity {
         headers.insert(
@@ -168,31 +168,43 @@ async fn forward_impl(
     }
 
     let port = state.app.core.kernel.port();
-    let migrated = match crate::entry_login::selected(&state.app.kernel.entry_record()) {
+    let entry_bound = match crate::entry_login::selected(&state.app.kernel.entry_record()) {
         Ok(selected) => selected,
         Err(_) => return unavailable(html_entry),
     };
     let guest = request.extensions().get::<NativeVisitor>().is_some();
-    let managed_client_ip = state
-        .app
-        .kernel
-        .supports_native_proxy()
+    let supports_native_proxy = state.app.kernel.supports_native_proxy();
+    let managed_client_ip = supports_native_proxy
         .then(|| client_ip.as_deref().and_then(normalize_client_ip))
         .flatten();
     if let Some(value) = managed_client_ip {
         headers.insert("x-fnos-managed-client-ip", value);
     }
-    let native_transport = guest && state.app.kernel.supports_native_proxy();
-    if guest && migrated && !native_transport {
+    // The Console still uses its pre-login auth status during the first navigation.
+    // Let the native listener validate the new bearer for that preview cookie.
+    let preview_session =
+        mounted && entry_bound && method == Method::POST && relative == "/api/auth/preview-session";
+    let native_transport = (guest || preview_session) && supports_native_proxy;
+    if guest && entry_bound && !native_transport {
         return unavailable(html_entry);
     }
-    let owner_transport = migrated && !guest;
+    let owner_transport = entry_bound && !native_transport;
     if native_transport {
         headers.insert("x-fnos-entry-command", HeaderValue::from_static("native"));
     } else if owner_transport {
         headers.remove(header::AUTHORIZATION);
     }
-    if !guest && !migrated && method == Method::POST && relative == "/api/auth/register" {
+    let entry_auth = mounted && !guest && !entry_bound && method == Method::POST;
+    let bind_entry = entry_auth
+        && supports_native_proxy
+        && matches!(relative, "/api/auth/register" | "/api/auth/login");
+    if bind_entry {
+        headers.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("identity"),
+        );
+    }
+    if entry_auth && relative == "/api/auth/register" {
         let token =
             match crate::entry_login::existing_init_token(std::path::Path::new(&state.app.var_dir))
             {
@@ -242,7 +254,7 @@ async fn forward_impl(
                 .is_some_and(|origin| origin.scheme == super::OriginScheme::Https));
     let (mut parts, body) = request.into_parts();
     let legacy_cleanup = (rewrite_paths
-        && !migrated
+        && !entry_bound
         && method == Method::DELETE
         && path == "/api/hub/pawapps/sessions")
         .then(|| headers.get(header::COOKIE).cloned());
@@ -278,12 +290,42 @@ async fn forward_impl(
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok());
     let rewrite_kind = content_type.and_then(rewrite_kind).filter(|kind| {
-        !preview && !native_base_path && (rewrite_paths || matches!(kind, RewriteKind::Html))
+        !preview
+            && (rewrite_paths
+                || (matches!(kind, RewriteKind::Html) && (!native_base_path || console_document)))
     });
     let is_sse = content_type
         .is_some_and(|value| value.to_ascii_lowercase().starts_with("text/event-stream"));
+    let login_response = bind_entry
+        && status == StatusCode::OK
+        && content_type.is_some_and(|value| {
+            value
+                .split(';')
+                .next()
+                .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/json"))
+        })
+        && response_headers
+            .get(header::CONTENT_ENCODING)
+            .is_none_or(|v| v == "identity");
     let upstream_body = upstream.into_body();
-    let body = if is_sse {
+    let body = if login_response {
+        let bytes = match tokio::time::timeout(
+            VERIFY_TIMEOUT,
+            axum::body::to_bytes(Body::new(upstream_body), MAX_VERIFY_BYTES),
+        )
+        .await
+        {
+            Ok(Ok(bytes)) => bytes,
+            Ok(Err(_)) => return StatusCode::BAD_GATEWAY.into_response(),
+            Err(_) => return StatusCode::GATEWAY_TIMEOUT.into_response(),
+        };
+        if let Err(reason) = crate::entry_login::bind_after_login(&state.app.core, &bytes).await {
+            eprintln!("[Gateway] 飞牛入口自动绑定未完成：{reason}");
+        }
+        state.app.invalidate_auth_cache();
+        state.app.events.invalidate();
+        Body::from(bytes)
+    } else if is_sse {
         if head_request {
             Body::empty()
         } else {
@@ -426,6 +468,14 @@ fn is_console_page(path: &str) -> bool {
         .is_some_and(|id| !id.is_empty() && !id.contains('/'))
 }
 
+fn is_console_document(path: &str) -> bool {
+    matches!(path, "" | "/" | "/index.html")
+        || is_console_page(path)
+        || path.starts_with("/chat/")
+        || path.starts_with("/settings/")
+        || path.starts_with("/console/")
+}
+
 fn requires_upstream_auth(path: &str, method: &Method) -> bool {
     if method == Method::OPTIONS {
         return false;
@@ -446,9 +496,7 @@ fn requires_upstream_auth(path: &str, method: &Method) -> bool {
             !(read_only
                 && (matches!(
                     path,
-                    "" | "/"
-                        | "/index.html"
-                        | "/qwenpaw-avatar.gif"
+                    "/qwenpaw-avatar.gif"
                         | "/qwenpawBack.png"
                         | "/creator-logo.png"
                         | "/online.svg"
@@ -456,10 +504,7 @@ fn requires_upstream_auth(path: &str, method: &Method) -> bool {
                         | "/logo-dark.svg"
                         | "/logo-light.svg"
                 ) || path.starts_with("/assets/")
-                    || path.starts_with("/chat/")
-                    || path.starts_with("/settings/")
-                    || path.starts_with("/console/")
-                    || is_console_page(path)
+                    || is_console_document(path)
                     || path == "/api/config/theme"
                     || path == "/api/settings/language"
                     || path == "/api/settings/upload-limit"
@@ -470,9 +515,10 @@ fn requires_upstream_auth(path: &str, method: &Method) -> bool {
 }
 
 fn is_legacy_session_kernel(state: &GatewayState) -> bool {
-    std::fs::read_to_string(std::path::Path::new(&state.app.core.var_dir).join("qwenpaw-version"))
-        .ok()
-        .is_some_and(|version| matches!(version.trim(), "2.3.0" | "2.2.2.post1"))
+    matches!(
+        crate::platform::pinned_kernel_version(&state.app.core.var_dir).as_deref(),
+        Some("2.3.0" | "2.2.2.post1")
+    )
 }
 
 fn clear_mounted_pawapp_cookies(cookie: Option<&HeaderValue>, secure: bool) -> Response {
@@ -678,7 +724,7 @@ fn rewrite_html(text: &str) -> String {
 fn inject_language(text: &str) -> String {
     let mut rewritten = text.to_owned();
     if !rewritten.contains("localStorage.setItem('language','zh')") {
-        if let Some(index) = rewritten.find("<script type=\"module\"") {
+        if let Some(index) = rewritten.find("<script") {
             rewritten.insert_str(index, LANGUAGE_INIT);
         } else if let Some(index) = rewritten.find("</head>") {
             rewritten.insert_str(index, LANGUAGE_INIT);

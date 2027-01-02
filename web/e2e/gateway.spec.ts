@@ -79,7 +79,7 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
-test('monitor shows cold status before slow metadata, streams live process metrics and confirms start and stop', async ({ page, request }) => {
+test('monitor shows cold status before slow metadata, streams live process metrics, starts directly and confirms stop', async ({ page, request }) => {
   const { files, binaries, appPort } = await metadata(request);
   expect(await exists(files.venv)).toBe(false);
   await mkdir(files.venv);
@@ -118,9 +118,10 @@ test('monitor shows cold status before slow metadata, streams live process metri
   } finally { await rm(hold, {force: true}); }
   await expect(page.locator('#overviewVersion')).toHaveText('2.0.0', {timeout: 3000});
   const control = async (name: 'start' | 'stop', label: string, next: string) => {
-    await page.getByRole('button', {name: label, exact:true}).click();
     const reply = page.waitForResponse(r => r.request().method() === 'POST' && new URL(r.url()).pathname === `${api}${name}`).then(response => ({response, at:Date.now()}));
-    await page.locator('#modalConfirmBtn').click();
+    await page.getByRole('button', {name: label, exact:true}).click();
+    if (name === 'stop') await page.getByRole('button', {name: '确认停止', exact:true}).click();
+    else await expect(page.locator('#modalConfirmBtn')).toBeHidden();
     const {response, at} = await reply;
     expect(response.status()).toBe(200);
     expect((await response.json()).success).toBe(true);
@@ -338,7 +339,8 @@ test("Gateway transport exposes the prefixed console over real UDS and enforces 
   expect(csrf?.value).toMatch(/^\d+\.[a-f0-9]{64}\.[a-f0-9]{64}$/);
   const rejections = await page.evaluate(async ({ api, token, mirror }) => {
     const results: number[] = [];
-    for (const headers of [{}, { "X-CSRF-Token": "wrong-token" }]) {
+    const cases: Record<string, string>[] = [{}, { "X-CSRF-Token": "wrong-token" }];
+    for (const headers of cases) {
       const response = await fetch(`${api}mirror`, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify({ mirror: "https://denied.invalid/simple" }) });
       results.push(response.status);
     }
@@ -414,17 +416,13 @@ test("Web proxy port UI handles validation, conflict and successful automatic se
 
   await button.click();
   await page.locator("#modalInput").fill("43127");
-  await page.locator("#modalConfirmBtn").click();
-  await expect(page.locator("#modalTitle")).toHaveText("切换 Web 反代端口");
-  await page.locator("#modalConfirmBtn").click();
-  await expect(page.locator("#toast")).toContainText("端口被占用");
+  await page.getByRole("button", { name: "保存并切换" }).click();
+  await expect(page.locator("#settingsActionError")).toContainText("端口被占用");
   await expect(page.locator("#valWebProxyPort")).toHaveText("43126");
 
   await button.click();
   await page.locator("#modalInput").fill("0");
-  await page.locator("#modalConfirmBtn").click();
-  await expect(page.locator("#modalTitle")).toHaveText("切换 Web 反代端口");
-  await page.locator("#modalConfirmBtn").click();
+  await page.getByRole("button", { name: "保存并切换" }).click();
   await expect(page.locator("#valWebProxyPort")).toHaveText("43128");
   expect(writes.map(item => item.port)).toEqual([43127, 0]);
   expect(writes.every(item => item.csrf.length > 0)).toBe(true);
@@ -440,8 +438,9 @@ test("Web proxy port UI handles validation, conflict and successful automatic se
   const precheck = await precheckResponse;
   expect(precheck.status()).toBe(400);
   expect((await precheck.json()).code).toBe("kernel_port_in_use");
-  await expect(page.locator("#toast")).toContainText(`端口 ${kernelPort} 已被 QwenPaw 内核占用，请改用 0 或空闲端口`);
-  await expect(page.locator("#modalTitle")).not.toHaveText("切换 Web 反代端口");
+  await expect(page.locator("#modalFieldError")).toContainText(`端口 ${kernelPort} 已被 QwenPaw 内核占用，请改用 0 或空闲端口`);
+  await expect(page.locator("#modalInput")).toHaveValue(String(kernelPort));
+  await expect(page.locator("#modalInput")).toBeFocused();
   expect(writes.map(item => item.port)).toEqual([43127, 0]);
 });
 
@@ -463,7 +462,8 @@ for (const responseCase of [
             : path === "kernel/versions" ? { success: true, latest_stable: "2.1.0", recommended_version: "2.1.0", versions: [{ version: "2.1.0", is_beta: false }] }
               : path === "mirror" ? { success: true, mirror: "" }
                 : path === "web-proxy/port" ? { success: true, port: 43126, public: false }
-                  : { success: true, upgrading: false };
+                  : path === "kernel/install-status" ? { success: true, upgrading: false, seq: 30, instance: "worker-a" }
+                    : { success: true };
         await route.fulfill({ json: data });
         return;
       }
@@ -478,27 +478,24 @@ for (const responseCase of [
     await page.locator('[data-section="configuration"]').click();
     await page.getByRole("button", { name: "修改端口" }).click();
     await page.locator("#modalInput").fill("23001");
-    await page.locator("#modalConfirmBtn").click();
-    await page.locator("#modalConfirmBtn").click();
-    await expect(page.locator("#toast")).toContainText("修改端口失败");
+    await page.getByRole("button", { name: "确认修改并重启" }).click();
+    await expect(page.locator("#settingsActionError")).toContainText(responseCase.status === 200 ? "未能确认端口修改结果" : "修改端口失败");
     await expect(page.locator("#valPort")).toHaveText("18088");
 
     await page.getByRole("button", { name: "修改反代端口" }).click();
     await page.locator("#modalInput").fill("43127");
-    await page.locator("#modalConfirmBtn").click();
-    await page.locator("#modalConfirmBtn").click();
-    await expect(page.locator("#toast")).toContainText("修改反代端口失败");
+    await page.getByRole("button", { name: "保存并切换" }).click();
+    await expect(page.locator("#settingsActionError")).toContainText("修改反代端口失败");
     await expect(page.locator("#valWebProxyPort")).toHaveText("43126");
 
     await page.getByRole("button", { name: "重置 QwenPaw 管理员密码" }).click();
     await page.getByLabel('新密码', {exact:true}).fill('fixture');
     await page.getByLabel('确认新密码').fill('fixture');
     await page.getByRole('button', {name:'保存新密码'}).click();
-    await expect(page.locator("#toast")).toContainText("密码重置未确认");
+    await expect(page.locator("#authActionError")).toContainText("密码重置未确认");
     await page.locator('[data-section="overview"]').click();
     await page.locator("#btnStartService").click();
-    await page.locator("#modalConfirmBtn").click();
-    await expect(page.locator("#toast")).toContainText("操作失败");
+    await expect(page.locator("#serviceActionError")).toContainText("操作失败");
 
     await expect(page.locator('#targetVersion')).toBeVisible();
     await page.locator("#mirrorToggleBtn").click();
@@ -506,14 +503,15 @@ for (const responseCase of [
     await expect(page.locator("#toast")).toContainText("下载源保存失败");
     await page.locator("#btnUninstallKernel").click();
     await page.locator("#modalConfirmBtn").click();
-    await expect(page.locator("#toast")).toContainText("卸载请求失败");
+    await expect(page.locator("#uninstallActionError")).toContainText("卸载请求失败");
 
     await page.getByRole('button', { name: '检查更新', exact: true }).click();
     await pickVersion(page, '2.1.0');
     await page.locator("#btnUpgradeAction").click();
     await page.locator("#modalConfirmBtn").click();
-    await expect(page.locator("#toast")).toContainText("安装请求失败");
-    await expect(page.locator("#upgradeModal")).not.toHaveClass(/active/);
+    await expect(page.locator("#upTitle")).toHaveText("无法确认安装任务结果");
+    await page.locator("#btnUpClose").click();
+    await expect(page.locator("#upgradeModal")).toBeHidden();
     expect(posts).toEqual(["port", "web-proxy/port", "kernel/admin-password", "start", "mirror", "kernel/uninstall", "kernel/install"]);
 
     await page.locator('[data-section="configuration"]').click();
@@ -558,7 +556,7 @@ test("version action stays disabled until a successful version list has loaded",
 });
 
 test("lost acceptance attaches without replay, polls identified logs and times out a stuck task", async ({ page }) => {
-  const identity = { seq: 31, instance: "worker-a" };
+  const identity = { seq: 31, instance: "worker-a", request_id: "" };
   const logQueries: Array<{ seq: string | null; instance: string | null }> = [];
   let statusPolls = 0;
   let installPosts = 0;
@@ -573,6 +571,9 @@ test("lost acceptance attaches without replay, polls identified logs and times o
     const path = url.pathname.slice(api.length);
     if (request.method() === "POST" && path === "kernel/install") {
       installPosts++;
+      const { task } = request.postDataJSON();
+      expect(task).toEqual({ seq: 30, instance: identity.instance, request_id: expect.stringMatching(/^[a-f0-9]{32}$/) });
+      identity.request_id = task.request_id;
       signalInstall();
       await installHeld;
       active = true;
@@ -592,7 +593,7 @@ test("lost acceptance attaches without replay, polls identified logs and times o
       statusPolls++;
       await route.fulfill({ json: active
         ? { success: true, upgrading: true, running: true, ...identity, phase: "installing" }
-        : { success: true, upgrading: false, running: false, seq: 30, instance: "old-worker", phase: "done" } });
+        : { success: true, upgrading: false, running: false, seq: 30, instance: identity.instance, phase: "done" } });
       return;
     }
     const data = path === "status"
@@ -618,7 +619,7 @@ test("lost acceptance attaches without replay, polls identified logs and times o
   } finally {
     releaseInstall();
   }
-  await expect(page.locator("#upTitle")).toHaveText("QwenPaw 安装任务");
+  await expect(page.locator("#upTitle")).toHaveText("正在安装 QwenPaw v2.0.0");
   await expect.poll(() => logQueries.length).toBeGreaterThan(0);
   expect(logQueries.every(query => query.seq === String(identity.seq) && query.instance === identity.instance)).toBe(true);
   await expect(page.locator("#upTerminal")).toContainText("matching task log");
@@ -663,10 +664,9 @@ test("real Gateway Web proxy port UI switches listeners on conflict and automati
   for (const requestedPort of [occupiedPort, 0]) {
     await button.click();
     await page.locator("#modalInput").fill(String(requestedPort));
-    await page.locator("#modalConfirmBtn").click();
     const switched = page.waitForResponse(response =>
       response.request().method() === "POST" && new URL(response.url()).pathname === `${api}web-proxy/port`);
-    await page.locator("#modalConfirmBtn").click();
+    await page.getByRole("button", { name: "保存并切换" }).click();
     const response = await switched;
     expect(response.request().postDataJSON().port).toBe(requestedPort);
     expect(response.status()).toBe(200);
@@ -763,8 +763,9 @@ test("real Gateway Chromium flow persists, restores accepted install progress, h
   const mirrorReload = await page.context().newPage();
   await mirrorReload.goto(prefix);
   await expect(mirrorReload.locator("#mirrorLabel")).toContainText("清华大学镜像源");
+  await mirrorReload.reload();
+  await expect(mirrorReload.locator("#mirrorLabel")).toContainText("清华大学镜像源");
   await mirrorReload.close();
-  await page.reload();
 
   await pickVersion(page, "2.0.0");
   const acceptedResponse = page.waitForResponse(response => response.request().method() === "POST" && new URL(response.url()).pathname === `${api}kernel/install`);
@@ -816,6 +817,7 @@ test("real Gateway Chromium flow persists, restores accepted install progress, h
     }
   }), recoveryTask)).toBe(true);
 
+  await expect(page.locator('#upSteps [aria-current="step"]')).toHaveAttribute('data-step', /^(downloading|installing)$/, { timeout: 4_000 });
   await page.evaluate(() => {
     Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
     document.dispatchEvent(new Event("visibilitychange"));
@@ -823,14 +825,22 @@ test("real Gateway Chromium flow persists, restores accepted install progress, h
   await page.waitForTimeout(150);
   const beforeResume = installStatusRequests.length;
   const resumedAt = Date.now();
-  await page.evaluate(() => {
-    Object.defineProperty(document, "hidden", { configurable: true, get: () => false });
-    document.dispatchEvent(new Event("visibilitychange"));
-    window.dispatchEvent(new Event("pageshow"));
-  });
-  await expect.poll(() => installStatusRequests.length, { timeout: 700 }).toBeGreaterThan(beforeResume);
-  const resumedRequestAt = installStatusRequests.at(-1) ?? Number.NEGATIVE_INFINITY;
-  expect(resumedRequestAt - resumedAt).toBeLessThan(700);
+  const [status, events] = await Promise.all([
+    page.waitForResponse(response => response.request().method() === "GET"
+      && new URL(response.url()).pathname === `${api}kernel/install-status`),
+    page.waitForResponse(response => new URL(response.url()).pathname === `${api}events`),
+    page.evaluate(() => {
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => false });
+      document.dispatchEvent(new Event("visibilitychange"));
+      window.dispatchEvent(new Event("pageshow"));
+    }),
+    expect.poll(() => installStatusRequests.length, { timeout: 700 }).toBeGreaterThan(beforeResume),
+  ]);
+  expect(installStatusRequests[beforeResume] - resumedAt).toBeLessThan(700);
+  expect(status.status()).toBe(200);
+  expect(await status.json()).toMatchObject({ seq: recoveryTask.seq, instance: recoveryTask.instance, upgrading: true });
+  expect(events.status()).toBe(200);
+  expect(events.headers()["content-type"]).toMatch(/^text\/event-stream/);
 
   const beforeRebuildPoll = installStatusRequests.length;
   const isWebKit = testInfo.project.use.browserName === "webkit";
@@ -888,9 +898,7 @@ test("real Gateway Chromium flow persists, restores accepted install progress, h
   await page.getByRole("button", { name: "修改端口" }).click();
   await expect(page.locator("#modalTitle")).toHaveText("修改服务端口");
   await page.locator("#modalInput").fill(String(targetPort));
-  await page.locator("#modalConfirmBtn").click();
-  await expect(page.locator("#modalTitle")).toHaveText("修改服务端口确认");
-  await page.locator("#modalConfirmBtn").click();
+  await page.getByRole("button", { name: "确认修改并重启" }).click();
   await expect.poll(async () => (await readFile(fixture.files.servicePort, "utf8")).trim()).toBe(String(targetPort));
   await expect(page.locator("#valPort")).toHaveText(String(targetPort));
   await expect(page.locator("#statusCardMount .status-text")).toHaveText("运行中");
@@ -948,7 +956,7 @@ test("real Gateway Chromium flow persists, restores accepted install progress, h
     }).toBe(true);
     const attachedTask = lostReceiptTask!;
     await expect(page.locator("#upgradeModal")).toHaveClass(/active/);
-    await expect(page.locator("#upTitle")).toHaveText("QwenPaw 安装任务");
+    await expect(page.locator("#upTitle")).toHaveText("正在重新安装 QwenPaw v2.1.0b1");
     await expect.poll(() => installLogUrls.some(url => {
       const parsed = new URL(url);
       return parsed.searchParams.get("seq") === String(attachedTask.seq)
@@ -960,7 +968,7 @@ test("real Gateway Chromium flow persists, restores accepted install progress, h
   } finally {
     await rm(slowPip, { force: true });
   }
-  await expect(page.locator("#upTitle")).toHaveText("安装任务已顺利完成！", { timeout: 75_000 });
+  await expect(page.locator("#upTitle")).toHaveText("重新安装已顺利完成！", { timeout: 75_000 });
   await expect.poll(async () => (await readFile(`${fixture.files.venv}/installed`, "utf8")).trim()).toBe("2.1.0b1");
   await expect.poll(async () => (await readFile(fixture.files.pin, "utf8")).trim()).toBe("2.1.0b1");
   await expect(page.locator("#statusCardMount .status-text")).toHaveText("运行中");
@@ -1100,7 +1108,7 @@ test("sessionStorage unavailable: a pending install-log request does not block o
       const status = await response.json() as { seq?: number; instance?: string; upgrading?: boolean };
       return status.seq === accepted.seq && status.instance === accepted.instance && status.upgrading === true;
     }).toBe(true);
-    await expect(page.locator("#upTerminal")).not.toContainText("正在获取实时安装状态...", { timeout: 4_000 });
+    await expect(page.locator("#upTerminal")).toContainText(/正在下载依赖包|正在安装内核/, { timeout: 4_000 });
 
     await page.evaluate(() => {
       Object.defineProperty(document, "hidden", { configurable: true, get: () => true });

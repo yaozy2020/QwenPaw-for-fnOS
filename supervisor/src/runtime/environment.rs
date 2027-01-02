@@ -110,32 +110,75 @@ fn suites(root: &Path) -> BTreeMap<&'static str, (u32, PathBuf)> {
     selected
 }
 
-fn system_library_paths(arch: &str) -> Vec<PathBuf> {
-    let suffix = match arch {
-        "x86_64" => "x86_64-linux-gnu",
-        "aarch64" => "aarch64-linux-gnu",
-        _ => return Vec::new(),
-    };
+fn system_library_paths() -> Vec<PathBuf> {
+    let suffix = crate::target_profile::CURRENT.gnu_triplet;
     vec![
         Path::new("/usr/lib").join(suffix),
         Path::new("/lib").join(suffix),
     ]
 }
 
+#[cfg(test)]
 pub(super) fn apply(command: &mut Command, venv: &Path, root: &Path) -> Result<(), String> {
-    ToolEnvironment::discover(venv, root)?.apply(command);
+    RuntimeResolver::new(root).discover(venv)?.apply(command);
     Ok(())
 }
 
-struct ToolEnvironment<'a> {
-    venv: &'a Path,
-    path: OsString,
-    libraries: Option<OsString>,
+pub(super) struct RuntimeResolver<'a> {
+    root: &'a Path,
 }
 
-impl<'a> ToolEnvironment<'a> {
-    fn discover(venv: &'a Path, root: &Path) -> Result<Self, String> {
-        let mut tools = suites(root);
+#[derive(Clone)]
+pub(crate) struct RuntimePlan {
+    venv: PathBuf,
+    path: OsString,
+    libraries: Option<OsString>,
+    base_python: Option<PathBuf>,
+    node: Option<PathBuf>,
+}
+
+fn is_wrapper(path: &Path) -> bool {
+    use std::io::Read;
+    let mut magic = [0u8; 2];
+    fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut magic))
+        .is_ok()
+        && &magic == b"#!"
+}
+
+fn check_elf(path: &Path, suite: &str) -> Result<(), String> {
+    use std::io::Read;
+    let expected = crate::target_profile::CURRENT;
+    let mut header = [0u8; 20];
+    if fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut header))
+        .is_err()
+        || &header[..7] != b"\x7fELF\x02\x01\x01"
+        || u16::from_le_bytes([header[18], header[19]]) != expected.elf_machine
+    {
+        return Err(format!(
+            "{suite} 缺失或架构错误，请在应用中心修复 {} 版 {suite}",
+            expected.arch
+        ));
+    }
+    Ok(())
+}
+
+impl<'a> RuntimeResolver<'a> {
+    pub(super) fn new(root: &'a Path) -> Self {
+        Self { root }
+    }
+
+    pub(super) fn discover(&self, venv: &Path) -> Result<RuntimePlan, String> {
+        let mut tools = suites(self.root);
+        let declared_tool = |name, binary: &str| {
+            tools
+                .get(name)
+                .filter(|(rank, _)| *rank == u32::MAX)
+                .map(|(_, path)| path.join("bin").join(binary))
+        };
+        let base_python = declared_tool("python3", "python3");
+        let node = declared_tool("node", "node");
         let mut bins = vec![venv.join("bin")];
         let mut libs = Vec::new();
         let declared = [tools.remove("node"), tools.remove("python3")];
@@ -152,7 +195,7 @@ impl<'a> ToolEnvironment<'a> {
         if !libs.is_empty() {
             // fnOS Python also bundles OpenSSL, zlib, etc. Keep system tools on their
             // system libraries while making otherwise missing suite libraries visible.
-            let mut search = system_library_paths(env::consts::ARCH);
+            let mut search = system_library_paths();
             search.extend(libs);
             if let Some(inherited) = &libraries {
                 for path in env::split_paths(&inherited) {
@@ -163,14 +206,109 @@ impl<'a> ToolEnvironment<'a> {
             }
             libraries = Some(env::join_paths(search).map_err(|_| "无法设置动态库路径")?);
         }
-        Ok(Self {
-            venv,
+        Ok(RuntimePlan {
+            venv: venv.to_owned(),
             path,
             libraries,
+            base_python,
+            node,
         })
     }
+}
 
-    fn apply(&self, command: &mut Command) {
+impl RuntimePlan {
+    fn check_node(&self) -> Result<(), String> {
+        let node = self
+            .node
+            .as_ref()
+            .ok_or("请在应用中心安装或修复 nodejs_v24")?;
+        check_elf(node, "nodejs_v24")?;
+        let mut cmd = crate::child_process::runtime(node);
+        self.apply(&mut cmd);
+        cmd.current_dir("/")
+            .env_remove("NODE_OPTIONS")
+            .arg("--version");
+        let output =
+            crate::install::run_with_output_limit(cmd, Duration::from_secs(5), "检查 Node", 4096);
+        if !output.is_ok_and(|out| {
+            out.status.success() && tool_version(&out.stdout).is_some_and(|v| v.starts_with("24."))
+        }) {
+            return Err("Node 24 版本或动态库异常，请在应用中心修复 nodejs_v24".into());
+        }
+        Ok(())
+    }
+
+    fn check_python(&self, python: &Path) -> Result<(), String> {
+        check_elf(python, "python312")?;
+        let mut cmd = crate::child_process::runtime(python);
+        self.apply(&mut cmd);
+        cmd.current_dir("/").args([
+            "-IB",
+            "-c",
+            "import ssl,ctypes,sysconfig;print(sysconfig.get_config_var('SOABI'))",
+        ]);
+        let expected = format!("cpython-312-{}", crate::target_profile::CURRENT.gnu_triplet);
+        let output = crate::install::run_with_output_limit(
+            cmd,
+            Duration::from_secs(10),
+            "检查 Python ABI",
+            4096,
+        );
+        if !output.is_ok_and(|out| {
+            out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == expected
+        }) {
+            return Err(format!(
+                "需要 {expected}，请在应用中心修复 python312 及动态库，再按原版本重建环境"
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn install_python(
+        &self,
+        explicit: Option<PathBuf>,
+        locked: bool,
+    ) -> Result<PathBuf, String> {
+        let explicit = explicit.or_else(|| env::var_os("QWENPAW_PYTHON_BIN").map(PathBuf::from));
+        if let Some(path) = explicit {
+            let minor = super::RuntimeAdapter::supported_minor(&path)?;
+            if locked && minor != 12 {
+                return Err("随包依赖锁需要 CPython 3.12，请在应用中心修复 python312".into());
+            }
+            if locked && !is_wrapper(&path) {
+                self.check_python(&path)?;
+            }
+            if self.node.is_some() {
+                self.check_node()?;
+            }
+            return Ok(path);
+        }
+        let path = self
+            .base_python
+            .as_ref()
+            .ok_or("请在应用中心安装或修复 python312")?;
+        self.check_python(path)?;
+        self.check_node()?;
+        Ok(path.clone())
+    }
+
+    pub(super) fn preflight(&self) -> Result<(), String> {
+        let python = self.venv.join("bin/python3");
+        if !python.is_file() {
+            return Err("Python 环境缺失，请修复 python312 并按原版本重建内核".into());
+        }
+        if self.venv.join("pyvenv.cfg").is_file() {
+            self.check_python(&python)?;
+            if self.node.is_some() || env::var_os("QWENPAW_PYTHON_BIN").is_none() {
+                self.check_node()?;
+            }
+        } else if !is_wrapper(&python) {
+            check_elf(&python, "python312")?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn apply(&self, command: &mut Command) {
         command
             .env("PATH", &self.path)
             .env_remove("VIRTUAL_ENV")
@@ -219,12 +357,12 @@ impl<'a> ToolEnvironment<'a> {
             "java" => "-version",
             _ => "--version",
         });
-        let output = crate::install::run_with_output_limit(
-            command,
-            remaining.min(Duration::from_millis(1200)),
-            "工具版本",
-            4096,
-        );
+        let budget = if name == "pip" {
+            remaining
+        } else {
+            remaining.min(Duration::from_millis(1200))
+        };
+        let output = crate::install::run_with_output_limit(command, budget, "工具版本", 4096);
         match output {
             Ok(out) if out.status.success() => {
                 let version = tool_version(&out.stdout).or_else(|| tool_version(&out.stderr));
@@ -257,12 +395,21 @@ fn tool_version(bytes: &[u8]) -> Option<&str> {
 impl super::RuntimeAdapter {
     pub(crate) fn check_tools(&self) -> Result<Value, String> {
         let deadline = Instant::now() + Duration::from_secs(4);
-        let environment = ToolEnvironment::discover(self.venv_dir(), Path::new("/"))?;
-        let tools = [
-            "python3", "pip", "uv", "node", "npm", "npx", "git", "go", "rustc", "java", "php",
-        ]
-        .map(|name| environment.check(name, deadline));
-        Ok(json!({"venv": self.python().is_file(), "tools": tools}))
+        let environment = self.resolve()?;
+        std::thread::scope(|scope| {
+            // Cold pip imports on low-power CPUs can outlast the per-tool budget.
+            let pip = std::thread::Builder::new()
+                .spawn_scoped(scope, || environment.check("pip", deadline))
+                .map_err(|e| format!("启动 pip 探测失败: {e}"))?;
+            let mut tools = Vec::with_capacity(11);
+            for name in [
+                "python3", "uv", "node", "npm", "npx", "git", "go", "rustc", "java", "php",
+            ] {
+                tools.push(environment.check(name, deadline));
+            }
+            tools.insert(1, pip.join().map_err(|_| "pip 探测线程异常")?);
+            Ok(json!({"venv": self.python().is_file(), "tools": tools}))
+        })
     }
 }
 
@@ -273,16 +420,41 @@ mod tests {
 
     #[test]
     fn system_paths_follow_target_architecture() {
-        for arch in ["x86_64", "aarch64"] {
-            assert_eq!(
-                system_library_paths(arch),
-                [
-                    PathBuf::from(format!("/usr/lib/{arch}-linux-gnu")),
-                    PathBuf::from(format!("/lib/{arch}-linux-gnu"))
-                ]
-            );
+        let arch = env::consts::ARCH;
+        assert_eq!(
+            system_library_paths(),
+            [
+                PathBuf::from(format!("/usr/lib/{arch}-linux-gnu")),
+                PathBuf::from(format!("/lib/{arch}-linux-gnu"))
+            ]
+        );
+    }
+
+    #[test]
+    fn python_rebinds_across_volumes_and_rejects_wrong_machine() {
+        use std::os::unix::fs::symlink;
+        let dir = TestDir::new("rebind-python");
+        let registered = dir.0.join("var/apps/python312");
+        let target = registered.join("target");
+        fs::create_dir_all(&registered).unwrap();
+        let venv = dir.0.join("venv");
+        let resolver = RuntimeResolver::new(&dir.0);
+        for vol in ["vol1", "vol3"] {
+            let suite = dir.0.join(vol).join("@appcenter/python312");
+            fs::create_dir_all(suite.join("bin")).unwrap();
+            let python = suite.join("bin/python3");
+            fs::copy("/bin/true", &python).unwrap();
+            symlink(&suite, &target).unwrap();
+            let plan = resolver.discover(&venv).unwrap();
+            assert_eq!(plan.base_python.as_deref(), Some(python.as_path()));
+            let mut wrong = fs::read(&python).unwrap();
+            wrong[18..20].copy_from_slice(&0u16.to_le_bytes());
+            fs::write(&python, wrong).unwrap();
+            assert!(check_elf(&python, "python312")
+                .unwrap_err()
+                .contains("应用中心"));
+            fs::remove_file(&target).unwrap();
         }
-        assert!(system_library_paths("unknown").is_empty());
     }
 
     #[test]
@@ -314,18 +486,22 @@ mod tests {
         .unwrap();
         fs::set_permissions(&node, fs::Permissions::from_mode(0o755)).unwrap();
         let venv = dir.0.join("venv");
-        let env = ToolEnvironment::discover(&venv, &dir.0).unwrap();
+        let env = RuntimeResolver::new(&dir.0).discover(&venv).unwrap();
         let started = Instant::now();
-        let deadline = started + Duration::from_millis(200);
         assert_eq!(
-            env.check("missing-tool-fixture", deadline)["status"],
+            env.check("missing-tool-fixture", started)["status"],
             "missing"
         );
-        let result = env.check("node", deadline);
-        assert_eq!(result["source"], "fnos");
-        assert_eq!(result["status"], "timeout");
-        let pid = fs::read_to_string(bin.join("pid")).unwrap();
-        assert!(!Path::new("/proc").join(pid.trim()).exists());
+        fs::copy(&node, bin.join("pip")).unwrap();
+        for name in ["node", "pip"] {
+            let deadline = Instant::now() + Duration::from_millis(200);
+            let result = env.check(name, deadline);
+            assert_eq!(result["source"], "fnos");
+            assert_eq!(result["status"], "timeout");
+            let pid = fs::read_to_string(bin.join("pid")).unwrap();
+            assert!(!Path::new("/proc").join(pid.trim()).exists());
+            fs::remove_file(bin.join("pid")).unwrap();
+        }
         assert!(started.elapsed() < Duration::from_secs(4));
         assert!(!venv.exists());
     }

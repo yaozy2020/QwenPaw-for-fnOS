@@ -90,7 +90,7 @@ pub(crate) fn free_port() -> u16 {
     loop {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
-        if matches!(port, 18088 | 18099 | 18100 | 19090 | 19091) {
+        if matches!(port, 18088 | 18099 | 18100) {
             continue;
         }
         port_reservations()
@@ -195,7 +195,7 @@ fn free_port_excludes_fixed_application_ports() {
     for _ in 0..8 {
         let port = free_port();
         assert!(port > 0);
-        assert!(!matches!(port, 18088 | 18099 | 18100 | 19090 | 19091));
+        assert!(!matches!(port, 18088 | 18099 | 18100));
     }
 }
 
@@ -237,17 +237,20 @@ impl TestDir {
         }
         AppState {
             core: ManagementCore {
-                kernel: Arc::new(KernelManager::new(
-                    KernelConfig {
-                        venv_dir: home.join("venv").to_string_lossy().into_owned(),
-                        pid_file: var.join("kernel.pid").to_string_lossy().into_owned(),
-                        log_file: var.join("kernel.log").to_string_lossy().into_owned(),
-                        share_dir: share.to_string_lossy().into_owned(),
-                        etc_dir: self.0.to_string_lossy().into_owned(),
-                        log_level: "info".into(),
-                    },
-                    port,
-                )),
+                kernel: Arc::new(
+                    KernelManager::new(
+                        KernelConfig {
+                            venv_dir: home.join("venv").to_string_lossy().into_owned(),
+                            pid_file: var.join("kernel.pid").to_string_lossy().into_owned(),
+                            log_file: var.join("kernel.log").to_string_lossy().into_owned(),
+                            share_dir: share.to_string_lossy().into_owned(),
+                            etc_dir: self.0.to_string_lossy().into_owned(),
+                            log_level: "info".into(),
+                        },
+                        port,
+                    )
+                    .with_console_root(self.0.join("www/dsh-web")),
+                ),
                 install: InstallState::new(Arc::new(|_| {}), Arc::new(|| Ok(0))),
                 events: Events::new(),
                 var_dir: var.to_string_lossy().into_owned(),
@@ -308,7 +311,7 @@ impl TestServer {
                         let mut request = [0; 4096];
                         let size = stream.read(&mut request).unwrap_or_default();
                         let body: &[u8] = if request[..size].starts_with(b"GET /api/version ") {
-                            br#"{"version":"2.3.0"}"#
+                            br#"{"version":"2.3.0","fnos_core_ready":true}"#
                         } else {
                             br#"{"enabled":true,"has_users":true}"#
                         };

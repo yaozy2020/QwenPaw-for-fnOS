@@ -3,9 +3,9 @@
 > ⚠️ 本文件由 `scripts/gen-audit.py` 自动生成，请勿手工编辑。
 > 数据源：manifest / cmd / wizard / app / supervisor Gateway testdata / .github / git tags。
 
-## 当前版本：v1.8.3
+## 当前版本：v1.8.5-1
 
-- **生成时间**：2026-12-29 17:12:55 +0800
+- **生成时间**：2027-01-02 19:59:27 +0800
 - **应用名**：qwenpaw
 - **显示名**：QwenPaw
 - **依赖**：nodejs_v24:python312
@@ -51,24 +51,45 @@
 
 - 上游子路径支持（PR #8719）已包含在该正式基线中，本清单为 fnOS 适配，安装时按本版清单校验。
 - Console 使用 `2.3.1.post1` 的随包适配资源。
-- 完整清单含后端和预构建 Console 共 930 个文件，去重压缩前合计 55,160,775 字节。
-- manifest SHA256：`40197a5692e3e690658bbd6bd7d4b4b3964c4ff5b21bfe0c0329327e0e8fd685`
+- 完整清单含后端和预构建 Console 共 927 个文件，去重压缩前合计 54,874,556 字节。
+- manifest SHA256：`6168af3acf59a2917605e6581c68e9c680135a32893323b0d7a005f0350d8148`
 
 ### QwenPaw 2.3.0.post1
 
 - 随包适配参考上游 PR `#8719`，安装时按本版清单校验。
 - Console 使用 `2.3.0.post1` 的随包适配资源。
-- 完整清单含后端和预构建 Console 共 1165 个文件，去重压缩前合计 55,073,745 字节。
-- manifest SHA256：`c11a78af050dfed291fd06c79302b6dd25a5a47c5d115eb5443a42224633d5da`
+- 完整清单含后端和预构建 Console 共 1162 个文件，去重压缩前合计 54,782,484 字节。
+- manifest SHA256：`bb8b01b09f6e8a8772a2f0a712304e769d6db14e538fd6b98db88c104bb18e51`
 
 ### QwenPaw 2.3.1
 
 - 随包适配参考上游 PR `#8719`，安装时按本版清单校验。
 - Console 使用 `2.3.1` 的随包适配资源。
-- 完整清单含后端和预构建 Console 共 967 个文件，去重压缩前合计 55,584,187 字节。
-- manifest SHA256：`f942d3ba56050df25db816c1873d7a981f622fe015ff2ce3030c8cba4a6a2260`
+- 完整清单含后端和预构建 Console 共 964 个文件，去重压缩前合计 55,297,343 字节。
+- manifest SHA256：`fa7dde8f1d02b59468ee7621c34c37123c630eb651fba5b8326416b7a55c67cd`
 
 - FPK 携带后端补丁和完整预构建 Console；安装时不再下载源码或运行 npm/Vite
+
+## 内置可选对话前端 dsh-web
+
+仅 `www/dsh-web/` 下列只读文件入包。构建输入和回执由 `scripts/shipping_console.py` 核验。
+
+| 文件 | SHA256 |
+|---|---|
+| `LICENSE` | `28118f2cccef3f0870558f7c719f4825cd3dd1e56593e401aa0c2cf3733b0655` |
+| `THIRD_PARTY_NOTICES.md` | `6b1d74f5c27ac0c74819b0727c1a9549d62a337d4e33c3b9e2200abc62b9cf78` |
+| `assets/Pages-0JjHmv6J.js` | `28b0333b1a3229e29616462602fb945379a7f5b990d9231a4cfb1272bc93decd` |
+| `assets/PagesMore-DDOy35ci.js` | `fa24a586229b6fc957db211d815a33ca6a8a042137216b5f319289c31c7303ca` |
+| `assets/addon-fit-wK_HjVSr.js` | `835be04eeac3b4391f250d8c41c16fe8c450b21be710c5199fab0c38a86395dd` |
+| `assets/hero-paw-BHR2nm5S.svg` | `424724340022bc63e7b5f0c957300a245af03b3ba71b58e13421254d2ebf3864` |
+| `assets/index-CNsc7e2x.js` | `02d92ea62fabd1d423fd81d99499e7a35a8be737f759771858ada696517c310c` |
+| `assets/index-DLl6DYqV.css` | `54a44ce1e258de7d1c5650f257fe6bf8cdaa9f56a72f850c5367dac1b3b87477` |
+| `assets/vendor-markdown-CkxcBglE.js` | `cb05e38a1f30d49a95e60b7254fc5faef8878a1c614628b1bcb413a3d8d3c240` |
+| `assets/vendor-react-BG5THqhU.js` | `a4334addd26eb79497154fa28a042d158bc2dacc9fa0ed2e5c4dbea04b959035` |
+| `assets/xterm-CYFzKaIE.js` | `7678cc3bd36d9468b6b5e65759285b942003fe3529d56fd8df406356415aa7e0` |
+| `assets/xterm-LZoznX6r.css` | `74bc98ddf724be047787ec218ca121f98e81e79978d18c0b37a3aba938ccb880` |
+| `index.html` | `ca5032956569e5782429dccb36ced4c7054dbad8e76487471fc748469016ca14` |
+| `manifest.json` | `a805c34ea706fe63f11e15d892c2fc36b8198b7da0ad64cf6e382bc3d475e659` |
 
 ## Gateway 源码回归夹具
 

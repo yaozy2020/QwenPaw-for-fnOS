@@ -7,6 +7,7 @@ mod auth_reset;
 mod child_process;
 mod cli;
 mod config;
+mod console_addon;
 mod control;
 mod desktop;
 mod entry_login;
@@ -25,6 +26,7 @@ mod runtime_settings;
 mod service;
 mod settings_transaction;
 mod storage;
+mod target_profile;
 mod uninstall;
 mod version;
 mod version_index;
@@ -72,7 +74,8 @@ fn format_install_log(snap: &install::InstallSnapshot) -> String {
         .filter(|detail| !detail.is_empty())
         .map(|detail| format!(" recovery_error={}", install_log_field(detail, 1024)))
         .unwrap_or_default();
-    format!(
+    use std::fmt::Write as _;
+    let mut line = format!(
         "[Supervisor] install seq={} phase={:?} fetched={} msg={} err={}{}",
         snap.seq,
         snap.phase,
@@ -80,7 +83,20 @@ fn format_install_log(snap: &install::InstallSnapshot) -> String {
         install_log_field(&snap.message, 512),
         install_log_field(&snap.error, 2048),
         recovery
-    )
+    );
+    if let Some(budget) = snap.budget.filter(|_| !snap.running) {
+        let _ = write!(
+            line,
+            " peak_tree_rss_kb={} budget={}",
+            snap.peak_tree_rss_kb,
+            serde_json::json!(budget)
+        );
+    }
+    for (index, (stage, ms)) in snap.timings.iter().enumerate() {
+        let sep = if index == 0 { " timings_ms=" } else { "," };
+        let _ = write!(line, "{sep}{stage}:{ms}");
+    }
+    line
 }
 
 fn acquire_instance_lock(var_dir: &str) -> std::io::Result<std::fs::File> {
@@ -179,17 +195,26 @@ fn serve() {
         })
     };
 
-    let kernel = Arc::new(KernelManager::new(
-        kernel::KernelConfig {
-            venv_dir: cfg.kernel_venv.clone(),
-            pid_file: cfg.kernel_pid_file.clone(),
-            log_file: cfg.kernel_log.clone(),
-            share_dir: cfg.share_dir.clone(),
-            etc_dir: cfg.etc_dir.clone(),
-            log_level: cfg.kernel_log_level.clone(),
-        },
-        crate::config::kernel_runtime_port_hint(&cfg),
-    ));
+    let kernel = Arc::new(
+        KernelManager::new(
+            kernel::KernelConfig {
+                venv_dir: cfg.kernel_venv.clone(),
+                pid_file: cfg.kernel_pid_file.clone(),
+                log_file: cfg.kernel_log.clone(),
+                share_dir: cfg.share_dir.clone(),
+                etc_dir: cfg.etc_dir.clone(),
+                log_level: cfg.kernel_log_level.clone(),
+            },
+            crate::config::kernel_runtime_port_hint(&cfg),
+        )
+        .with_console_root(
+            cfg.supervisor_binary
+                .parent()
+                .and_then(std::path::Path::parent)
+                .expect("target/bin")
+                .join("www/dsh-web"),
+        ),
+    );
     let events = Events::new();
     let events_for_install = events.clone();
     let kernel_for_install = Arc::clone(&kernel);
@@ -240,6 +265,10 @@ fn serve() {
             })
         },
     )
+    .with_probe({
+        let kernel = Arc::clone(&kernel);
+        move |pid, protocol, ready| kernel.observe_install(pid, protocol, ready)
+    })
     .with_initializer({
         let kernel = Arc::clone(&kernel);
         let venv_dir = cfg.kernel_venv.clone();
@@ -320,7 +349,7 @@ fn serve() {
     }
 
     let previous_shutdown_clean = service::previous_shutdown_clean(&cfg);
-    recover_before_registration(&cfg, &kernel, &install, logf.as_ref());
+    let recovered_intent = recover_before_registration(&cfg, &kernel, &install, logf.as_ref());
     if !kernel.status_now().running {
         kernel.set_port(crate::config::kernel_port_preference(&cfg.var_dir));
     }
@@ -347,6 +376,16 @@ fn serve() {
         .expect("tokio runtime");
 
     let proxy_port = recover_after_registration(&cfg, &kernel, &install, logf.as_ref());
+    if install.recovery_error().is_none() {
+        if let Err(error) = console_addon::migrate(
+            std::path::Path::new(&cfg.var_dir),
+            &kernel.console_root,
+            std::path::Path::new(&cfg.kernel_venv),
+            std::path::Path::new(&cfg.share_dir),
+        ) {
+            logf(&format!("前端偏好迁移失败，使用官方 Console: {error}"));
+        }
+    }
 
     // 内核选端口到子进程监听之间存在间隔，先占住两个入口，确定上游后再开始转发。
     let requested_port = cfg.listen_port;
@@ -423,10 +462,13 @@ fn serve() {
         let st = kernel.status_now();
         if st.running {
             logf(&format!("adopted running kernel pid={}", st.pid));
-        } else if !previous_shutdown_clean && kernel.installed() {
+        } else if recovered_intent == Some(false) && kernel.installed() {
+            kernel.pause_autostart();
+            logf("安装恢复完成，按原停机意图保持停止");
+        } else if recovered_intent.is_none() && !previous_shutdown_clean && kernel.installed() {
             kernel.pause_autostart();
             logf("上次停止未确认正常完成，本次暂停内核自启动，请在控制台检查后手动启动");
-        } else if cfg.auto_start && kernel.installed() {
+        } else if recovered_intent.unwrap_or(cfg.auto_start) && kernel.installed() {
             match storage::Automatic::Start.reserve(&cfg.var_dir) {
                 Err(error) => {
                     kernel.pause_autostart();
@@ -594,7 +636,8 @@ fn recover_before_registration(
     kernel: &KernelManager,
     install: &InstallState,
     logf: &dyn Fn(&str),
-) {
+) -> Option<bool> {
+    let mut recovered_intent = None;
     // 孤儿安装清理:监督者异常退出时 pip(独立进程组)可能仍存活并继续改 venv。
     // 凭 install.pid 找到候选,核对 /proc cmdline 身份(防 PID 复用误杀)后整组回收。
     let orphan_cleanup_result = cleanup_orphan_install(&cfg.var_dir);
@@ -633,6 +676,7 @@ fn recover_before_registration(
                     ));
                 }
                 if report.is_ready() {
+                    recovered_intent = report.desired_running;
                     None
                 } else {
                     Some(report.pending.join("; "))
@@ -674,6 +718,7 @@ fn recover_before_registration(
             kernel.stop_sync();
         }
     }
+    recovered_intent
 }
 
 fn recover_after_registration(
@@ -1197,6 +1242,8 @@ mod install_log_tests {
 
     fn snapshot(error: &str) -> install::InstallSnapshot {
         install::InstallSnapshot {
+            request_id: None,
+            expected: None,
             phase: install::Phase::Failed,
             fetched: 0,
             message: "内核包已安装 v2.3.1.post1，等待服务就绪".into(),
@@ -1206,6 +1253,10 @@ mod install_log_tests {
             starting_secs: None,
             recovery_required: false,
             recovery_error: None,
+            resolved_version: None,
+            budget: None,
+            peak_tree_rss_kb: 0,
+            timings: Vec::new(),
         }
     }
 

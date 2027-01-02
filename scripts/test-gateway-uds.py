@@ -22,6 +22,8 @@ import threading
 import time
 import unittest
 
+from gateway_fixture import gateway_response
+
 ROOT = Path(__file__).resolve().parent.parent
 SUPERVISOR = Path(os.environ.get(
     "QWENPAW_TEST_SUP_BIN", ROOT / "supervisor/target/release/qwenpaw-supervisor"
@@ -216,8 +218,7 @@ def http_request(connection, path, method="GET", headers=None, body=None):
     if body is not None:
         request_headers["Content-Type"] = "application/json"
     try:
-        connection.request(method, path, body=payload, headers=request_headers)
-        response = connection.getresponse()
+        response = gateway_response(connection, method, path, request_headers, payload)
         data = response.read(8 * 1024 * 1024 + 1)
         require(len(data) <= 8 * 1024 * 1024, "response exceeded fixture limit")
         return response.status, response.getheaders(), data

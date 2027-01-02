@@ -12,7 +12,7 @@ use std::{
 
 const MIB: u64 = 1024 * 1024;
 
-fn available(dir: &Path) -> io::Result<u64> {
+pub(crate) fn available(dir: &Path) -> io::Result<u64> {
     let name = CString::new(dir.as_os_str().as_bytes())?;
     let mut stat = std::mem::MaybeUninit::uninit();
     if unsafe { libc::statvfs(name.as_ptr(), stat.as_mut_ptr()) } != 0 {

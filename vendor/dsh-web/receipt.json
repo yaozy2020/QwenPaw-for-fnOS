@@ -1,0 +1,791 @@
+{
+  "receiptSchema": 1,
+  "kind": "dsh-web-addon-build-receipt",
+  "package": {
+    "id": "dsh-web",
+    "schema": 1,
+    "version": "0.1.2",
+    "file": "dsh-web-0.1.2.qpa",
+    "bytes": 1304802,
+    "sha256": "5a22b1a35616707bac9909fb28b05ddaa8e851d3b6e18c65b7ec98e2703c7de0",
+    "files": [
+      {
+        "path": "assets/Pages-0JjHmv6J.js",
+        "bytes": 63399,
+        "sha256": "28b0333b1a3229e29616462602fb945379a7f5b990d9231a4cfb1272bc93decd"
+      },
+      {
+        "path": "assets/PagesMore-DDOy35ci.js",
+        "bytes": 98608,
+        "sha256": "fa24a586229b6fc957db211d815a33ca6a8a042137216b5f319289c31c7303ca"
+      },
+      {
+        "path": "assets/addon-fit-wK_HjVSr.js",
+        "bytes": 1810,
+        "sha256": "835be04eeac3b4391f250d8c41c16fe8c450b21be710c5199fab0c38a86395dd"
+      },
+      {
+        "path": "assets/hero-paw-BHR2nm5S.svg",
+        "bytes": 46367,
+        "sha256": "424724340022bc63e7b5f0c957300a245af03b3ba71b58e13421254d2ebf3864"
+      },
+      {
+        "path": "assets/index-CNsc7e2x.js",
+        "bytes": 263184,
+        "sha256": "02d92ea62fabd1d423fd81d99499e7a35a8be737f759771858ada696517c310c"
+      },
+      {
+        "path": "assets/index-DLl6DYqV.css",
+        "bytes": 96588,
+        "sha256": "54a44ce1e258de7d1c5650f257fe6bf8cdaa9f56a72f850c5367dac1b3b87477"
+      },
+      {
+        "path": "assets/vendor-markdown-CkxcBglE.js",
+        "bytes": 73493,
+        "sha256": "cb05e38a1f30d49a95e60b7254fc5faef8878a1c614628b1bcb413a3d8d3c240"
+      },
+      {
+        "path": "assets/vendor-react-BG5THqhU.js",
+        "bytes": 142899,
+        "sha256": "a4334addd26eb79497154fa28a042d158bc2dacc9fa0ed2e5c4dbea04b959035"
+      },
+      {
+        "path": "assets/xterm-CYFzKaIE.js",
+        "bytes": 289663,
+        "sha256": "7678cc3bd36d9468b6b5e65759285b942003fe3529d56fd8df406356415aa7e0"
+      },
+      {
+        "path": "assets/xterm-LZoznX6r.css",
+        "bytes": 4081,
+        "sha256": "74bc98ddf724be047787ec218ca121f98e81e79978d18c0b37a3aba938ccb880"
+      },
+      {
+        "path": "index.html",
+        "bytes": 725,
+        "sha256": "ca5032956569e5782429dccb36ced4c7054dbad8e76487471fc748469016ca14"
+      }
+    ]
+  },
+  "compatibility": {
+    "kernels": [
+      "2.3.1.post1"
+    ],
+    "match": "exact",
+    "declaredIn": "package.json#qwenpawKernels"
+  },
+  "source": {
+    "head": "b250e660b1d674411cf7cbde63b1ce9e8e0897f5b97dc524518c0c27a29608da",
+    "dirty": true,
+    "status": [
+      " M .gitignore",
+      " M README.md",
+      " M THIRD_PARTY_NOTICES.md",
+      " M package-lock.json",
+      " M package.json",
+      " D public/hero-paw.svg",
+      " M src/components/Sidebar.tsx",
+      " M src/styles/app.css",
+      "?? .github/workflows/ci.yml",
+      "?? scripts/addon.mjs",
+      "?? src/styles/hero-paw.svg",
+      "?? test/addon.test.mjs"
+    ],
+    "manifest": {
+      "files": [
+        ".gitignore",
+        "LICENSE",
+        "README.md",
+        "THIRD_PARTY_NOTICES.md",
+        "index.html",
+        "package.json",
+        "package-lock.json",
+        "serve.mjs",
+        "tsconfig.json",
+        "vite.config.ts",
+        "vitest.config.ts"
+      ],
+      "directories": [
+        ".github",
+        "public",
+        "scripts",
+        "src",
+        "test"
+      ]
+    },
+    "absentInputs": [],
+    "excludedInputs": [],
+    "treeDigest": "3cec86b7a2ca47f49832561e9efe186df987594126b41d2c2f37758261651020",
+    "files": [
+      {
+        "path": ".github/workflows/ci.yml",
+        "sha256": "2c690c7ebe8f10f7124f0667a6eebed45972594ce6fbdf9b0b4bff100808e750"
+      },
+      {
+        "path": ".gitignore",
+        "sha256": "b82e3af39904fb6a9a7d86ced2aaa1fc39da3a2bfc55cce1996db97bbbb1799f"
+      },
+      {
+        "path": "LICENSE",
+        "sha256": "28118f2cccef3f0870558f7c719f4825cd3dd1e56593e401aa0c2cf3733b0655"
+      },
+      {
+        "path": "README.md",
+        "sha256": "7e0791091269ef17cc8462294e2c96fbefddd50e09e15005f313a0289e2aa112"
+      },
+      {
+        "path": "THIRD_PARTY_NOTICES.md",
+        "sha256": "26a17e7c2ede6b867e9529bbdd6b28281fd5d215750a1fa79a710ca3237e3f8d"
+      },
+      {
+        "path": "index.html",
+        "sha256": "1c729c3c8157b9fa45f1520ba512fb9a4f64938ac55a85b85707a6c43a838fa6"
+      },
+      {
+        "path": "package-lock.json",
+        "sha256": "f8f05a705c1950ebbd3da18d1384fab091945fc880d8661ec2254a897abbcab2"
+      },
+      {
+        "path": "package.json",
+        "sha256": "6f0b361a6a9e5082e675aab09e9f4467cc7b08ceab39779c327b4ed5e69a4a9e"
+      },
+      {
+        "path": "scripts/addon.mjs",
+        "sha256": "8d715487f23be709dc33ed53bec310a8417b8d767a313161a6efb8e1776bc4bd"
+      },
+      {
+        "path": "serve.mjs",
+        "sha256": "e0383e853ef5fca3b9953a9e65853b7692b72f33914a1d42a34a4e427b32515b"
+      },
+      {
+        "path": "src/App.tsx",
+        "sha256": "60332066d233591822a85bf4ea2a6ed4d768a27882ab2a4fa9cbebcb8f6d2993"
+      },
+      {
+        "path": "src/api/client.ts",
+        "sha256": "4902db5d28a2eb1bc79ae4db01014c32d3228d72480539b592a3c34526f4c1c6"
+      },
+      {
+        "path": "src/api/qwenpaw.ts",
+        "sha256": "6c11b05dd903625287c23a9e6422c102a9fd6cfe91af2900720c73c4d90e69ba"
+      },
+      {
+        "path": "src/components/ChatPage.tsx",
+        "sha256": "a54a2641eba983bc77e52ded2ef56a7bd491d1cda30a8e142682390f7fdfaef5"
+      },
+      {
+        "path": "src/components/ErrorBoundary.tsx",
+        "sha256": "4767f78f48852b068fe3a1c698f890ae67a0b3e565a0248bd36f3786745e56da"
+      },
+      {
+        "path": "src/components/Icons.tsx",
+        "sha256": "daa4a3ba61f2e517707483a2f205892f1998486afc48a773e448aa451ffe331f"
+      },
+      {
+        "path": "src/components/Pages.tsx",
+        "sha256": "f88358df7959bd223cea99df4d52f630718046a8441c8340303af3f599351a01"
+      },
+      {
+        "path": "src/components/PagesMore.tsx",
+        "sha256": "354b8605e8164b11635f924f01268ad6625d7792bb6c67c042c1a438023d866e"
+      },
+      {
+        "path": "src/components/RightDock.tsx",
+        "sha256": "02c7bfd8fae15480989817cf129b7b2a9210c8cd1efc4d5d5dc98cbc8e1b2ec1"
+      },
+      {
+        "path": "src/components/Sidebar.tsx",
+        "sha256": "9deb75fdf7c38c5357f4664a04c784c93696fe1d1642aba3a7375faa1bc7d5a1"
+      },
+      {
+        "path": "src/lib/chatModel.ts",
+        "sha256": "a012163dfdb4ca0959c1b38387a3e17fb57ba7880589930569c0179fb9b1362e"
+      },
+      {
+        "path": "src/lib/format.ts",
+        "sha256": "ecd1c6d4d26343e692aef24278c4d5ad6092146982883f2331e62602154c5bf9"
+      },
+      {
+        "path": "src/lib/highlight.ts",
+        "sha256": "8806605b46d9afa03eea70662cf576044514f98f8c8a9702aebd94f4421825b2"
+      },
+      {
+        "path": "src/lib/uuid.ts",
+        "sha256": "f014b3e58a123db83f997e31a5238d361e08fb02ca47254df873b6a89e1ea1cc"
+      },
+      {
+        "path": "src/main.tsx",
+        "sha256": "295b9fd1d6e1824d17f5b44978cebaeeebd6b226cb8eb1da256e4c40653b7ec9"
+      },
+      {
+        "path": "src/styles/app.css",
+        "sha256": "c12865ca194e03bda53f1aface073f1fedc9bc3ff7158bc4601d3aa8fd490e17"
+      },
+      {
+        "path": "src/styles/dsh/base.css",
+        "sha256": "c6416c92c5ccf0c245bf319a9425eb4650d50ebb22be0f7b08c222aef8fdc25c"
+      },
+      {
+        "path": "src/styles/dsh/corner-shape.css",
+        "sha256": "33515bdf04d8b8333c3cfca3be20d6cae744edb331f1239c5fb52836255d34e2"
+      },
+      {
+        "path": "src/styles/dsh/design-platform.css",
+        "sha256": "536ed226dccb62e5259bca378ed15cc5379bde788242dbfc649d5fcf2140c5bc"
+      },
+      {
+        "path": "src/styles/dsh/focus.css",
+        "sha256": "d981a8152fd1edc7cb1d629b0eb63a1f56988d0f798fcb4db0a75f47ef6a6232"
+      },
+      {
+        "path": "src/styles/dsh/scrollbar.css",
+        "sha256": "cabfe82d3476b81e39de7856ac2334a143a14031798ddab0e7b09a75f3d760d8"
+      },
+      {
+        "path": "src/styles/hero-paw.svg",
+        "sha256": "424724340022bc63e7b5f0c957300a245af03b3ba71b58e13421254d2ebf3864"
+      },
+      {
+        "path": "src/vite-env.d.ts",
+        "sha256": "65996936fbb042915f7b74a200fcdde7e410f32a669b1ab9597cfaa4b0faddb5"
+      },
+      {
+        "path": "test/addon.test.mjs",
+        "sha256": "469f7139d4ac0170e216185e50e23a0ab9f4b2c71f9f15ec833cda22c114137d"
+      },
+      {
+        "path": "test/app-auth.test.tsx",
+        "sha256": "ee32d806d0451bdd0949ecfdfbb16901927d0102c8a098e456658a8f2fd5f3ec"
+      },
+      {
+        "path": "test/chat-history-switch.test.tsx",
+        "sha256": "763f29f8ab7a11fb89e42210215b345cd40979164def5f83b6ca3380e797234a"
+      },
+      {
+        "path": "test/files-panel.test.tsx",
+        "sha256": "52b5549338a2418af749c173855052e333348d25acb6fadbb9372d62bc000ac9"
+      },
+      {
+        "path": "test/setup.ts",
+        "sha256": "567bd21f7e8cd1f9e0c381e521d26201f8eec6f89e5a3d113d3379d875917529"
+      },
+      {
+        "path": "tsconfig.json",
+        "sha256": "83672d2660de080f79e2f9db04811760bc2b1ae475c3c6da33662e6b0de5a94c"
+      },
+      {
+        "path": "vite.config.ts",
+        "sha256": "09881d9a5953c49cf6ee6be9fa05a4d2a7bfd21501c49d56a7d74037d9c028f4"
+      },
+      {
+        "path": "vitest.config.ts",
+        "sha256": "4fd8b6af2fa3ecbfd567a22d3ecb6cd8d930599034849048802fedae136d1a7b"
+      }
+    ]
+  },
+  "sourceSnapshot": {
+    "path": "dsh-web-0.1.2.source-snapshot",
+    "manifest": "source-snapshot.sha256",
+    "manifestSha256": "3c6ce5bd2563d01b517be9195e126de97aaeca5392e61072097ac8704c438580",
+    "files": 41
+  },
+  "build": {
+    "packagesFrom": "rollup output chunk modules",
+    "outputModules": [
+      "commonjsHelpers.js",
+      "index.html",
+      "node_modules/@xterm/addon-fit/lib/addon-fit.js",
+      "node_modules/@xterm/addon-fit/lib/addon-fit.js?commonjs-es-import",
+      "node_modules/@xterm/addon-fit/lib/addon-fit.js?commonjs-module",
+      "node_modules/@xterm/xterm/css/xterm.css",
+      "node_modules/@xterm/xterm/lib/xterm.js",
+      "node_modules/@xterm/xterm/lib/xterm.js?commonjs-es-import",
+      "node_modules/@xterm/xterm/lib/xterm.js?commonjs-module",
+      "node_modules/dompurify/dist/purify.es.mjs",
+      "node_modules/highlight.js/es/languages/bash.js",
+      "node_modules/highlight.js/es/languages/c.js",
+      "node_modules/highlight.js/es/languages/cpp.js",
+      "node_modules/highlight.js/es/languages/csharp.js",
+      "node_modules/highlight.js/es/languages/css.js",
+      "node_modules/highlight.js/es/languages/diff.js",
+      "node_modules/highlight.js/es/languages/dockerfile.js",
+      "node_modules/highlight.js/es/languages/go.js",
+      "node_modules/highlight.js/es/languages/graphql.js",
+      "node_modules/highlight.js/es/languages/ini.js",
+      "node_modules/highlight.js/es/languages/java.js",
+      "node_modules/highlight.js/es/languages/javascript.js",
+      "node_modules/highlight.js/es/languages/json.js",
+      "node_modules/highlight.js/es/languages/kotlin.js",
+      "node_modules/highlight.js/es/languages/less.js",
+      "node_modules/highlight.js/es/languages/lua.js",
+      "node_modules/highlight.js/es/languages/makefile.js",
+      "node_modules/highlight.js/es/languages/markdown.js",
+      "node_modules/highlight.js/es/languages/nginx.js",
+      "node_modules/highlight.js/es/languages/perl.js",
+      "node_modules/highlight.js/es/languages/php.js",
+      "node_modules/highlight.js/es/languages/plaintext.js",
+      "node_modules/highlight.js/es/languages/python.js",
+      "node_modules/highlight.js/es/languages/r.js",
+      "node_modules/highlight.js/es/languages/ruby.js",
+      "node_modules/highlight.js/es/languages/rust.js",
+      "node_modules/highlight.js/es/languages/scss.js",
+      "node_modules/highlight.js/es/languages/sql.js",
+      "node_modules/highlight.js/es/languages/swift.js",
+      "node_modules/highlight.js/es/languages/typescript.js",
+      "node_modules/highlight.js/es/languages/xml.js",
+      "node_modules/highlight.js/es/languages/yaml.js",
+      "node_modules/highlight.js/lib/core.js",
+      "node_modules/highlight.js/lib/core.js?commonjs-es-import",
+      "node_modules/marked/lib/marked.esm.js",
+      "node_modules/react-dom/cjs/react-dom.production.min.js",
+      "node_modules/react-dom/cjs/react-dom.production.min.js?commonjs-exports",
+      "node_modules/react-dom/client.js",
+      "node_modules/react-dom/client.js?commonjs-es-import",
+      "node_modules/react-dom/client.js?commonjs-exports",
+      "node_modules/react-dom/index.js",
+      "node_modules/react-dom/index.js?commonjs-es-import",
+      "node_modules/react-dom/index.js?commonjs-module",
+      "node_modules/react/cjs/react-jsx-runtime.production.min.js",
+      "node_modules/react/cjs/react-jsx-runtime.production.min.js?commonjs-exports",
+      "node_modules/react/cjs/react.production.min.js",
+      "node_modules/react/cjs/react.production.min.js?commonjs-exports",
+      "node_modules/react/index.js",
+      "node_modules/react/index.js?commonjs-es-import",
+      "node_modules/react/index.js?commonjs-module",
+      "node_modules/react/jsx-runtime.js",
+      "node_modules/react/jsx-runtime.js?commonjs-es-import",
+      "node_modules/react/jsx-runtime.js?commonjs-module",
+      "node_modules/scheduler/cjs/scheduler.production.min.js",
+      "node_modules/scheduler/cjs/scheduler.production.min.js?commonjs-exports",
+      "node_modules/scheduler/index.js",
+      "node_modules/scheduler/index.js?commonjs-module",
+      "src/App.tsx",
+      "src/api/client.ts",
+      "src/api/qwenpaw.ts",
+      "src/components/ChatPage.tsx",
+      "src/components/ErrorBoundary.tsx",
+      "src/components/Icons.tsx",
+      "src/components/Pages.tsx",
+      "src/components/PagesMore.tsx",
+      "src/components/RightDock.tsx",
+      "src/components/Sidebar.tsx",
+      "src/lib/chatModel.ts",
+      "src/lib/format.ts",
+      "src/lib/highlight.ts",
+      "src/lib/uuid.ts",
+      "src/main.tsx",
+      "src/styles/app.css",
+      "src/styles/dsh/base.css",
+      "src/styles/dsh/corner-shape.css",
+      "src/styles/dsh/design-platform.css",
+      "src/styles/dsh/focus.css",
+      "src/styles/dsh/scrollbar.css",
+      "vite/modulepreload-polyfill.js",
+      "vite/preload-helper.js"
+    ],
+    "parsedModules": 91
+  },
+  "lock": {
+    "path": "package-lock.json",
+    "sha256": "f8f05a705c1950ebbd3da18d1384fab091945fc880d8661ec2254a897abbcab2",
+    "lockfileVersion": 3,
+    "name": "dsh-web-qwenpaw",
+    "version": "0.1.2"
+  },
+  "toolchain": {
+    "node": "v24.24.0",
+    "npm": "11.21.3",
+    "vite": "6.4.6",
+    "typescript": "5.9.3",
+    "platform": "linux",
+    "arch": "x64"
+  },
+  "licenseSelections": {
+    "dompurify": "Apache-2.0"
+  },
+  "bundled": [
+    {
+      "name": "@xterm/addon-fit",
+      "version": "0.10.0",
+      "license": "MIT",
+      "licenseOptions": [
+        "MIT"
+      ],
+      "selectedLicense": "MIT",
+      "resolved": "https://registry.npmmirror.com/@xterm/addon-fit/-/addon-fit-0.10.0.tgz",
+      "integrity": "sha512-UFYkDm4HUahf2lnEyHvio51TNGiLK66mqP2JoATy7hRZeXaGMRDr00JiSF7m63vR5WKATF605yEggJKsw0JpMQ==",
+      "copyright": [
+        "Copyright (c) 2019, The xterm.js authors (https://github.com/xtermjs/xterm.js)"
+      ],
+      "licenseFiles": [
+        {
+          "path": "node_modules/@xterm/addon-fit/LICENSE",
+          "bytes": 1103,
+          "sha256": "e256f01188af527e4d06d21d06fbf785ae9c50d4b328bf03cbe0ba7f0aa4228f",
+          "licenseIds": [
+            "MIT"
+          ],
+          "copyright": [
+            "Copyright (c) 2019, The xterm.js authors (https://github.com/xtermjs/xterm.js)"
+          ]
+        }
+      ],
+      "banners": []
+    },
+    {
+      "name": "@xterm/xterm",
+      "version": "5.5.0",
+      "license": "MIT",
+      "licenseOptions": [
+        "MIT"
+      ],
+      "selectedLicense": "MIT",
+      "resolved": "https://registry.npmmirror.com/@xterm/xterm/-/xterm-5.5.0.tgz",
+      "integrity": "sha512-hqJHYaQb5OptNunnyAnkHyM8aCjZ1MEIDTQu1iIbbTD/xops91NB5yq1ZK/dC2JDbVWtF23zUtl9JE2NqwT87A==",
+      "copyright": [
+        "Copyright (c) 2017-2019, The xterm.js authors (https://github.com/xtermjs/xterm.js)",
+        "Copyright (c) 2014-2016, SourceLair Private Company (https://www.sourcelair.com)",
+        "Copyright (c) 2012-2013, Christopher Jeffrey (https://github.com/chjj/)"
+      ],
+      "licenseFiles": [
+        {
+          "path": "node_modules/@xterm/xterm/LICENSE",
+          "bytes": 1261,
+          "sha256": "b569f629d00f2626a8100df2a1798210535621e42164dfd426a6fe5aac7b0ccd",
+          "licenseIds": [
+            "MIT"
+          ],
+          "copyright": [
+            "Copyright (c) 2017-2019, The xterm.js authors (https://github.com/xtermjs/xterm.js)",
+            "Copyright (c) 2014-2016, SourceLair Private Company (https://www.sourcelair.com)",
+            "Copyright (c) 2012-2013, Christopher Jeffrey (https://github.com/chjj/)"
+          ]
+        }
+      ],
+      "banners": []
+    },
+    {
+      "name": "dompurify",
+      "version": "3.5.2",
+      "license": "(MPL-2.0 OR Apache-2.0)",
+      "licenseOptions": [
+        "MPL-2.0",
+        "Apache-2.0"
+      ],
+      "selectedLicense": "Apache-2.0",
+      "resolved": "https://registry.npmmirror.com/dompurify/-/dompurify-3.5.2.tgz",
+      "integrity": "sha512-RvrJuC66vrhoj+qX7KJCM8b4831WYkav0NakRZhnAT283CIBYTfl87wAkqO6r9OPKJDoaNcMexNQRIDW94azOg==",
+      "copyright": [],
+      "licenseFiles": [
+        {
+          "path": "node_modules/dompurify/LICENSE",
+          "bytes": 11358,
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+          "licenseIds": [
+            "Apache-2.0"
+          ],
+          "copyright": []
+        },
+        {
+          "path": "node_modules/dompurify/LICENSE-MPL",
+          "bytes": 16726,
+          "sha256": "fab3dd6bdab226f1c08630b1dd917e11fcb4ec5e1e020e2c16f83a0a13863e85",
+          "licenseIds": [
+            "MPL-2.0"
+          ],
+          "copyright": []
+        }
+      ],
+      "banners": [
+        {
+          "file": "assets/vendor-markdown-CkxcBglE.js",
+          "text": "/*! @license DOMPurify 3.5.2 | (c) Cure53 and other contributors | Released under the Apache license 2.0 and Mozilla Public License 2.0 | github.com/cure53/DOMPurify/blob/3.5.2/LICENSE */"
+        },
+        {
+          "file": "assets/vendor-markdown-CkxcBglE.js",
+          "text": "/*! regenerator-runtime -- Copyright (c) 2014-present, Facebook, Inc. -- license (MIT): https://github.com/babel/babel/blob/main/packages/babel-helpers/LICENSE */"
+        }
+      ]
+    },
+    {
+      "name": "highlight.js",
+      "version": "11.13.0",
+      "license": "BSD-3-Clause",
+      "licenseOptions": [
+        "BSD-3-Clause"
+      ],
+      "selectedLicense": "BSD-3-Clause",
+      "resolved": "https://registry.npmmirror.com/highlight.js/-/highlight.js-11.13.0.tgz",
+      "integrity": "sha512-eyn4tCkC3kKevzvqd8cCxa2q32BRvWj9unB3+4X+2O1JYYuet+bOcKi5eSmnj/T4efffovvinVoYZa0qO/PgQw==",
+      "copyright": [
+        "Copyright (c) 2006, Ivan Sagalaev."
+      ],
+      "licenseFiles": [
+        {
+          "path": "node_modules/highlight.js/LICENSE",
+          "bytes": 1514,
+          "sha256": "6c081431591d9df696c82dc598fe1423765b8a299b200ed00b281afd0f64c490",
+          "licenseIds": [
+            "BSD-3-Clause"
+          ],
+          "copyright": [
+            "Copyright (c) 2006, Ivan Sagalaev."
+          ]
+        }
+      ],
+      "banners": []
+    },
+    {
+      "name": "marked",
+      "version": "15.0.12",
+      "license": "MIT",
+      "licenseOptions": [
+        "MIT"
+      ],
+      "selectedLicense": "MIT",
+      "resolved": "https://registry.npmmirror.com/marked/-/marked-15.0.12.tgz",
+      "integrity": "sha512-8dD6FusOQSrpv9Z1rdNMdlSgQOIP880DHqnohobOmYLElGEqAL/JvxvuxZO16r4HtjTlfPRDC1hbvxC9dPN2nA==",
+      "copyright": [
+        "Copyright (c) 2018+, MarkedJS (https://github.com/markedjs/)",
+        "Copyright (c) 2011-2018, Christopher Jeffrey (https://github.com/chjj/)",
+        "Copyright © 2004, John Gruber"
+      ],
+      "licenseFiles": [
+        {
+          "path": "node_modules/marked/LICENSE.md",
+          "bytes": 2942,
+          "sha256": "8e3a3f82f59a60958f56ca08f445647c32a4733dc7ca6c2c46f6eb898471ab9c",
+          "licenseIds": [
+            "MIT",
+            "BSD-3-Clause"
+          ],
+          "copyright": [
+            "Copyright (c) 2018+, MarkedJS (https://github.com/markedjs/)",
+            "Copyright (c) 2011-2018, Christopher Jeffrey (https://github.com/chjj/)",
+            "Copyright © 2004, John Gruber"
+          ]
+        }
+      ],
+      "banners": []
+    },
+    {
+      "name": "react",
+      "version": "18.3.1",
+      "license": "MIT",
+      "licenseOptions": [
+        "MIT"
+      ],
+      "selectedLicense": "MIT",
+      "resolved": "https://registry.npmmirror.com/react/-/react-18.3.1.tgz",
+      "integrity": "sha512-wS+hAgJShR0KhEvPJArfuPVN1+Hz1t0Y6n5jLrGQbkb4urgPE/0Rve+1kMB1v/oWgHgm4WIcV+i7F2pTVj+2iQ==",
+      "copyright": [
+        "Copyright (c) Facebook, Inc. and its affiliates."
+      ],
+      "licenseFiles": [
+        {
+          "path": "node_modules/react/LICENSE",
+          "bytes": 1086,
+          "sha256": "52412d7bc7ce4157ea628bbaacb8829e0a9cb3c58f57f99176126bc8cf2bfc85",
+          "licenseIds": [
+            "MIT"
+          ],
+          "copyright": [
+            "Copyright (c) Facebook, Inc. and its affiliates."
+          ]
+        }
+      ],
+      "banners": []
+    },
+    {
+      "name": "react-dom",
+      "version": "18.3.1",
+      "license": "MIT",
+      "licenseOptions": [
+        "MIT"
+      ],
+      "selectedLicense": "MIT",
+      "resolved": "https://registry.npmmirror.com/react-dom/-/react-dom-18.3.1.tgz",
+      "integrity": "sha512-5m4nQKp+rZRb09LNH59GM4BxTh9251/ylbKIbpe7TpGxfJ+9kv6BLkLBXIjjspbgbnIBNqlI23tRnTWT0snUIw==",
+      "copyright": [
+        "Copyright (c) Facebook, Inc. and its affiliates."
+      ],
+      "licenseFiles": [
+        {
+          "path": "node_modules/react-dom/LICENSE",
+          "bytes": 1086,
+          "sha256": "52412d7bc7ce4157ea628bbaacb8829e0a9cb3c58f57f99176126bc8cf2bfc85",
+          "licenseIds": [
+            "MIT"
+          ],
+          "copyright": [
+            "Copyright (c) Facebook, Inc. and its affiliates."
+          ]
+        }
+      ],
+      "banners": []
+    },
+    {
+      "name": "scheduler",
+      "version": "0.23.2",
+      "license": "MIT",
+      "licenseOptions": [
+        "MIT"
+      ],
+      "selectedLicense": "MIT",
+      "resolved": "https://registry.npmmirror.com/scheduler/-/scheduler-0.23.2.tgz",
+      "integrity": "sha512-UOShsPwz7NrMUqhR6t0hWjFduvOzbtv7toDH1/hIrfRNIDBnnBWd0CwJTGvTpngVlmwGCdP9/Zl/tVrDqcuYzQ==",
+      "copyright": [
+        "Copyright (c) Facebook, Inc. and its affiliates."
+      ],
+      "licenseFiles": [
+        {
+          "path": "node_modules/scheduler/LICENSE",
+          "bytes": 1086,
+          "sha256": "52412d7bc7ce4157ea628bbaacb8829e0a9cb3c58f57f99176126bc8cf2bfc85",
+          "licenseIds": [
+            "MIT"
+          ],
+          "copyright": [
+            "Copyright (c) Facebook, Inc. and its affiliates."
+          ]
+        }
+      ],
+      "banners": []
+    }
+  ],
+  "banners": [
+    {
+      "file": "assets/vendor-markdown-CkxcBglE.js",
+      "text": "/*! @license DOMPurify 3.5.2 | (c) Cure53 and other contributors | Released under the Apache license 2.0 and Mozilla Public License 2.0 | github.com/cure53/DOMPurify/blob/3.5.2/LICENSE */",
+      "packages": [
+        {
+          "name": "dompurify",
+          "path": "node_modules/dompurify/dist/purify.cjs.d.ts"
+        },
+        {
+          "name": "dompurify",
+          "path": "node_modules/dompurify/dist/purify.cjs.js"
+        },
+        {
+          "name": "dompurify",
+          "path": "node_modules/dompurify/dist/purify.es.mjs"
+        },
+        {
+          "name": "dompurify",
+          "path": "node_modules/dompurify/dist/purify.js"
+        },
+        {
+          "name": "dompurify",
+          "path": "node_modules/dompurify/dist/purify.min.js"
+        }
+      ]
+    },
+    {
+      "file": "assets/vendor-markdown-CkxcBglE.js",
+      "text": "/*! regenerator-runtime -- Copyright (c) 2014-present, Facebook, Inc. -- license (MIT): https://github.com/babel/babel/blob/main/packages/babel-helpers/LICENSE */",
+      "packages": [
+        {
+          "name": "dompurify",
+          "path": "node_modules/dompurify/dist/purify.cjs.js"
+        },
+        {
+          "name": "dompurify",
+          "path": "node_modules/dompurify/dist/purify.es.mjs"
+        },
+        {
+          "name": "dompurify",
+          "path": "node_modules/dompurify/dist/purify.js"
+        },
+        {
+          "name": "dompurify",
+          "path": "node_modules/dompurify/dist/purify.min.js"
+        }
+      ]
+    }
+  ],
+  "buildHelpers": {
+    "modules": [
+      {
+        "module": "commonjsHelpers.js",
+        "sources": [
+          {
+            "name": "vite",
+            "path": "node_modules/vite/dist/node/chunks/dep-Cohbwjf9.js"
+          }
+        ]
+      },
+      {
+        "module": "vite/modulepreload-polyfill.js",
+        "sources": [
+          {
+            "name": "vite",
+            "path": "node_modules/vite/dist/node/chunks/dep-Cohbwjf9.js"
+          }
+        ]
+      },
+      {
+        "module": "vite/preload-helper.js",
+        "sources": [
+          {
+            "name": "vite",
+            "path": "node_modules/vite/dist/node/chunks/dep-Cohbwjf9.js"
+          }
+        ]
+      }
+    ],
+    "packages": [
+      {
+        "name": "vite",
+        "version": "6.4.6",
+        "license": "MIT",
+        "licenseOptions": [
+          "MIT"
+        ],
+        "selectedLicense": "MIT",
+        "resolved": "https://registry.npmmirror.com/vite/-/vite-6.4.6.tgz",
+        "integrity": "sha512-RtsraAwEG68idOA6iUOoIpOlcSKROnf815aIq9qHTSrDNpLoBrBa12suyfcEd8qn0xwOVQI1Yhm1GbmTjF600A==",
+        "copyright": [
+          "Copyright (c) 2019-present, VoidZero Inc. and Vite contributors"
+        ],
+        "licenseFiles": [
+          {
+            "path": "node_modules/vite/LICENSE.md",
+            "bytes": 115624,
+            "sha256": "008938a3441801ca3960f8e3ccb4c0738e7996442a53063141d57d3769a7344d",
+            "licenseIds": [
+              "MIT",
+              "Apache-2.0"
+            ],
+            "copyright": [
+              "Copyright (c) 2019-present, VoidZero Inc. and Vite contributors"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "notBundled": [
+    {
+      "name": "@types/trusted-types",
+      "version": "2.0.7"
+    },
+    {
+      "name": "js-tokens",
+      "version": "4.0.0"
+    },
+    {
+      "name": "loose-envify",
+      "version": "1.4.0"
+    }
+  ],
+  "verified": {
+    "installedTreeMatchesLock": true,
+    "distMatchesSourceBuild": true,
+    "bundledFromOutputModules": true,
+    "bundledLicensesComplete": true,
+    "licenseSelectionsRecorded": true,
+    "bannersAttributed": true,
+    "buildHelpersAttributed": true,
+    "sourceSnapshotVerified": true,
+    "noExternalResourcesOrSourceMapsOrCredentials": true
+  }
+}

@@ -26,7 +26,7 @@ export interface StatusResponse extends ApiMessageResponse {
   memKB?: number | null;
   autostartPaused?: boolean;
   startup?: "starting" | "ready" | "unconfirmed" | null;
-  install?: { running?: boolean; recovery_required?: boolean; recovery_error?: string | null };
+  install?: InstallStatusResponse;
   version?: string;
   authStatus?: string;
   authEnabled?: boolean;
@@ -52,11 +52,30 @@ export interface EnvironmentReport {
   }>;
 }
 
+export type Frontend = 'official' | 'dsh-web';
+export interface AddonChange { revision: string; selection: Frontend }
+export interface ConsoleAddon extends ApiMessageResponse, AddonChange {
+  version: string;
+  current: Frontend | 'stopped' | 'unknown';
+  next: Frontend;
+  pending_restart: boolean;
+  unavailable: 'register' | 'incompatible' | 'damaged' | null;
+  reason: 'legacy' | 'invalid' | 'register' | 'incompatible' | 'damaged' | null;
+  official_missing: boolean;
+}
+
 interface MirrorResponse extends ApiMessageResponse {
   mirror?: string;
 }
 
+export interface TaskRequest { seq: number; instance: string; request_id: string }
+
 interface InstallStatusResponse extends ApiMessageResponse {
+  request_id?: string | null;
+  expected?: string | null;
+  actual?: string | null;
+  reason?: string | null;
+  action?: string;
   upgrading?: boolean;
   running?: boolean;
   seq?: number;
@@ -64,7 +83,7 @@ interface InstallStatusResponse extends ApiMessageResponse {
   phase?: string;
   starting_secs?: number | null;
   error?: string;
-  recovery_error?: string;
+  recovery_error?: string | null;
   recovery_required?: boolean;
 }
 
@@ -205,16 +224,17 @@ export interface ApiClient {
   checkPort(port: number, target: PortTarget): Promise<ApiResult<PortCheckResponse>>;
   webProxyPort(): Promise<ApiResult<{ port: number; public: boolean; entryLogin?: boolean }>>;
   changeWebProxyPort(port: number, publicAccess: boolean): Promise<ApiResult<ApiMessageResponse & { port: number }>>;
-  migrateEntry(token: string): Promise<ApiResult<ApiMessageResponse>>;
   resetAuth(password: string): Promise<ApiResult<ApiMessageResponse>>;
   uninstallKernel(): Promise<ApiResult<ApiMessageResponse>>;
   controlService(action: ServiceAction): Promise<ApiResult<ApiMessageResponse>>;
+  consoleAddon(): Promise<ApiResult<ConsoleAddon>>;
+  changeConsoleAddon(input: AddonChange): Promise<ApiResult<ConsoleAddon>>;
   getMirror(): Promise<ApiResult<MirrorResponse>>;
   setMirror(mirror: string): Promise<ApiResult<ApiMessageResponse>>;
   versionList(): Promise<ApiResult<VersionListResponse>>;
   environment(): Promise<ApiResult<EnvironmentReport>>;
   upgradeStatus(): Promise<ApiResult<InstallStatusResponse>>;
-  upgrade(version: string, mirror: string | undefined, backup?: boolean): Promise<ApiResult<InstallStatusResponse>>;
+  upgrade(version: string, mirror: string | undefined, backup?: boolean, task?: TaskRequest): Promise<ApiResult<InstallStatusResponse>>;
   upgradeLogs(seq: number, instance: string): Promise<ApiResult<LogsResponse>>;
   logs(lines: number, source?: LogSource): Promise<ApiResult<LogsResponse>>;
   clearLogs(source?: LogSource): Promise<ApiResult<ApiMessageResponse>>;
@@ -248,8 +268,8 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
     return fetchJson<T>(`${base}/${route}`, init, timeout, fetcher);
   }
 
-  function upgrade(version: string, mirror: string | undefined, backup?: boolean): Promise<ApiResult<InstallStatusResponse>> {
-    return post<InstallStatusResponse>("kernel/install", { version, mirror, ...(backup ? { backup: true } : {}) }, true);
+  function upgrade(version: string, mirror: string | undefined, backup?: boolean, task?: TaskRequest): Promise<ApiResult<InstallStatusResponse>> {
+    return post<InstallStatusResponse>("kernel/install", { version, mirror, task, ...(backup ? { backup: true } : {}) }, true);
   }
 
   return {
@@ -261,10 +281,11 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
     checkPort: (port, target) => get<PortCheckResponse>("port/check", `port=${port}&target=${target}`),
     webProxyPort: () => get<{ port: number; public: boolean; entryLogin?: boolean }>("web-proxy/port"),
     changeWebProxyPort: (port, publicAccess) => post<ApiMessageResponse & { port: number }>("web-proxy/port", { port, public: publicAccess }),
-    migrateEntry: (token) => post<ApiMessageResponse>("entry-login/migrate", {token}),
     resetAuth: (password) => post<ApiMessageResponse>("kernel/admin-password", { password }),
     uninstallKernel: () => post<ApiMessageResponse>("kernel/uninstall"),
     controlService: (action) => post<ApiMessageResponse>(action),
+    consoleAddon: () => get<ConsoleAddon>("console-addon"),
+    changeConsoleAddon: input => post<ConsoleAddon>("console-addon", input),
     getMirror: () => get<MirrorResponse>("mirror"),
     setMirror: (mirror) => post<ApiMessageResponse>("mirror", { mirror }),
     versionList: () => get<VersionListResponse>("kernel/versions"),

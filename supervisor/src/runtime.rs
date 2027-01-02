@@ -26,6 +26,7 @@ const VERSION_PROBE: &str =
 const INIT_PROBE: &str =
     "import importlib.metadata as metadata; import qwenpaw; print(metadata.version('qwenpaw'))";
 mod environment;
+pub(crate) use environment::RuntimePlan;
 
 #[derive(Debug)]
 pub(crate) struct MetadataError {
@@ -64,9 +65,23 @@ impl RuntimeAdapter {
         &self.venv_dir
     }
 
+    pub(crate) fn resolve(&self) -> Result<RuntimePlan, String> {
+        environment::RuntimeResolver::new(Path::new("/")).discover(&self.venv_dir)
+    }
+
+    pub(crate) fn preflight(&self) -> Result<RuntimePlan, String> {
+        let plan = self.resolve()?;
+        plan.preflight()?;
+        Ok(plan)
+    }
+
     pub(crate) fn qwenpaw_command(&self) -> Result<Command, String> {
+        Ok(self.command_with(&self.preflight()?))
+    }
+
+    pub(crate) fn command_with(&self, plan: &RuntimePlan) -> Command {
         let mut command = crate::child_process::runtime(&self.python());
-        environment::apply(&mut command, &self.venv_dir, Path::new("/"))?;
+        plan.apply(&mut command);
         command
             .args(["-m", "qwenpaw"])
             .current_dir(&self.share_dir)
@@ -78,19 +93,20 @@ impl RuntimeAdapter {
                 "QWENPAW_DEPENDENCY_STATE_DIR",
                 self.share_dir.join("dependency-environments"),
             );
-        Ok(command)
+        command
     }
 
-    pub(crate) fn metadata_command_for(&self, python: &Path) -> Command {
-        self.probe_command(python, INIT_PROBE)
+    pub(crate) fn metadata_command_for(&self, python: &Path, plan: &RuntimePlan) -> Command {
+        self.probe_command(python, INIT_PROBE, plan)
     }
 
-    pub(crate) fn version_command(&self) -> Command {
-        self.probe_command(&self.python(), VERSION_PROBE)
+    pub(crate) fn version_command(&self) -> Result<Command, String> {
+        Ok(self.probe_command(&self.python(), VERSION_PROBE, &self.resolve()?))
     }
 
-    fn probe_command(&self, python: &Path, probe: &str) -> Command {
+    fn probe_command(&self, python: &Path, probe: &str, plan: &RuntimePlan) -> Command {
         let mut command = crate::child_process::runtime(python);
+        plan.apply(&mut command);
         command
             .args(["-c", probe])
             .current_dir(&self.share_dir)
@@ -104,7 +120,17 @@ impl RuntimeAdapter {
     }
 
     pub(crate) fn metadata_version(&self) -> Result<String, MetadataError> {
-        let command = self.metadata_command_for(&self.python());
+        let plan = self.resolve().map_err(|message| MetadataError {
+            message,
+            repairable: false,
+        })?;
+        if self.venv_dir.join("pyvenv.cfg").is_file() && !self.python().is_file() {
+            return Err(MetadataError {
+                message: "Python 套件路径已失效，请按原版本重建环境".into(),
+                repairable: true,
+            });
+        }
+        let command = self.metadata_command_for(&self.python(), &plan);
         let output = crate::install::run_with_timeout(command, METADATA_TIMEOUT, "读取内核版本")
             .map_err(|error| MetadataError {
                 message: format!("读取内核版本失败: {error}"),
@@ -131,7 +157,12 @@ impl RuntimeAdapter {
         Ok(version)
     }
 
-    pub(crate) fn ensure_supported_python(python: &Path) -> Result<(), String> {
+    #[cfg(test)]
+    fn ensure_supported_python(python: &Path) -> Result<(), String> {
+        Self::supported_minor(python).map(|_| ())
+    }
+
+    fn supported_minor(python: &Path) -> Result<u32, String> {
         let mut command = crate::child_process::runtime(python);
         command.arg("--version");
         let output =
@@ -149,13 +180,13 @@ impl RuntimeAdapter {
         let mut parts = version.split('.');
         let major = parts.next().and_then(|value| value.parse::<u32>().ok());
         let minor = parts.next().and_then(|value| value.parse::<u32>().ok());
-        if major != Some(3) || !matches!(minor, Some(11..=13)) {
-            return Err(format!(
+        match (major, minor) {
+            (Some(3), Some(minor @ 11..=13)) => Ok(minor),
+            _ => Err(format!(
                 "QwenPaw 需要 Python >=3.11,<3.14；当前为 {}，请先调整解释器版本",
                 text.trim()
-            ));
+            )),
         }
-        Ok(())
     }
 
     pub(crate) fn has_initial_data(&self) -> io::Result<bool> {
@@ -496,7 +527,9 @@ mod tests {
         assert_eq!(lines[14].matches("nodejs_v").count(), 1);
         assert!(!lines[14].contains("python313"));
         let libs: Vec<_> = std::env::split_paths(lines[15]).collect();
-        assert_eq!(libs[0], PathBuf::from("/usr/lib/x86_64-linux-gnu"));
+        let arch = std::env::consts::ARCH;
+        assert_eq!(libs[0], PathBuf::from(format!("/usr/lib/{arch}-linux-gnu")));
+        assert_eq!(libs[1], PathBuf::from(format!("/lib/{arch}-linux-gnu")));
         assert_eq!(libs[2], python.join("lib"));
     }
 

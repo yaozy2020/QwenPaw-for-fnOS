@@ -9,6 +9,8 @@ type ModalInput = {
   pattern?: string;
   invalidMessage?: string;
   validate?: (value: string) => boolean;
+  /** 提交前的异步校验：返回错误文案时弹窗保持打开并就地显示，返回 null 表示通过。 */
+  check?: (value: string) => Promise<string | null>;
 };
 
 type ModalOptions = {

@@ -290,6 +290,7 @@ fn available_loopback_port(requested: u16) -> Result<u16, String> {
 
 pub struct KernelManager {
     cfg: KernelConfig,
+    pub(crate) console_root: std::path::PathBuf,
     port: AtomicU16,
     log_level: Mutex<String>,
     state: Mutex<State>,
@@ -314,7 +315,10 @@ struct State {
     process_generation: u64,
     // Display only. A previous process must never publish readiness for a new one.
     startup: Option<(u64, &'static str)>,
+    protocol_generation: Option<u64>,
+    optional_sdks: Option<(u64, serde_json::Value)>,
     native_proxy_identity: Option<procfs::ProcessIdentity>,
+    console: Option<(procfs::ProcessIdentity, crate::console_addon::Launch)>,
     pending_stop: Vec<procfs::ProcessIdentity>,
     last_stop_clean: bool,
     stop_diagnostics: Vec<String>,
@@ -378,6 +382,7 @@ impl KernelManager {
     pub fn new(cfg: KernelConfig, port: u16) -> Self {
         Self {
             log_level: Mutex::new(cfg.log_level.clone()),
+            console_root: std::path::PathBuf::new(),
             cfg,
             port: AtomicU16::new(port),
             state: Mutex::new(State::default()),
@@ -385,6 +390,20 @@ impl KernelManager {
             status_discovery: Mutex::new(()),
             version_probe: Mutex::new(()),
         }
+    }
+
+    pub(crate) fn with_console_root(mut self, root: std::path::PathBuf) -> Self {
+        self.console_root = root;
+        self
+    }
+
+    pub(crate) fn console_status(&self) -> (bool, Option<crate::console_addon::Launch>) {
+        let status = self.status_now();
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let launch = state.console.filter(|(id, _)| {
+            status.running && status.pid == id.pid && Some(*id) == state.tracked_identity
+        });
+        (status.running, launch.map(|(_, launch)| launch))
     }
 
     pub fn entry_identity(&self) -> Option<procfs::ProcessIdentity> {
@@ -477,7 +496,9 @@ impl KernelManager {
         );
         // Status, startup and the upgrade callback share this probe. Importing the
         // whole application here competes with the kernel for hundreds of MiB.
-        let cmd = runtime.version_command();
+        let Ok(cmd) = runtime.version_command() else {
+            return String::new();
+        };
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() || self.shutting_down() {
             return String::new();
@@ -582,6 +603,28 @@ impl KernelManager {
             .last_stop_clean
     }
 
+    pub fn running_before_install(&self) -> Result<bool, String> {
+        let instances = procfs::rediscover_all_in_venv(self.port(), &self.cfg.venv_dir)?;
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.shutdown || !state.pending_stop.is_empty() || !state.stop_diagnostics.is_empty() {
+            return Err("内核停止状态未确认，已暂停安装".into());
+        }
+        match instances.as_slice() {
+            [] if state.tracked <= 0 => Ok(false),
+            [_] if state.tracked <= 0 && state.tracked_identity.is_none() => Ok(true),
+            [only]
+                if state.tracked == only.pid
+                    && state.tracked_identity.is_some_and(|id| {
+                        (id.pid, id.starttime, id.pgrp, id.session)
+                            == (only.pid, only.starttime, only.pgrp, only.session)
+                    }) =>
+            {
+                Ok(true)
+            }
+            _ => Err("无法确认原内核运行状态，已暂停安装".into()),
+        }
+    }
+
     pub fn stop_verified_sync(&self) -> Result<(), String> {
         self.stop_sync();
         self.stop_verification_error().map_or(Ok(()), Err)
@@ -632,6 +675,13 @@ impl KernelManager {
     /// 同步启动内核(无 await;由 axum 处理器与安装完成回调直接调用)。
     /// 以独立进程组启动(process_group(0) ≈ setsid)。
     pub fn spawn(&self) -> Result<i32, String> {
+        self.spawn_with(None)
+    }
+
+    pub(crate) fn spawn_with(
+        &self,
+        plan: Option<&crate::runtime::RuntimePlan>,
+    ) -> Result<i32, String> {
         let _lifecycle = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
         {
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -685,13 +735,16 @@ impl KernelManager {
         // on_success 都在裸线程上,tokio Command 在无 runtime 上下文会 panic ——
         // 审计 B2 实测:panic + 日志锁毒化,一次 pip 失败砖死安装子系统)
         let log_level = self.log_level();
-        let mut cmd = crate::runtime::RuntimeAdapter::new(
+        let runtime = crate::runtime::RuntimeAdapter::new(
             &self.cfg.venv_dir,
             &self.cfg.share_dir,
             &self.cfg.etc_dir,
             &log_level,
-        )
-        .qwenpaw_command()?;
+        );
+        let mut cmd = match plan {
+            Some(plan) => runtime.command_with(plan),
+            None => runtime.qwenpaw_command()?,
+        };
         cmd.args([
             "app",
             "--host",
@@ -716,12 +769,45 @@ impl KernelManager {
         }
         cmd.env("QWENPAW_FNOS_ENTRY_RECORD", self.entry_record());
         cmd.env("QWENPAW_FNOS_ENTRY_PARENT", std::process::id().to_string());
-        let var_dir = Path::new(&self.cfg.pid_file)
-            .parent()
-            .ok_or_else(|| "kernel PID path has no var directory".to_string())?;
+        let console = crate::console_addon::prepare(
+            var_dir,
+            &self.console_root,
+            Path::new(&self.cfg.venv_dir),
+            Path::new(&self.cfg.share_dir),
+        );
+        let official = crate::install::base_path_patch::official::select(
+            var_dir,
+            Path::new(&self.cfg.venv_dir),
+            true,
+        );
+        let static_dir = match console.selection {
+            crate::console_addon::Frontend::DshWeb => self.console_root.clone(),
+            // An empty override lets the upstream resolver search the writable working directory.
+            crate::console_addon::Frontend::Official => {
+                official.unwrap_or_else(|| std::path::PathBuf::from("/dev/null"))
+            }
+        };
+        cmd.env("QWENPAW_CONSOLE_STATIC_DIR", static_dir);
+        let _ = writeln!(&log, "[kernel] console: {console:?}");
         let init_token = crate::entry_login::ensure_init_token(var_dir)?;
         cmd.env("QWENPAW_FNOS_INIT_TOKEN", init_token);
-        let compatible = crate::entry_login::compatible(Path::new(&self.cfg.venv_dir));
+        let venv = Path::new(&self.cfg.venv_dir);
+        let compatible = crate::entry_login::compatible(venv);
+        let sdks = crate::install::base_path_patch::python_package(venv)
+            .ok()
+            .and_then(|package| {
+                let site = package.parent()?;
+                let present = |path: &str| {
+                    site.join(path)
+                        .symlink_metadata()
+                        .is_ok_and(|m| m.is_file())
+                };
+                Some(serde_json::json!({
+                    "anthropic": present("anthropic/__init__.py"),
+                    "google_genai": present("google/genai/__init__.py"),
+                    "playwright": present("playwright/__init__.py"),
+                }))
+            });
         if crate::entry_login::selected(&self.entry_record())
             .map_err(|error| format!("无法确认入口登录记录: {error}"))?
             && !compatible
@@ -757,6 +843,8 @@ impl KernelManager {
             st.tracked_identity = procfs::process_identity(pid).ok().flatten();
             st.process_generation = st.process_generation.wrapping_add(1);
             st.native_proxy_identity = st.tracked_identity.filter(|_| compatible);
+            st.optional_sdks = sdks.map(|value| (st.process_generation, value));
+            st.console = st.tracked_identity.map(|id| (id, console));
             st.started_wall = procfs::started_wall(pid);
             st.cache_pid = pid;
             st.cache_at = Some(Instant::now());
@@ -771,7 +859,7 @@ impl KernelManager {
         crate::runtime::web_base_path(Path::new(&self.cfg.venv_dir))
     }
 
-    /// 启动后健康检查:进程存活且 /api/version 在总期限内返回当前版本。
+    /// 启动后健康检查:同一进程在总期限内返回当前版本并确认默认 Agent 就绪。
     /// "进程已创建"不等于"服务成功" —— 改端口/重置认证的成功判定以此为准,
     /// 失败路径据此回滚(超时视为失败,由调用方处理)。
     /// 阻塞式:调用方(axum 处理器)须经 spawn_blocking 包裹。
@@ -781,7 +869,19 @@ impl KernelManager {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .process_generation;
-        self.check_startup(generation, Instant::now() + timeout)
+        let result = self.check_startup(generation, Instant::now() + timeout);
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if s.process_generation == generation && !s.shutdown {
+            s.startup = Some((
+                generation,
+                if result.is_ok() {
+                    "ready"
+                } else {
+                    "unconfirmed"
+                },
+            ));
+        }
+        result
     }
 
     fn check_startup(&self, generation: u64, deadline: Instant) -> Result<(), String> {
@@ -817,8 +917,38 @@ impl KernelManager {
             &cancelled,
             &exited,
             base_path,
+            &|matched| {
+                let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if s.process_generation == generation && s.tracked == pid && !s.shutdown {
+                    s.protocol_generation = matched.then_some(generation);
+                }
+            },
         )
         .map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn observe_install(&self, pid: i32, protocol: bool, ready: bool) {
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if pid > 0 && s.tracked == pid && !s.shutdown {
+            s.protocol_generation = protocol.then_some(s.process_generation);
+            s.startup = Some((
+                s.process_generation,
+                if ready { "ready" } else { "starting" },
+            ));
+        }
+    }
+
+    pub fn readiness_for(&self, pid: i32) -> serde_json::Value {
+        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let current = pid > 0 && s.tracked == pid && !s.shutdown;
+        let protocol = current && s.protocol_generation == Some(s.process_generation);
+        let default_agent = protocol && s.startup == Some((s.process_generation, "ready"));
+        let sdks = s
+            .optional_sdks
+            .as_ref()
+            .filter(|(generation, _)| current && *generation == s.process_generation)
+            .map(|(_, sdk)| sdk);
+        serde_json::json!({"process": current, "protocol": protocol, "default_agent": default_agent, "optional_sdk_files": sdks})
     }
 
     pub fn startup_for(&self, pid: i32) -> Option<&'static str> {
@@ -836,7 +966,15 @@ impl KernelManager {
         self: &std::sync::Arc<Self>,
         events: crate::events::Events,
     ) -> Result<i32, String> {
-        let pid = self.spawn()?;
+        self.spawn_observed_with(events, None)
+    }
+
+    pub(crate) fn spawn_observed_with(
+        self: &std::sync::Arc<Self>,
+        events: crate::events::Events,
+        plan: Option<&crate::runtime::RuntimePlan>,
+    ) -> Result<i32, String> {
+        let pid = self.spawn_with(plan)?;
         let deadline = Instant::now() + READY_TIMEOUT;
         let generation = {
             let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());

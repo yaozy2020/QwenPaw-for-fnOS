@@ -4,13 +4,18 @@
 set -u
 
 FPK="${1:-}"
-if [ "$FPK" != "--self-test" ] && { [ -z "$FPK" ] || [ ! -f "$FPK" ]; }; then
-    echo "audit: 用法 audit-fpk.sh <fpk路径> | --self-test" >&2
+if [[ $FPK == --check-supervisor ]]; then
+    [[ $# == 3 && ( $2 == x86_64 || $2 == aarch64 ) && -f $3 && -x $3 ]] || {
+        echo 'audit: 用法 audit-fpk.sh --check-supervisor {x86_64|aarch64} <可执行文件>' >&2
+        exit 1
+    }
+elif [[ $# != 1 || ( $FPK != --self-test && ! -f $FPK ) ]]; then
+    echo "audit: 用法 audit-fpk.sh <fpk路径> | --self-test | --check-supervisor <架构> <可执行文件>" >&2
     exit 1
 fi
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-exec python3 - "$FPK" "$ROOT" <<'PY'
+exec python3 - "$FPK" "$ROOT" "${@:2}" <<'PY'
 import base64
 import datetime
 import hashlib
@@ -26,9 +31,44 @@ import tarfile
 import tempfile
 import zlib
 
-fpk_path, root = sys.argv[1:]
+fpk_path, root, *check_args = sys.argv[1:]
+sys.path.insert(0, os.path.join(root, 'scripts'))
+from fnos_platform import BY_ARCH, check_lock
+check_lock()
 failures = []
 MAX_EXPANDED = 128 * 1024 * 1024
+
+
+def valid_supervisor(binary, arch):
+    if len(binary) < 64 or binary[:7] != b"\x7fELF\x02\x01\x01":
+        return False
+    kind, machine = struct.unpack_from("<HH", binary, 16)
+    if kind not in (2, 3) or arch not in BY_ARCH or machine != BY_ARCH[arch].elf_machine:
+        return False
+    phoff = struct.unpack_from("<Q", binary, 32)[0]
+    phentsize, phnum = struct.unpack_from("<HH", binary, 54)
+    if phoff < 64 or phentsize != 56 or not 0 < phnum <= 128 or phoff + phentsize * phnum > len(binary):
+        return False
+    entry = struct.unpack_from("<Q", binary, 24)[0]
+    executable = False
+    for index in range(phnum):
+        segment, flags, offset, address, _, size, memory = struct.unpack_from(
+            "<IIQQQQQ", binary, phoff + index * phentsize)
+        if segment == 3 or (segment == 1 and (size > memory or offset + size > len(binary))):
+            return False
+        if segment == 1 and flags & 1 and entry and address <= entry < address + size:
+            executable = True
+    return executable
+
+
+if fpk_path == "--check-supervisor":
+    arch, path = check_args
+    with open(path, 'rb') as stream:
+        binary = stream.read(MAX_EXPANDED + 1)
+    if len(binary) > MAX_EXPANDED or not valid_supervisor(binary, arch):
+        raise SystemExit(f"audit: 非预期的 {arch} 静态 ELF 程序: {path}")
+    print(f"arch={arch} sha256={hashlib.sha256(binary).hexdigest()}")
+    raise SystemExit(0)
 
 
 def report(condition, success, failure):
@@ -84,17 +124,24 @@ outer_files = {
 }
 outer_dirs = {"config", "wizard", "cmd"}
 app_files = {
-    "bin/qwenpaw-supervisor", "config/privilege", "config/resource",
+    "fnos-inventory.json", "bin/qwenpaw-supervisor", "config/privilege", "config/resource",
     "ui/config",
     "ui/images/console_64.png", "ui/images/console_256.png",
     "ui/images/icon_64.png", "ui/images/icon_256.png",
     "www/index.html", "www/index.html.gz", "www/index.html.br", "www/auth-callback.html",
 }
 app_dirs = {"bin", "config", "ui", "ui/images", "www"}
-sys.path.insert(0, os.path.join(root, "scripts"))
-from shipping_patch import CONSOLE_STORAGE, gzip_originals, shipping_payloads
+from shipping_patch import CONSOLE_STORAGE, TARGETS, gzip_originals, shipping_payloads
+from shipping_console import payloads as builtin_payloads
+builtin = {f'www/dsh-web/{path}': data for path, data in builtin_payloads().items()}
+app_files.update(builtin)
+app_dirs.update({'www/dsh-web', 'www/dsh-web/assets'})
+expected_platform = os.environ.get('FPK_PLATFORM', 'x86')
+if expected_platform not in TARGETS:
+    raise SystemExit('audit: FPK_PLATFORM 只接受 x86 或 arm')
+expected_arch, minimum = TARGETS[expected_platform]
 patches = []
-for base_version, directory, patch_manifest_bytes, source_files in shipping_payloads():
+for base_version, directory, patch_manifest_bytes, source_files in shipping_payloads(platform=expected_platform):
     del source_files
     patch_root = f"www/patches/{directory.name}"
     patch_manifest = json.loads(patch_manifest_bytes)
@@ -180,6 +227,9 @@ def safe_members(archive, expected_files, expected_dirs, label, executable_files
         if name in executable_files:
             if mode != 0o755:
                 raise ValueError(f"{label}: executable entry must be mode 0755: {name!r} ({mode:04o})")
+        elif name in builtin:
+            if mode != 0o444:
+                raise ValueError(f'{label}: dsh-web file must be read-only: {name!r} ({mode:04o})')
         elif name in generated_files and mode in {0o600, 0o644, 0o700}:
             pass
         elif mode & 0o111:
@@ -316,32 +366,27 @@ def test_desktop_entries():
     print("audit: desktop SELF-TEST PASSED (source positive, 7 drift negatives, 4 malformed negatives)")
 
 
-def has_elf_interpreter(binary):
-    if len(binary) < 64 or binary[:6] != b"\x7fELF\x02\x01":
-        return True
-    phoff = struct.unpack_from("<Q", binary, 32)[0]
-    phentsize, phnum = struct.unpack_from("<HH", binary, 54)
-    if phentsize < 56 or phoff + phentsize * phnum > len(binary):
-        return True
-    return any(
-        struct.unpack_from("<I", binary, phoff + index * phentsize)[0] == 3
-        for index in range(phnum)
-    )
-
-
 def test_static_elf_checks():
     header = bytearray(64)
-    header[:6] = b"\x7fELF\x02\x01"
-    struct.pack_into("<H", header, 18, 62)
+    header[:7] = b"\x7fELF\x02\x01\x01"
     struct.pack_into("<Q", header, 32, 64)
     struct.pack_into("<HH", header, 54, 56, 1)
-    static_binary = bytes(header) + bytes(56)
-    dynamic_binary = bytearray(static_binary)
-    struct.pack_into("<I", dynamic_binary, 64, 3)
-    assert not has_elf_interpreter(static_binary)
-    assert has_elf_interpreter(bytes(dynamic_binary))
-    assert has_elf_interpreter(b"not an ELF")
-    print("audit: static ELF SELF-TEST PASSED (static-pie accepted, interpreter and malformed input rejected)")
+    assert not valid_supervisor(b"not an ELF", "x86_64")
+    for arch, machine in (("x86_64", 62), ("aarch64", 183)):
+        binary = header + bytes(56)
+        struct.pack_into("<HH", binary, 16, 2, machine)
+        struct.pack_into("<Q", binary, 24, 120)
+        struct.pack_into("<IIQQQQQ", binary, 64, 1, 5, 0, 0, 0, 121, 121)
+        binary.append(0)
+        assert valid_supervisor(binary, arch)
+        assert not valid_supervisor(binary, "x86_64" if arch == "aarch64" else "aarch64")
+        assert not valid_supervisor(binary, "unknown")
+        assert not valid_supervisor(binary[:-1], arch)
+        for offset, value in ((16, 1), (24, 0), (24, 121), (32, 0), (56, 0), (64, 3), (68, 4), (96, 0)):
+            bad = binary.copy()
+            bad[offset] = value
+            assert not valid_supervisor(bad, arch), (arch, offset)
+    print("audit: static ELF SELF-TEST PASSED (x86_64/aarch64, wrong target, interpreter and malformed input)")
 
 
 def payload(archive, members, name):
@@ -920,7 +965,8 @@ def manifest_value(key):
 
 
 platform = manifest_value("platform")
-report(platform == "x86", "manifest platform=x86", "manifest platform 不是唯一的 x86 值")
+report(platform == expected_platform, f"manifest platform={expected_platform}", "manifest 平台与构建目标不符")
+report(manifest_value('os_min_version') == minimum, f"最低系统版本 {minimum}", "最低系统版本与目标不符")
 version = manifest_value("version")
 report(bool(version and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9]+)?", version)),
        f"manifest version={version}" if version else "manifest 含有效版本号",
@@ -993,7 +1039,7 @@ packaged_binaries = {
     "cmd/qwenpaw-supervisor": (outer_payloads["cmd/qwenpaw-supervisor"], outer_members["cmd/qwenpaw-supervisor"].mode),
 }
 source_binary = os.path.join(
-    root, "supervisor", "target", "x86_64-unknown-linux-musl", "release", "qwenpaw-supervisor"
+    root, "supervisor", "target", f"{expected_arch}-unknown-linux-musl", "release", "qwenpaw-supervisor"
 )
 source_sha256 = None
 if os.path.isfile(source_binary):
@@ -1003,17 +1049,9 @@ else:
     report(False, "release supervisor exists", f"release supervisor 不存在: {source_binary}")
 packaged_hashes = {}
 for name, (binary, mode) in packaged_binaries.items():
-    is_x86_64 = (
-        len(binary) >= 20
-        and binary[:4] == b"\x7fELF"
-        and binary[4] == 2
-        and binary[5] == 1
-        and struct.unpack_from("<H", binary, 18)[0] == 62
-    )
-    report(is_x86_64, f"{name} 是 ELF64 little-endian x86_64", f"{name} 不是 ELF64 little-endian x86_64")
-    report(is_x86_64 and not has_elf_interpreter(binary),
-           f"{name} 无 PT_INTERP，使用 musl 静态链接",
-           f"{name} 含动态加载器 PT_INTERP 或 ELF 头无效，不是可移植静态产物")
+    report(valid_supervisor(binary, expected_arch),
+           f"{name} 是 ELF64 little-endian {expected_arch}，无 PT_INTERP",
+           f"{name} 不是有效的 {expected_arch} 静态程序，或含动态加载器 PT_INTERP")
     report(mode == 0o755, f"{name} 模式为 0755", f"{name} 模式不是 0755: {mode:04o}")
     for marker in (
         b"QWENPAW_ENABLE_CRASH_POINT",
@@ -1035,6 +1073,9 @@ report("bin/qwenpaw-test-runtime" not in app_files,
        "包内白名单未包含测试辅助 runtime", "包内不应包含测试辅助 runtime")
 
 print("audit: generated console compression")
+report(all(app_payloads[path] == data for path, data in builtin.items()),
+       '内置 dsh-web 的只读静态资源、兼容清单、许可证及第三方声明逐字节匹配',
+       '内置 dsh-web 文件与审核锁不一致')
 html = app_payloads["www/index.html"]
 html_source = os.path.join(root, "web", "dist", "index.html")
 if os.path.isfile(html_source):

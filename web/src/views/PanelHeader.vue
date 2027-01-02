@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
+import { statusSummary, statusTone } from '../statusSummary';
 import PawIcon from './PawIcon.vue';
 import LocaleToggle from './LocaleToggle.vue';
 import ThemeToggle from './ThemeToggle.vue';
@@ -11,18 +12,12 @@ const status = panel.status.view;
 const entry = computed(() => !status.data ? ['#overview', t('header.entry.connecting'), t('header.entry.connectingShort')]
   : !status.reachable ? ['#overview', t('header.entry.check'), t('header.entry.checkShort')]
   : status.recovery ? ['#overview', t('header.entry.recovery'), t('header.entry.recoveryShort')]
+  : !status.data.installed && status.busyInstall ? ['#overview', t('status.installing'), t('status.installing')]
   : !status.data.installed ? ['#version', t('header.entry.install'), t('header.entry.installShort')]
   : !status.data.running ? ['#overview', t('header.entry.start'), t('header.entry.startShort')]
-  : status.data.startup === 'starting' ? ['#overview', t('status.starting'), t('header.entry.connectingShort')]
+  : status.starting ? ['#overview', t('status.starting'), t('header.entry.connectingShort')]
   : ['/app/qwenpaw/web/', t('header.entry.chat'), t('header.entry.chatShort')]);
-const badge = computed(() => !status.data ? ['warning', t('header.badge.checking')]
-  : !status.reachable ? ['warning', t('header.badge.unreachable')]
-  : status.recovery ? ['warning', t('header.badge.recovery')]
-  : !status.data.installed ? ['warning', t('header.badge.uninstalled')]
-  : status.data.running && status.data.startup === 'starting' ? ['warning', t('status.starting')]
-  : status.data.running && status.data.startup === 'unconfirmed' ? ['warning', t('status.unconfirmed')]
-  : status.data.running ? ['success', t('header.badge.running')]
-  : ['danger', t('header.badge.stopped')]);
+const badge = computed(() => statusSummary(status.data));
 </script>
 
 <template>
@@ -34,7 +29,7 @@ const badge = computed(() => !status.data ? ['warning', t('header.badge.checking
       <div class="brand-info">
         <div class="brand-title-row">
           <h1 id="sectionTitle">{{ panel.navigation.title }}</h1>
-          <span id="statusBadge" class="badge" :class="`badge-${badge[0]}`"><span class="pulse-dot"></span> {{ badge[1] }}</span>
+          <span id="statusBadge" class="badge" :class="`badge-${statusTone[badge.state]}`"><span class="pulse-dot" aria-hidden="true"></span> {{ badge.title }}</span>
         </div>
       </div>
     </div>
@@ -47,7 +42,7 @@ const badge = computed(() => !status.data ? ['warning', t('header.badge.checking
         </svg>
         <span class="btn-label">{{ t('header.about') }}</span>
       </button>
-      <button type="button" id="taskCenterButton" @click="panel.progress.showTaskDetails()" class="btn btn-secondary" :hidden="!panel.progress.view.owned" :data-short-label="t('header.taskCenterShort')" :aria-label="t('header.taskCenterAria')" aria-haspopup="dialog" aria-controls="upgradeModal" :aria-expanded="panel.progress.view.open">{{ t('header.taskCenter') }}</button>
+      <button type="button" id="taskCenterButton" @click="panel.progress.showTaskDetails()" class="btn btn-secondary" :hidden="!panel.progress.view.trackable" :data-short-label="t('header.taskCenterShort')" :aria-label="t('header.taskCenterAria')" aria-haspopup="dialog" aria-controls="upgradeModal" :aria-expanded="panel.progress.view.open">{{ t('header.taskCenter') }}</button>
       <a id="btnWebConsole" class="btn btn-primary" data-web-console @click="panel.openConsole" :href="entry[0]" :aria-label="entry[1]">
         <span id="webConsoleText">{{ entry[1] }}</span>
         <span id="webConsoleMobileText" aria-hidden="true">{{ entry[2] }}</span>

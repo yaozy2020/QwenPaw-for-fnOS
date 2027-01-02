@@ -38,7 +38,7 @@ function mergeLogWindow(existing: SequencedLogEntry[], incoming: LogEntry[], nex
     const lines = incoming.map(entry => ({ entry, seq: nextSeq++ })).slice(-LOG_WINDOW_MAX);
     return { lines, nextSeq, matched: 0 };
   }
-  if (!incoming.length) return { lines: existing, nextSeq, matched: 0 };
+  if (!incoming.length) return { lines: [], nextSeq, matched: 0 };
   const maxOverlap = Math.min(existing.length, incoming.length);
   const pattern = new Array<string>(maxOverlap);
   for (let i = 0; i < maxOverlap; i += 1) pattern[i] = logKey(incoming[i]);

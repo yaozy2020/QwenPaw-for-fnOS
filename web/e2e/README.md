@@ -2,7 +2,7 @@
 
 Gateway E2E 的真实集成流程由浏览器经本地 HTTP(S) 测试适配器进入 release `qwenpaw-supervisor` 的 UDS Gateway，Rust Gateway 与管理逻辑均为真实实现。测试使用工程测试用 `qwenpaw-test-runtime`，因此不等于真实 QwenPaw 内核或公网依赖验收。Gateway 的合成测试身份不构成 fnOS 身份或会话验收。
 
-`Web proxy port UI handles validation, conflict and successful automatic selection` 是一个有意隔离的 UI 测试：Playwright 只 mock `/api/web-proxy/port`，检查前端校验、错误呈现、自动端口请求及 CSRF header。该 API 请求不经过真实 Gateway 或 manager，不作为后端行为证据；页面和其他未拦截请求仍经 Gateway。真实端口 API、冲突保留和 listener 切换由下方 opt-in 的 `real Gateway Web proxy port UI...` 测试验证。
+`Web proxy port UI handles validation, conflict and successful automatic selection` 是一个有意隔离的 UI 测试：Playwright 只 mock `/api/web-proxy/port`，检查前端校验、错误呈现、自动端口请求及 CSRF header。该 API 请求不经过真实 Gateway 或 manager，不作为后端行为证据；页面和其他未拦截请求仍经 Gateway。真实端口 API、占用时自动改选和监听器切换由下方 opt-in 的 `real Gateway Web proxy port UI...` 测试验证。
 
 ## 运行
 
@@ -21,7 +21,7 @@ npm run test:e2e:gateway:webkit --prefix web      # 同一 Gateway 流程，WebK
 QWENPAW_E2E_WEB_PROXY_PORT=0 npm run test:e2e:gateway --prefix web -- --grep 'real Gateway Web proxy port UI'
 ```
 
-该用例不 mock 端口 API：经真实 Gateway 读取端口，验证占用冲突返回 409 且保留原端口，提交 `0` 后检查页面、持久化端口和新旧监听器。测试内核未运行时，切换前旧监听器与切换后新监听器返回的 HTTP 503 只用于确认反代监听器可达；随后还会检查旧监听器已关闭。这不代表真实内核页面已验证。
+该用例经真实 Gateway 先提交已占用的端口，再提交 `0`。两次均须自动选出可用的新端口，核对页面、持久化值和新旧监听器。内核未运行时，新监听器的 `/api/status` 返回 502，`/api/version` 和等待页返回 503，旧监听器须拒绝连接。
 
 也可以在 E2E 命令后显式选择引擎，或经环境变量选择（默认仍为 Chromium）：
 
@@ -52,9 +52,9 @@ CI 若需运行对应引擎，应先用该锁定版本安装所需浏览器及 r
 ## 验收边界
 
 - 每次运行使用 `/tmp/qwenpaw-browser-gateway-*` 临时根目录、临时端口和独立 supervisor token；退出时核验 supervisor 进程身份、回收受管后代、确认 supervisor/test-runtime 端口不可达并清理临时目录。
-- 测试 HTML 副本中的四个生产 PyPI 镜像 URL 会在临时目录内改写为本地 `/mirror/*` URL，由独立临时 loopback HTTP 端口提供；WebKit 的 HTTPS 浏览器入口与该 HTTP 镜像端口分离。这样版本列表和安装仍由真实 Gateway/supervisor 的 HTTP/HTML 解析、事务和 test-runtime 健康检查驱动，但不宣称已验证公网 PyPI、真实 fnOS 网络或上游下载。
+- 适配器所在的隔离环境须同时具备 UID/GID 0 和 1000；单独 `unshare --map-root-user` 只映射一个身份。临时卷须满足安装空间预检。浏览器保留四个生产 PyPI 镜像 URL；夹具只在请求版本列表时将已保存的镜像临时映射到独立回环端口的 `/mirror/*`，并在请求结束时恢复。WebKit 的 HTTPS 浏览器入口与 HTTP 镜像端口分离。
 - 安装包本身由工程测试 runtime 提供，不是 QwenPaw 生产 Python 包；它只用于受管运行时契约和 `/api/version` 健康检查。该边界不能冒称真实上游内核验收。
-- 测试包含一次故意丢弃 upgrade 受理响应的场景，要求界面显示“无法确认安装任务结果”，同时通过真实 `seq`/`instance`、后端状态和日志确认不会重复受理任务。
+- 真实受理后故意丢弃重装响应，界面须通过原请求对账，按对应 `seq`/`instance` 读取日志并跟踪到完成，不能重复提交。模拟异常响应且无法核对任务时，须显示「无法确认安装任务结果」。
 - 另一个恢复测试通过 Playwright 临时阻塞一条 install-log 请求，并模拟 `sessionStorage` 不可用；它验证前端恢复与轮询行为，不改变其他请求的 Gateway 或 Rust 管理实现。
 - Gateway E2E 中的旧 ingress 请求只作为 404 负向断言，不会执行或调用旧入口。
 - 该流程未运行 fnOS 真机 WebKit/App 容器、真实上游网络、FPK 安装/升级或生产用户数据操作。

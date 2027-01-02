@@ -28,17 +28,43 @@ pub struct VenvTxRecord {
     pub active: std::path::PathBuf,
     pub staged: std::path::PathBuf,
     pub backup: std::path::PathBuf,
+    #[serde(rename = "had_environment", alias = "had_active")]
     pub had_active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was_running: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desired_running: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub platform_start: bool,
     pub target_version: String,
     pub pin_path: std::path::PathBuf,
     /// 健康检查通过时快照的旧版本钉原文。回滚时据此把钉写回,
     /// 消除“新钉已写、环境已回滚”的不一致窗口。
     #[serde(default)]
     pub previous_pin: Option<String>,
-    /// 健康检查通过时记录的实际解析版本。Latest/Beta 渠道 target_version
-    /// 为空,Committed 恢复重建钉依赖它；无法重建时保留未决事务。
+    /// 旧事务的浮动渠道可缺少 target_version，恢复时优先使用实装版本。
     #[serde(default)]
     pub resolved_version: Option<String>,
+}
+
+impl VenvTxRecord {
+    pub(super) fn valid_schema(&self) -> bool {
+        match (self.schema_version, self.was_running, self.desired_running) {
+            (1, None, None) => !self.platform_start,
+            (2, Some(was_running), Some(desired_running)) => {
+                (!was_running || self.had_active)
+                    && (!self.platform_start || (self.had_active && !was_running))
+                    && (!desired_running || !self.had_active || was_running || self.platform_start)
+                    && crate::version::exact_version(&self.target_version).as_ref()
+                        == Some(&self.target_version)
+                    && self
+                        .resolved_version
+                        .as_ref()
+                        .is_none_or(|v| v == &self.target_version)
+            }
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,8 +77,7 @@ pub enum CrashPoint {
     AfterHealthChecked,
     AfterPinWritten,
     AfterCommit,
-    /// 新内核已被拉起并通过健康检查,但事务尚未 commit —— 监督者此刻被杀,
-    /// 会留下"进程是新版、磁盘是旧版"的组合,只有恢复阶段主动停进程才能纠正。
+    /// 新内核已拉起，监督者还没有发起健康探测。
     AfterSpawnBeforeCommit,
 }
 
@@ -199,7 +224,17 @@ fn read_tx_record_for_confirmation(tx_file: &Path) -> std::io::Result<VenvTxReco
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
 }
 
+pub(super) fn persist_stop(tx_file: &Path) -> std::io::Result<()> {
+    let mut record = read_tx_record_for_confirmation(tx_file)?;
+    if record.schema_version != 2 || !record.valid_schema() {
+        return Err(std::io::Error::other("安装事务不兼容"));
+    }
+    record.desired_running = Some(false);
+    write_tx_record(tx_file, &record)
+}
+
 pub struct VenvTransaction {
+    owner: Option<std::sync::Arc<std::sync::Mutex<super::Inner>>>,
     pub(super) record: VenvTxRecord,
     pub(super) tx_file: std::path::PathBuf,
     pub(super) committed_or_rolled_back: bool,
@@ -214,15 +249,23 @@ impl VenvTransaction {
         pin_path: &Path,
         python: &Path,
     ) -> std::io::Result<Self> {
-        Self::prepare_using(
-            active,
-            seq,
-            target_version,
-            pin_path,
-            python,
-            false,
-            |cmd| run_with_timeout(cmd, std::time::Duration::from_secs(180), "创建 venv"),
-        )
+        Self::prepare_using(active, seq, target_version, pin_path, None, |stage| {
+            create_venv(python, stage, false, |cmd| {
+                run_with_timeout(cmd, std::time::Duration::from_secs(180), "创建 venv")
+            })
+        })
+    }
+
+    pub(super) fn prepare_component_update(
+        active: &Path,
+        seq: u64,
+        version: &str,
+        pin: &Path,
+        state: &InstallState,
+    ) -> std::io::Result<Self> {
+        Self::prepare_using(active, seq, version, pin, Some(state), |stage| {
+            copy_tree(active, stage, &|| state.cancelled() || state.expired())
+        })
     }
 
     pub(super) fn prepare_with_python_cancellable<'a>(
@@ -251,15 +294,16 @@ impl VenvTransaction {
             seq,
             target_version,
             pin_path,
-            python,
-            external,
-            |cmd| {
-                state.run_cancellable_command(
-                    cmd,
-                    std::time::Duration::from_secs(180),
-                    "创建 venv",
-                    pid_file,
-                )
+            Some(state),
+            |stage| {
+                create_venv(python, stage, external, |cmd| {
+                    state.run_cancellable_command(
+                        cmd,
+                        std::time::Duration::from_secs(180),
+                        "创建 venv",
+                        pid_file,
+                    )
+                })
             },
         )?;
         Ok((tx, external.then_some(python)))
@@ -270,12 +314,11 @@ impl VenvTransaction {
         seq: u64,
         target_version: &str,
         pin_path: &Path,
-        python: &Path,
-        without_pip: bool,
-        run_command: F,
+        context: Option<&InstallState>,
+        prepare: F,
     ) -> std::io::Result<Self>
     where
-        F: FnOnce(std::process::Command) -> std::io::Result<std::process::Output>,
+        F: FnOnce(&Path) -> std::io::Result<()>,
     {
         let pending = pending_transactions(active)?;
         if !pending.is_empty() {
@@ -291,54 +334,80 @@ impl VenvTransaction {
         let staged = parent.join(format!(".venv.staging.{suffix}"));
         let backup = parent.join(format!(".venv.rollback.{suffix}"));
         let tx_file = parent.join(format!(".venv.transaction.{suffix}.json"));
-        let had_active = active.exists() && active.join("bin/python3").exists();
-
-        let mut cmd = crate::child_process::runtime(python);
-        cmd.args(["-m", "venv"]);
-        if without_pip {
-            cmd.arg("--without-pip");
+        let had_active = environment_exists(active)?;
+        let was_running = context.map(|state| state.was_running);
+        let platform_start =
+            had_active && context.is_some_and(|state| state.platform_start && !state.was_running);
+        if was_running == Some(true) && !had_active {
+            return Err(std::io::Error::other("运行中内核缺少环境，保留现场"));
         }
-        cmd.arg(&staged);
-        let prepared = run_command(cmd).and_then(|output| {
-            if output.status.success() {
-                Ok(())
-            } else {
-                Err(std::io::Error::other(format!(
-                    "创建 venv 失败: {}",
-                    String::from_utf8_lossy(&output.stderr).trim()
-                )))
-            }
-        });
-        if let Err(error) = prepared {
+        if environment_exists(&staged)? || environment_exists(&backup)? {
+            return Err(std::io::Error::other("本代暂存或备份已存在，保留现场"));
+        }
+        if let Err(error) = prepare(&staged) {
             let _ = std::fs::remove_dir_all(&staged);
             return Err(error);
         }
 
         let record = VenvTxRecord {
-            schema_version: 1,
+            schema_version: if context.is_some() { 2 } else { 1 },
             tx_id: suffix,
             phase: TxPhase::Prepared,
             active: active.to_path_buf(),
             staged: staged.clone(),
             backup: backup.clone(),
             had_active,
+            was_running,
+            desired_running: was_running.map(|running| running || !had_active || platform_start),
+            platform_start,
             target_version: target_version.to_string(),
             pin_path: pin_path.to_path_buf(),
             previous_pin: None,
             resolved_version: None,
         };
 
-        if let Err(error) = write_tx_record(&tx_file, &record) {
+        let mut tx = Self {
+            owner: context.map(|state| state.inner.clone()),
+            record,
+            tx_file,
+            committed_or_rolled_back: false,
+        };
+        if let Err(error) = tx.persist() {
             let _ = std::fs::remove_dir_all(&staged);
             return Err(error);
         }
         check_crash_point(CrashPoint::AfterPrepare);
+        Ok(tx)
+    }
 
-        Ok(Self {
-            record,
-            tx_file,
-            committed_or_rolled_back: false,
-        })
+    fn persist(&mut self) -> std::io::Result<()> {
+        let mut owner = self
+            .owner
+            .as_ref()
+            .map(|m| m.lock().unwrap_or_else(|e| e.into_inner()));
+        if owner
+            .as_ref()
+            .is_some_and(|state| state.cancelled || state.shutdown)
+        {
+            self.record.desired_running = Some(false);
+        }
+        write_tx_record(&self.tx_file, &self.record)?;
+        if let Some(state) = owner.as_mut() {
+            state.journal = Some(self.tx_file.clone());
+        }
+        Ok(())
+    }
+
+    fn remove_journal(&self) -> std::io::Result<()> {
+        let mut owner = self
+            .owner
+            .as_ref()
+            .map(|m| m.lock().unwrap_or_else(|e| e.into_inner()));
+        remove_file(&self.tx_file)?;
+        if let Some(state) = owner.as_mut() {
+            state.journal = None;
+        }
+        Ok(())
     }
 
     pub fn python(&self) -> std::path::PathBuf {
@@ -346,35 +415,40 @@ impl VenvTransaction {
     }
 
     pub fn activate(&mut self) -> std::io::Result<()> {
-        let parent = self.record.active.parent().ok_or_else(|| {
+        let active = self.record.active.clone();
+        let parent = active.parent().ok_or_else(|| {
             std::io::Error::new(std::io::ErrorKind::InvalidInput, "venv 缺少父目录")
         })?;
         relocate_console_script_shebangs(&self.record.staged, &self.record.active)?;
+        if environment_exists(&active)? != self.record.had_active
+            || environment_exists(&self.record.backup)?
+        {
+            return Err(std::io::Error::other("环境归属发生变化，拒绝切换"));
+        }
         if self.record.had_active {
-            std::fs::rename(&self.record.active, &self.record.backup)?;
+            std::fs::rename(&active, &self.record.backup)?;
             sync_dir(parent)?;
             self.record.phase = TxPhase::BackedUp;
-            write_tx_record(&self.tx_file, &self.record)?;
+            self.persist()?;
             check_crash_point(CrashPoint::AfterActiveRenamedToBackup);
-        } else {
-            remove_tree(&self.record.active)?;
         }
-        std::fs::rename(&self.record.staged, &self.record.active)?;
-        sync_dir(parent)?;
+        std::fs::rename(&self.record.staged, &active)?;
         self.record.phase = TxPhase::Activated;
-        write_tx_record(&self.tx_file, &self.record)?;
+        sync_dir(parent)?;
+        self.persist()?;
         check_crash_point(CrashPoint::AfterStagedActivated);
         Ok(())
     }
 
     pub fn rollback(&mut self) -> std::io::Result<()> {
-        let parent = self.record.active.parent().ok_or_else(|| {
+        let active = self.record.active.clone();
+        let parent = active.parent().ok_or_else(|| {
             std::io::Error::new(std::io::ErrorKind::InvalidInput, "venv 缺少父目录")
         })?;
         rollback_record(&self.record, parent)?;
         self.record.phase = TxPhase::RolledBack;
-        write_tx_record(&self.tx_file, &self.record)?;
-        remove_file(&self.tx_file)?;
+        self.persist()?;
+        self.remove_journal()?;
         sync_dir(parent)?;
         self.committed_or_rolled_back = true;
         Ok(())
@@ -387,15 +461,25 @@ impl VenvTransaction {
             Err(e) => return Err(e),
         };
         self.record.phase = TxPhase::HealthChecked;
-        write_tx_record(&self.tx_file, &self.record)?;
+        self.persist()?;
         check_crash_point(CrashPoint::AfterHealthChecked);
         Ok(())
     }
 
     pub fn commit(&mut self, pin_content: Option<&str>) -> std::io::Result<()> {
-        let parent = self.record.active.parent().ok_or_else(|| {
+        let active = self.record.active.clone();
+        let parent = active.parent().ok_or_else(|| {
             std::io::Error::new(std::io::ErrorKind::InvalidInput, "venv 缺少父目录")
         })?;
+        let owner = self
+            .owner
+            .as_ref()
+            .map(|m| m.lock().unwrap_or_else(|e| e.into_inner()));
+        if owner.as_ref().is_some_and(|state| {
+            state.cancelled || state.shutdown || state.recovery_error.is_some()
+        }) {
+            return Err(std::io::Error::other("安装已停止，拒绝提交"));
+        }
         let previous_record = self.record.clone();
         self.record.phase = TxPhase::Committed;
         if let Err(write_error) = write_tx_record(&self.tx_file, &self.record) {
@@ -418,6 +502,7 @@ impl VenvTransaction {
             }
             return Err(write_error);
         }
+        drop(owner);
         if let Some(content) = pin_content {
             atomic_write_0600(&self.record.pin_path.to_string_lossy(), content).map_err(
                 |error| {
@@ -457,7 +542,7 @@ impl VenvTransaction {
             )
         })?;
         check_crash_point(CrashPoint::AfterCommit);
-        remove_file(&self.tx_file).map_err(|error| {
+        self.remove_journal().map_err(|error| {
             std::io::Error::new(
                 error.kind(),
                 format!("清理事务记录 {} 失败: {error}", self.tx_file.display()),
@@ -488,25 +573,38 @@ pub(super) fn remove_file(path: &Path) -> std::io::Result<()> {
     }
 }
 
+fn environment_exists(path: &Path) -> std::io::Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => Ok(true),
+        Ok(_) => Err(std::io::Error::other("环境不是普通目录，保留现场")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 pub(super) fn rollback_record(record: &VenvTxRecord, parent: &Path) -> std::io::Result<()> {
     if record.phase == TxPhase::Committed {
         return Err(std::io::Error::other("已提交事务只能完成恢复清理,不得回滚"));
     }
-    if record.had_active
-        && !record.backup.exists()
-        && (record.phase != TxPhase::Prepared || !record.active.join("bin/python3").exists())
-    {
-        return Err(std::io::Error::other("旧环境备份缺失,无法确认活动环境归属"));
+    let active = environment_exists(&record.active)?;
+    let backup = environment_exists(&record.backup)?;
+    environment_exists(&record.staged)?;
+    if record.phase == TxPhase::Prepared {
+        if (active && backup) || (active || backup) != record.had_active {
+            return Err(std::io::Error::other("Prepared 事务环境归属不明，保留现场"));
+        }
+    } else if backup != record.had_active {
+        return Err(std::io::Error::other(
+            "旧环境备份缺失或归属不明,无法确认活动环境归属",
+        ));
     }
     remove_tree(&record.staged)?;
     // The retained pin and the existence of an active venv are independent.
     restore_previous_pin(record)?;
-    if record.had_active {
-        if record.backup.exists() {
-            remove_tree(&record.active)?;
-            std::fs::rename(&record.backup, &record.active)?;
-        }
-    } else {
+    if backup {
+        remove_tree(&record.active)?;
+        std::fs::rename(&record.backup, &record.active)?;
+    } else if !record.had_active && record.phase != TxPhase::Prepared {
         remove_tree(&record.active)?;
     }
     sync_dir(parent)?;
@@ -529,6 +627,7 @@ pub(super) fn restore_previous_pin(record: &VenvTxRecord) -> std::io::Result<()>
 #[derive(Debug, Default)]
 pub struct RecoveryReport {
     pub recovered: usize,
+    pub desired_running: Option<bool>,
     pub pending: Vec<String>,
 }
 
@@ -597,7 +696,7 @@ pub fn recover_pending_transactions(
         });
         match parsed {
             Ok(record)
-                if record.schema_version == 1
+                if record.valid_schema()
                     && !record.tx_id.is_empty()
                     && record
                         .tx_id
@@ -634,27 +733,25 @@ pub fn recover_pending_transactions(
     for record in &records {
         let tx_path = record_tx_path(record, parent);
         let result = (|| -> std::io::Result<()> {
+            let active = environment_exists(&record.active)?;
+            let backup = environment_exists(&record.backup)?;
+            environment_exists(&record.staged)?;
+            if !record.had_active && backup || record.phase == TxPhase::Committed && !active {
+                return Err(std::io::Error::other("安装事务与现存环境不一致，保留现场"));
+            }
+            report.desired_running = record.desired_running.map(|desired| {
+                desired && (record.phase == TxPhase::Committed || record.was_running == Some(true))
+            });
+            if report.desired_running == Some(false)
+                && matches!(
+                    record.phase,
+                    TxPhase::Committed | TxPhase::Prepared | TxPhase::RolledBack
+                )
+            {
+                stop_before_recovery(stop_kernel)?;
+            }
             match record.phase {
-                TxPhase::Prepared => {
-                    if !record.had_active
-                        && !record.staged.try_exists()?
-                        && record.active.try_exists()?
-                    {
-                        return Err(std::io::Error::other(
-                            "Prepared 事务活动环境归属不明，保留现场",
-                        ));
-                    }
-                    if record.had_active && !record.active.exists() && !record.backup.exists() {
-                        return Err(std::io::Error::other("旧环境与备份均缺失"));
-                    }
-                    remove_tree(&record.staged)?;
-                    if record.had_active && !record.active.exists() && record.backup.exists() {
-                        std::fs::rename(&record.backup, &record.active)?;
-                    }
-                    if record.backup.exists() {
-                        return Err(std::io::Error::other("Prepared 事务仍有未确定归属的备份"));
-                    }
-                }
+                TxPhase::Prepared => rollback_record(record, parent)?,
                 TxPhase::BackedUp | TxPhase::Activated | TxPhase::HealthChecked => {
                     stop_before_recovery(stop_kernel)?;
                     rollback_record(record, parent)?;
@@ -669,11 +766,18 @@ pub fn recover_pending_transactions(
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .unwrap_or_else(|| record.target_version.trim());
-                    let pin_now = std::fs::read_to_string(&record.pin_path).unwrap_or_default();
-                    if target.is_empty() && pin_now.trim().is_empty() {
-                        return Err(std::io::Error::other("无法重建已提交事务的版本钉"));
-                    }
-                    if !target.is_empty() && pin_now.trim() != target {
+                    let pin_now = match std::fs::read_to_string(&record.pin_path) {
+                        Ok(content) => content,
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+                        Err(e) => return Err(e),
+                    };
+                    let target = crate::version::exact_version(if target.is_empty() {
+                        pin_now.trim()
+                    } else {
+                        target
+                    })
+                    .ok_or_else(|| std::io::Error::other("无法重建已提交事务的版本钉"))?;
+                    if pin_now.trim() != target {
                         atomic_write_0600(
                             &record.pin_path.to_string_lossy(),
                             &format!("{target}\n"),
@@ -683,13 +787,12 @@ pub fn recover_pending_transactions(
                     remove_tree(&record.backup)?;
                 }
                 TxPhase::RolledBack => {
-                    if record.had_active && !record.active.join("bin/python3").exists() {
-                        return Err(std::io::Error::other("已回滚事务的活动环境不可用"));
+                    if environment_exists(&record.active)? != record.had_active
+                        || environment_exists(&record.backup)?
+                    {
+                        return Err(std::io::Error::other("已回滚事务的环境归属不明，保留现场"));
                     }
                     remove_tree(&record.staged)?;
-                    if record.backup.exists() {
-                        return Err(std::io::Error::other("已回滚事务仍有备份,保留待检查"));
-                    }
                 }
             }
             sync_dir(parent)?;
@@ -711,12 +814,18 @@ pub fn recover_pending_transactions(
             let entry = entry?;
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if name.starts_with(".venv.staging.") || name.starts_with(".venv.rollback.") {
-                if let Err(e) = remove_tree(&entry.path()) {
-                    report
-                        .pending
-                        .push(format!("{}: {e}", entry.path().display()));
-                }
+            let cleanup = if name.starts_with(".venv.rollback.") {
+                std::fs::remove_dir(entry.path())
+            } else if name.starts_with(".venv.staging.") {
+                remove_tree(&entry.path())
+            } else {
+                continue;
+            };
+            if let Err(e) = cleanup {
+                report.pending.push(format!(
+                    "{}: 残留环境需人工核对: {e}",
+                    entry.path().display()
+                ));
             }
         }
         if let Some(var_dir) = pin_path.parent().filter(|p| p.exists()) {
@@ -744,21 +853,84 @@ pub fn recover_pending_transactions(
     Ok(report)
 }
 
-#[cfg(test)]
-pub(super) fn copy_tree(source: &Path, destination: &Path) -> std::io::Result<()> {
+fn create_venv(
+    python: &Path,
+    stage: &Path,
+    external_pip: bool,
+    run: impl FnOnce(std::process::Command) -> std::io::Result<std::process::Output>,
+) -> std::io::Result<()> {
+    let mut cmd = crate::child_process::runtime(python);
+    cmd.args(["-m", "venv"]);
+    if external_pip {
+        cmd.arg("--without-pip");
+    }
+    cmd.arg(stage);
+    let output = run(cmd)?;
+    if !output.status.success() {
+        return Err(std::io::Error::other(format!(
+            "创建 venv 失败: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(())
+}
+
+pub(super) fn copy_tree(
+    source: &Path,
+    destination: &Path,
+    cancelled: &dyn Fn() -> bool,
+) -> std::io::Result<()> {
+    copy_entry(source, destination, cancelled, 0)
+}
+
+fn copy_entry(
+    source: &Path,
+    destination: &Path,
+    cancelled: &dyn Fn() -> bool,
+    depth: usize,
+) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    if depth > 64 {
+        return Err(std::io::Error::other("组件暂存源目录层级超过限制"));
+    }
+    if cancelled() {
+        return Err(std::io::Error::other("已取消组件暂存"));
+    }
     let metadata = std::fs::symlink_metadata(source)?;
     let ft = metadata.file_type();
     if ft.is_symlink() {
         return std::os::unix::fs::symlink(std::fs::read_link(source)?, destination);
     }
     if ft.is_dir() {
-        std::fs::create_dir(destination)?;
+        std::fs::DirBuilder::new().mode(0o700).create(destination)?;
         for entry in std::fs::read_dir(source)? {
             let entry = entry?;
-            copy_tree(&entry.path(), &destination.join(entry.file_name()))?;
+            if entry.file_name() == "__pycache__" && entry.file_type()?.is_dir() {
+                continue;
+            }
+            copy_entry(
+                &entry.path(),
+                &destination.join(entry.file_name()),
+                cancelled,
+                depth + 1,
+            )?;
         }
     } else if ft.is_file() {
-        std::fs::copy(source, destination)?;
+        let mut input = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(source)?;
+        if !input.metadata()?.is_file() {
+            return Err(std::io::Error::other("组件暂存源类型变化"));
+        }
+        let mut output = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(destination)?;
+        if std::io::copy(&mut input, &mut output)? != metadata.len() {
+            return Err(std::io::Error::other("组件暂存期间文件大小变化"));
+        }
     } else {
         // FIFO / socket / 设备节点绝不能走 std::fs::copy:
         // 打开 FIFO 会阻塞到有写端为止,一次 venv 里出现 FIFO 就能让安装线程永久挂死,

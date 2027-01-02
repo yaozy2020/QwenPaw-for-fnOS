@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from "vue";
+import { computed } from "vue";
 import LogLines from "./LogLines.vue";
 import { logSourceFileName, matchesLogFilter, type LogLevelFilter, type LogSource } from "../logPanel";
 import { usePanel } from "../panelContext";
@@ -17,33 +17,8 @@ const levelSpecs: { value: LogLevelFilter; labelKey: MessageKey }[] = [
   { value: "warn", labelKey: "logs.level.warn" },
   { value: "error", labelKey: "logs.level.error" },
 ];
-const queryInput = ref(view.query);
-let queryTimer: ReturnType<typeof setTimeout> | null = null;
-watch(queryInput, next => {
-  if (queryTimer !== null) clearTimeout(queryTimer);
-  if (!next.trim()) {
-    view.query = "";
-    queryTimer = null;
-    return;
-  }
-  queryTimer = setTimeout(() => {
-    view.query = next;
-    queryTimer = null;
-  }, 120);
-});
-onUnmounted(() => {
-  if (queryTimer !== null) {
-    clearTimeout(queryTimer);
-    queryTimer = null;
-  }
-});
 function resetFilter() {
-  if (queryTimer !== null) {
-    clearTimeout(queryTimer);
-    queryTimer = null;
-  }
   view.level = "all";
-  queryInput.value = "";
   view.query = "";
 }
 const normalizedQuery = computed(() => view.query.trim().toLowerCase());
@@ -111,8 +86,8 @@ const emptyText = computed(() => {
           </div>
           <div class="log-search-wrap">
             <label for="logSearchInput" class="log-search-label">{{ t('logs.keywordLabel') }}</label>
-            <input id="logSearchInput" type="search" name="log-query" class="log-search-input" v-model="queryInput" :placeholder="t('logs.keywordPlaceholder')" autocomplete="off" autocorrect="off" autocapitalize="none" :spellcheck="false" />
-            <button v-if="filtering || queryInput.trim()" type="button" class="btn-outline btn-xs" id="clearLogFilterBtn" @click="resetFilter">{{ t('logs.resetFilter') }}</button>
+            <input id="logSearchInput" type="search" name="log-query" class="log-search-input" v-model="view.query" :placeholder="t('logs.keywordPlaceholder')" autocomplete="off" autocorrect="off" autocapitalize="none" :spellcheck="false" />
+            <button v-if="filtering" type="button" class="btn-outline btn-xs" id="clearLogFilterBtn" @click="resetFilter">{{ t('logs.resetFilter') }}</button>
           </div>
           <span v-if="filtering" id="logFilterCount" class="card-note" aria-live="polite">{{ t('logs.showingCount', { visible: visibleLines.length, total: view.lines.length }) }}</span>
         </search>

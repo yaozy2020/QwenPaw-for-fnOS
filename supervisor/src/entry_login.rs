@@ -118,7 +118,22 @@ pub async fn send(
         .map_err(|_| StatusCode::BAD_GATEWAY)
 }
 
-const HISTORICAL_ENTRY_SETS: [[&str; 3]; 6] = [
+const HISTORICAL_ENTRY_SETS: [[&str; 3]; 9] = [
+    [
+        "d8d710885d84d0f1ed2361285e9ef280c206f72923fd5e338ef2469d378d72f1",
+        "7abdfa4401e91c9c71c86210e7ac097c70f4b7e3e849c1ab888a00edbbe924b6",
+        "489b2445d8d5478beced6b3d044ee86095c7d0386ea808b5d8bf417c040587c5",
+    ],
+    [
+        "5ed9d389b6188228e5b7f2ed4d35cd695160a626a3c52dddc47c607ef5ab0ca8",
+        "d8d3d1e3d81805e75b4adfd2fbc619429b95fc33679d0225d5b5d2885c603fbc",
+        "dfda165a95465b7eafaf2812474c58e1ce83f4791f6e2d040e935770642801e3",
+    ],
+    [
+        "5ed9d389b6188228e5b7f2ed4d35cd695160a626a3c52dddc47c607ef5ab0ca8",
+        "d8d3d1e3d81805e75b4adfd2fbc619429b95fc33679d0225d5b5d2885c603fbc",
+        "b3200febdfa5ba1140afc9bcba4f52c8c221b6bee838b912772e336bbffdcce7",
+    ],
     [
         "d8d710885d84d0f1ed2361285e9ef280c206f72923fd5e338ef2469d378d72f1",
         "b4f0cd75786a5abeb36597d524b939545f95a81c6bce9f45b523fd6f77bde164",
@@ -165,17 +180,24 @@ fn historical_entry_set(digests: &[String; 3]) -> bool {
     })
 }
 
+pub(crate) fn check_required(record: &Path, venv: &Path) -> Result<(), String> {
+    if selected(record).map_err(|e| format!("无法确认入口鉴权状态: {e}"))? && !compatible(venv)
+    {
+        return Err("当前内核不支持已迁移的入口鉴权，请修复适配版本后重试".into());
+    }
+    Ok(())
+}
+
 pub fn compatible(venv: &Path) -> bool {
-    let Ok(dirs) = std::fs::read_dir(venv.join("lib")) else {
+    let Ok(package) = crate::install::base_path_patch::python_package(venv) else {
         return false;
     };
-    let mut apps = dirs
-        .flatten()
-        .filter(|d| d.file_name().to_string_lossy().starts_with("python3."))
-        .map(|d| d.path().join("site-packages/qwenpaw/app"))
-        .filter(|d| d.is_dir());
-    let Some(app) = apps.next() else { return false };
-    if apps.next().is_some() {
+    compatible_package(&package)
+}
+
+pub(crate) fn compatible_package(package: &Path) -> bool {
+    let app = package.join("app");
+    if !app.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
         return false;
     }
     let versions = [
@@ -202,7 +224,9 @@ pub fn compatible(venv: &Path) -> bool {
             include_bytes!("../../patches/qwenpaw-2.3.1-base-path/payload/app/_app.py").as_slice(),
         ],
     ];
-    let files = ["fnos_entry.py", "auth.py", "_app.py"].map(|name| std::fs::read(app.join(name)));
+    let files = ["fnos_entry.py", "auth.py", "_app.py"].map(|name| {
+        crate::install::base_path_patch::read_regular(&app.join(name), 2 * 1024 * 1024)
+    });
     if versions.iter().any(|expected| {
         files.iter().zip(expected).all(|(actual, bytes)| {
             actual
@@ -228,77 +252,59 @@ struct Record {
     owner: String,
 }
 
-pub async fn migrate(
-    kernel: &KernelManager,
-    token: String,
-) -> Result<(), (StatusCode, &'static str)> {
-    let record = kernel.entry_record();
-    match selected(&record) {
-        Ok(true) => {
-            return Err((StatusCode::CONFLICT, "已选择入口登录；不会覆盖迁移记录"));
-        }
-        Ok(false) => {}
-        Err(_) => {
-            return Err((StatusCode::INTERNAL_SERVER_ERROR, "无法确认迁移记录状态"));
-        }
+pub async fn bind_after_login(
+    core: &crate::management::ManagementCore,
+    body: &[u8],
+) -> Result<(), &'static str> {
+    #[derive(serde::Deserialize)]
+    struct LoginResponse {
+        token: String,
     }
-    let owner = prove_owner(kernel, token).await?;
-    let data = serde_json::to_string(&owner)
-        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "记录编码失败"))?;
-    crate::install::atomic_write_0600(
-        record
-            .to_str()
-            .ok_or((StatusCode::INTERNAL_SERVER_ERROR, "迁移记录路径无效"))?,
-        &data,
-    )
-    .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "迁移记录保存失败"))
+    let LoginResponse { token } = serde_json::from_slice(body).map_err(|_| "登录响应无效")?;
+    if token.is_empty() || token.len() > 4096 || !token.is_ascii() {
+        return Err("无效的原生会话");
+    }
+    let _operation = core.begin_operation().map_err(|_| "管理服务忙或正在恢复")?;
+    let kernel = &core.kernel;
+    let record = kernel.entry_record();
+    if selected(&record).map_err(|_| "无法确认入口绑定状态")? {
+        return Ok(());
+    }
+    if !kernel.supports_native_proxy() {
+        return Err("内核私有通道不可用");
+    }
+    let owner = tokio::time::timeout(Duration::from_secs(4), prove_owner(kernel, &token))
+        .await
+        .map_err(|_| "账号校验超时")??;
+    let data = serde_json::to_string(&owner).map_err(|_| "绑定记录编码失败")?;
+    crate::install::atomic_write_0600(record.to_str().ok_or("绑定记录路径无效")?, &data)
+        .map_err(|_| "绑定记录保存失败")
 }
 
-type LoginError = (StatusCode, &'static str);
-
-async fn prove_owner(kernel: &KernelManager, token: String) -> Result<Record, LoginError> {
-    if token.is_empty() || token.len() > 4096 || !token.is_ascii() {
-        return Err((
-            StatusCode::UNAUTHORIZED,
-            "请先从飞牛桌面用原 QwenPaw 账号登录一次",
-        ));
-    }
+async fn prove_owner(kernel: &KernelManager, token: &str) -> Result<Record, &'static str> {
     let path = format!("{}/api/auth/verify", kernel.base_path());
     let req = Request::post(path)
         .header("x-fnos-entry-command", "prove")
         .header("authorization", format!("Bearer {token}"))
         .body(Body::empty())
-        .map_err(|_| (StatusCode::BAD_REQUEST, "无效的旧会话"))?;
-    tokio::time::timeout(Duration::from_secs(4), async {
-        let resp = send(kernel, req).await.map_err(|_| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "尚无可用的迁移版内核，请先安装匹配的内核适配并启动服务",
-            )
-        })?;
-        if resp.status() != StatusCode::OK {
-            return Err((
-                StatusCode::UNAUTHORIZED,
-                "旧账号归属无法确认；请重新登录原账号",
-            ));
-        }
-        let body = axum::body::to_bytes(Body::new(resp.into_body()), 2048)
-            .await
-            .map_err(|_| (StatusCode::BAD_GATEWAY, "内核返回无效"))?;
-        let r: Record = serde_json::from_slice(&body)
-            .map_err(|_| (StatusCode::BAD_GATEWAY, "内核不支持迁移协议"))?;
-        if r.v != 1
-            || r.instance != "default"
-            || r.owner.trim().is_empty()
-            || r.owner.len() > 256
-            || r.owner.chars().any(char::is_control)
-        {
-            return Err((StatusCode::BAD_GATEWAY, "内核身份无效"));
-        }
-        Ok(r)
-    })
-    .await
-    .map_err(|_| (StatusCode::GATEWAY_TIMEOUT, "旧账号校验超时"))?
+        .map_err(|_| "无效的原生会话")?;
+    let resp = send(kernel, req).await.map_err(|_| "内核私有通道不可用")?;
+    if resp.status() != StatusCode::OK {
+        return Err("账号归属无法确认");
+    }
+    let body = axum::body::to_bytes(Body::new(resp.into_body()), 2048)
+        .await
+        .map_err(|_| "内核返回无效")?;
+    let r: Record = serde_json::from_slice(&body).map_err(|_| "内核身份格式无效")?;
+    if r.v != 1
+        || r.instance != "default"
+        || r.owner.trim().is_empty()
+        || r.owner.len() > 256
+        || r.owner.chars().any(char::is_control)
+    {
+        return Err("内核身份无效");
+    }
+    Ok(r)
 }
 
 #[cfg(test)]
@@ -336,9 +342,21 @@ mod tests {
         std::fs::create_dir_all(&app).unwrap();
         let patches = Path::new(env!("CARGO_MANIFEST_DIR")).join("../patches");
         let payload = patches.join("qwenpaw-2.3.0.post1-base-path/payload/app");
-        for name in ["fnos_entry.py", "_app.py"] {
+        for name in ["fnos_entry.py", "auth.py"] {
             std::fs::copy(payload.join(name), app.join(name)).unwrap();
         }
+        let mut old_app = std::fs::read_to_string(payload.join("_app.py")).unwrap();
+        let start = old_app.find("async def get_version(").unwrap();
+        let end = old_app
+            .find("\n\n\n@app.get(\"/api/doctor/runtime\")")
+            .unwrap();
+        old_app.replace_range(start..end, "def get_version():\n    \"\"\"Return the current application version (public-safe payload).\"\"\"\n    return {\n        \"version\": __version__,\n    }");
+        assert_eq!(
+            sha256_hex(old_app.as_bytes()),
+            "489b2445d8d5478beced6b3d044ee86095c7d0386ea808b5d8bf417c040587c5"
+        );
+        std::fs::write(app.join("_app.py"), &old_app).unwrap();
+        assert!(compatible(&dir.0), "pre-readiness 2.3.0.post1");
         let mut previous = std::fs::read_to_string(payload.join("auth.py")).unwrap();
         let start = previous.find("# These Console routes serve only").unwrap();
         let end = start + previous[start..].find("# ---------------------------------------------------------------------------\n# Helpers").unwrap();

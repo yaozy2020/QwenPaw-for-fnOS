@@ -26,7 +26,7 @@ const sortHint = computed(() => v.list.every(item => item.published_at) ? t('dep
     </div>
     <div class="card-body version-picker">
       <div class="info-row"><span class="info-label">{{ t('deploy.currentKernelVersion') }}</span><strong id="valVersion">{{ status.version }}</strong></div>
-      <div id="kernelInstallTip" class="notice notice-info" :hidden="status.data?.installed !== false">
+      <div id="kernelInstallTip" class="notice notice-info" :hidden="!status.needsInstaller">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10"/></svg>
         <span>{{ t('deploy.uninstalledTip') }}</span>
       </div>
@@ -40,8 +40,9 @@ const sortHint = computed(() => v.list.every(item => item.published_at) ? t('dep
       <div class="row-inline"><input type="checkbox" id="preinstallBackup" v-model="v.backup"><label for="preinstallBackup" class="field-label">{{ t('deploy.backupBeforeInstall') }}</label></div>
       <div id="downgradeWarnBar" class="notice notice-danger notice-sm" :hidden="!status.reachable || !v.selected || actionKind !== 'downgrade'">{{ t('deploy.downgradeWarn') }}</div>
     </div>
+    <p v-if="panel.service.view.uninstallError" id="uninstallActionError" class="notice notice-danger" role="alert">{{ panel.service.view.uninstallError }}</p>
     <div class="card-actions">
-      <button type="button" class="btn-sm" id="btnUpgradeAction" :class="v.selected && actionKind === 'downgrade' ? 'btn-danger' : 'btn-primary'" :disabled="!v.fresh || !v.selected || !status.reachable || (status.data?.installed && !v.current) || !!status.recovery || mirror.saving" :title="status.recovery || (!status.reachable ? t('deploy.unreachableTitle') : '')" @click="panel.checkOrUpgrade()">{{ actionLabel }}</button>
+      <button type="button" class="btn-sm" id="btnUpgradeAction" :class="v.selected && actionKind === 'downgrade' ? 'btn-danger' : 'btn-primary'" :disabled="status.busyInstall || !v.fresh || !v.selected || !status.reachable || (status.data?.installed && !v.current) || !!status.recovery || mirror.saving" :title="status.recovery || (!status.reachable ? t('deploy.unreachableTitle') : '')" @click="panel.checkOrUpgrade()">{{ actionLabel }}</button>
       <button type="button" class="btn-danger-ghost btn-sm" id="btnUninstallKernel" :disabled="!v.current || !!panel.service.view.pending" :hidden="!status.data?.installed || !status.reachable || !!status.recovery" @click="panel.service.uninstall()">{{ t('deploy.uninstallKernel') }}</button>
     </div>
   </section>

@@ -412,9 +412,9 @@ const WRITE_ROUTES: &[&str] = &[
     "kernel/admin-password",
     "port",
     "web-proxy/port",
-    "entry-login/migrate",
     "settings",
     "mirror",
+    "console-addon",
 ];
 const READ_ROUTES: &[&str] = &[
     "authorized-dirs/available",
@@ -425,6 +425,7 @@ const READ_ROUTES: &[&str] = &[
     "logs",
     "web-proxy/port",
     "mirror",
+    "console-addon",
     "kernel/install-status",
     "kernel/install-log",
     "kernel/versions",
@@ -629,6 +630,148 @@ async fn gateway_forwards_port_check_query_with_admin_gate_and_no_side_effects()
             .join("settings-transaction.json")
             .exists());
     }
+}
+
+#[tokio::test]
+async fn console_addon_requires_admin_csrf_and_rejects_legacy_uploads() {
+    let (_dir, state, router) = fixture("gateway-addon");
+    let path = format!("{PREFIX}/api/console-addon");
+    let send = |method: &str, headers, body: String| {
+        router
+            .clone()
+            .oneshot(request(method, &path, headers, body, Some(peer())))
+    };
+    let get = send("GET", admin_headers(), String::new()).await.unwrap();
+    assert_eq!(get.status(), StatusCode::OK);
+    let data: serde_json::Value =
+        serde_json::from_slice(&to_bytes(get.into_body(), 4096).await.unwrap()).unwrap();
+    assert_eq!(data["selection"], "official");
+    assert_eq!(data["revision"], "0");
+    let (mut headers, token) = csrf_headers(&state, false);
+    let change = json!({"selection":"official", "revision":"0"}).to_string();
+    let large = serde_json::json!({"action":"install", "revision":"0", "sha256":"0".repeat(64), "payload":"x".repeat(90_000)}).to_string();
+    assert_eq!(
+        send("POST", headers.clone(), change.clone())
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    headers.insert("x-csrf-token", HeaderValue::from_str(&token).unwrap());
+    let mut guest = headers.clone();
+    guest.insert("x-trim-isadmin", HeaderValue::from_static("false"));
+    assert_eq!(
+        send("POST", guest, change.clone()).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    let ordinary = request(
+        "POST",
+        &format!("{PREFIX}/api/mirror"),
+        headers.clone(),
+        large.clone(),
+        Some(peer()),
+    );
+    assert_eq!(
+        router.clone().oneshot(ordinary).await.unwrap().status(),
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    assert_eq!(
+        send("POST", headers.clone(), large).await.unwrap().status(),
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    for invalid in [
+        json!({"revision":"0", "action":"install", "payload":"abc"}),
+        json!({"revision":"0", "selection":"official", "payload":"abc"}),
+        json!({"revision":"0", "selection":"other"}),
+        json!({"revision":"0", "selection":"dsh-web"}),
+    ] {
+        assert_eq!(
+            send("POST", headers.clone(), invalid.to_string())
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let _operation = state.core.begin_operation().unwrap();
+    assert_eq!(
+        send("POST", headers, change).await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    assert!(!Path::new(&state.var_dir)
+        .join("console-addon.json")
+        .exists());
+}
+
+#[tokio::test]
+async fn console_addon_gateway_changes_only_the_next_kernel() {
+    use crate::api::test_support::{install_python, KernelGuard};
+    let (dir, state, router) = fixture("gateway-frontend");
+    let _guard = KernelGuard(state.kernel.clone());
+    let (mut headers, token) = csrf_headers(&state, false);
+    headers.insert("x-csrf-token", HeaderValue::from_str(&token).unwrap());
+    let send = |selection: &str, revision: &str| {
+        let body = json!({"selection":selection,"revision":revision});
+        router.clone().oneshot(request(
+            "POST",
+            &format!("{PREFIX}/api/console-addon"),
+            headers.clone(),
+            body.to_string(),
+            Some(peer()),
+        ))
+    };
+    crate::console_addon::test_install(&dir.0);
+    let official = crate::install::base_path_patch::official::test_bundle(&dir.0);
+    install_python(
+        &dir,
+        &state,
+        r#"import os, time
+assert os.environ['QWENPAW_BASE_PATH'] == '/app/qwenpaw/web'
+static = pathlib.Path(os.environ['QWENPAW_CONSOLE_STATIC_DIR'])
+assert static == root / 'www/dsh-web' or (static.parent == root / 'var/official-console/2.3.1.post1' and len(static.name) == 64)
+(root / 'pending').write_bytes((static / 'index.html').read_bytes())
+(root / 'pending').rename(root / 'served')
+time.sleep(30)
+"#,
+    );
+    let mut revision = "0".to_string();
+    for next in ["dsh-web", "official"] {
+        let response = send(next, &revision).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let status: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(status["next"], next);
+        assert_eq!(status["selection"], next);
+        assert!(status.get("payload").is_none());
+        assert_eq!(
+            send(next, &revision).await.unwrap().status(),
+            StatusCode::CONFLICT
+        );
+        revision = status["revision"].as_str().unwrap().to_owned();
+        if next == "official" {
+            assert_eq!(status["current"], "dsh-web");
+            assert_eq!(status["pending_restart"], true);
+            state.kernel.stop_verified_sync().unwrap();
+            fs::remove_file(dir.0.join("served")).unwrap();
+        } else {
+            assert_eq!(status["current"], "stopped");
+            assert_eq!(status["pending_restart"], false);
+        }
+        state.kernel.spawn().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !dir.0.join("served").exists() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let expected = if next == "official" {
+            b"official".to_vec()
+        } else {
+            fs::read(dir.0.join("www/dsh-web/index.html")).unwrap()
+        };
+        assert_eq!(fs::read(dir.0.join("served")).unwrap(), expected);
+        assert!(!dir.0.join("var/console-addon-live").exists());
+    }
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(official, fs::Permissions::from_mode(0o700)).unwrap();
 }
 
 #[tokio::test]
@@ -1714,9 +1857,12 @@ async fn capture_web_upstream(
             "text/html; charset=utf-8",
         );
     }
-    if uri == "/app/qwenpaw/web/" {
+    if matches!(
+        uri.as_str(),
+        "/app/qwenpaw/web/" | "/app/qwenpaw/web/login" | "/app/qwenpaw/web/chat/fixture"
+    ) {
         return upstream_sample(
-            br#"<base href="/app/qwenpaw/web/"><script>window.__qpBase = "/app/qwenpaw/web";</script>"#,
+            br#"<head><base href="/app/qwenpaw/web/"><script>window.__qpBase = "/app/qwenpaw/web";</script><script type="module" src="./assets/native.js"></script></head>"#,
             "text/html; charset=utf-8",
         );
     }
@@ -3671,6 +3817,10 @@ async fn mounted_legacy_pawapp_session_cleanup_is_scoped_to_known_kernels() {
     for (version, supported) in [
         ("2.3.0", true),
         ("2.2.2.post1", true),
+        ("Version: 2.3.0\n", true),
+        ("version: 2.2.2.post1\n", true),
+        ("Version: 2.3.1\n", false),
+        ("Version:: 2.3.0", false),
         ("2.3.0.post1", false),
         ("2.3.1", false),
         ("unknown", false),
@@ -3881,7 +4031,7 @@ fn kernel_health_requires_a_successful_version_response_for_the_installed_versio
     for (label, response, expected) in [
         (
             "matching",
-            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"version\":\"2.3.0\"}",
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"version\":\"2.3.0\",\"fnos_core_ready\":true}",
             true,
         ),
         (
@@ -4104,7 +4254,7 @@ fn kernel_health_accepts_service_ready_within_the_supplied_timeout() {
                     let response = if started.elapsed() < ready_after {
                         "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n{}"
                     } else {
-                        "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"version\":\"2.3.0\"}"
+                        "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"version\":\"2.3.0\",\"fnos_core_ready\":true}"
                     };
                     let _ = stream.write_all(response.as_bytes());
                 }
@@ -4773,7 +4923,7 @@ fn assert_web_proxy_startup(
 }
 
 #[tokio::test]
-async fn patched_runtime_uses_native_base_path_without_string_rewriting() {
+async fn patched_runtime_seeds_console_language_without_rewriting_native_paths() {
     let (_dir, app, _) = fixture("native-base-path-proxy");
     let venv = Path::new(&app.home_dir).join("venv");
     fs::create_dir_all(&venv).unwrap();
@@ -4782,34 +4932,37 @@ async fn patched_runtime_uses_native_base_path_without_string_rewriting() {
     let state = root_proxy_state(app);
 
     for mounted in [false, true] {
-        let html = if mounted {
-            web_proxy::forward(
-                &state,
-                request(
-                    "GET",
-                    "/app/qwenpaw/web/",
-                    HeaderMap::new(),
-                    Body::empty(),
-                    None,
-                ),
-                "/",
-                false,
-            )
-            .await
-        } else {
-            web_proxy::forward_root(
-                &state,
-                request("GET", "/", HeaderMap::new(), Body::empty(), None),
-                "/",
-            )
-            .await
-        };
-        assert_eq!(html.status(), StatusCode::OK);
-        assert_eq!(
-            &to_bytes(html.into_body(), 128 * 1024).await.unwrap()[..],
-            br#"<base href="/app/qwenpaw/web/"><script>window.__qpBase = "/app/qwenpaw/web";</script>"#
-        );
-        assert_eq!(captured.recv().await.unwrap().uri, "/app/qwenpaw/web/");
+        for route in ["/", "/login", "/chat/fixture"] {
+            let uri = format!("/app/qwenpaw/web{route}");
+            let path = if mounted { route } else { &uri };
+            let mut headers = HeaderMap::new();
+            headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
+            headers.insert(header::RANGE, HeaderValue::from_static("bytes=0-9"));
+            let req = request("GET", &uri, headers, Body::empty(), None);
+            let response = if mounted {
+                web_proxy::forward(&state, req, path, false).await
+            } else {
+                web_proxy::forward_root(&state, req, path).await
+            };
+            assert_eq!(response.status(), StatusCode::OK);
+            let sent = captured.recv().await.unwrap();
+            assert_eq!(sent.uri, uri);
+            assert_eq!(sent.headers[header::ACCEPT_ENCODING], "identity");
+            assert!(!sent.headers.contains_key(header::RANGE));
+            assert!(!response.headers().contains_key(header::ETAG));
+            let bytes = to_bytes(response.into_body(), 128 * 1024).await.unwrap();
+            let html = std::str::from_utf8(&bytes).unwrap();
+            assert_eq!(
+                html.matches("localStorage.setItem('language','zh')")
+                    .count(),
+                1
+            );
+            assert!(html.starts_with(r#"<head><base href="/app/qwenpaw/web/">"#));
+            assert!(
+                html.find("localStorage").unwrap() < html.find("<script>window.__qpBase").unwrap()
+            );
+            assert!(html.contains(r#"src="./assets/native.js""#));
+        }
 
         let script = if mounted {
             web_proxy::forward(
@@ -4881,7 +5034,7 @@ async fn forward_root_keeps_html_and_assets_at_root_and_guards_language_setting(
     let html = to_bytes(html.into_body(), 128 * 1024).await.unwrap();
     let html = std::str::from_utf8(&html).unwrap();
     let source = include_str!("testdata/qwenpaw-2.2.2.post1-index.html");
-    let index = source.find("<script type=\"module\"").unwrap();
+    let index = source.find("<script").unwrap();
     let expected = format!(
         "{}<script>try{{if(localStorage.getItem('language')===null)localStorage.setItem('language','zh')}}catch{{}}</script>{}",
         &source[..index],

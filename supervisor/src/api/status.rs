@@ -12,7 +12,6 @@ use serde_json::json;
 use tokio_stream::{wrappers::WatchStream, Stream, StreamExt};
 
 use super::{check_token, err_json, AppState};
-use crate::install::phase_wire;
 
 /// Only the console display may reuse these results. Public access always probes live.
 #[derive(Default)]
@@ -232,6 +231,7 @@ pub(super) fn render_snapshot_with_auth_timeout(
         "success": true,
         "running": st.running,
         "startup": state.kernel.startup_for(st.pid),
+        "readiness": state.kernel.readiness_for(st.pid),
         "pid": st.pid.to_string(),
         "startAt": start_epoch,
         "version": version,
@@ -244,18 +244,7 @@ pub(super) fn render_snapshot_with_auth_timeout(
         "port": st.port,
         "cpu": st.cpu_percent,
         "memKB": st.rss_kb,
-        "install": {
-            // phase_wire:取消(Cancelled)在线上归入 failed,控制台协议不扩新终态
-            "phase": phase_wire(&inst.phase),
-            "fetched": inst.fetched,
-            "message": inst.message,
-            "error": inst.error,
-            "seq": inst.seq,
-            "instance": super::instance_id(),
-            "running": inst.running,
-            "recovery_required": inst.recovery_required,
-            "recovery_error": inst.recovery_error,
-        },
+        "install": super::installation::task_status(&inst),
     })
     .to_string()
 }

@@ -1,5 +1,5 @@
 import { shallowReactive, shallowReadonly, shallowRef } from "vue";
-import type { ApiClient, LogEntry } from "./api";
+import type { ApiClient, LogEntry, TaskRequest } from "./api";
 import type { InstallActionKind } from "./versionPanel";
 import { currentLocale, t } from "./i18n.ts";
 import {
@@ -36,6 +36,7 @@ export function createInstallProgressPanel({ api, showToast, errorMessage, fetch
     },
     get close(): boolean { return this.display !== "running"; },
     get owned() { return installTask.value.claimedBy !== null; },
+    get trackable(): boolean { return this.owned || !!installTask.value.requestId; },
     titleText: emptyText as () => string,
     subtitleText: emptyText as () => string,
     lines: [] as LogEntry[],
@@ -57,8 +58,8 @@ export function createInstallProgressPanel({ api, showToast, errorMessage, fetch
   let upgradeStartedAt = 0;
   let pollFailureStreak = 0;
   let upPollLastAt = 0;
-  let upStatusPollInFlight = false;
-  let upLogsPollInFlight = false;
+  let statusRun: number | null = null;
+  let logsRun: number | null = null;
   let upgradeRunId = 0;
   let upgradeTerminal = false;
   let destroyed = false;
@@ -88,7 +89,7 @@ export function createInstallProgressPanel({ api, showToast, errorMessage, fetch
   }
 
   function showTaskDetails(): void {
-    if (destroyed || !view.owned || view.open) return;
+    if (destroyed || !view.trackable || view.open) return;
     if (!upgradeTerminal && upgradePollTimer === null) {
       pollFailureStreak = 0;
       upgradeStartedAt = Date.now();
@@ -112,7 +113,7 @@ export function createInstallProgressPanel({ api, showToast, errorMessage, fetch
     upgradeTerminal = false;
     pollFailureStreak = 0;
     installTask.value = task;
-    if (view.owned) persistInstallTask(installTaskStorage(), task);
+    if (view.trackable) persistInstallTask(installTaskStorage(), task);
     else clearStoredInstallTask(installTaskStorage());
     upgradeStartedAt = Date.now();
     taskAction = request ? () => t(`deploy.actionShort.${request.action}`) : () => t("progress.taskLabel");
@@ -130,8 +131,14 @@ export function createInstallProgressPanel({ api, showToast, errorMessage, fetch
     return upgradeRunId;
   }
 
-  function begin(version: string, action: InstallActionKind): number {
-    return openUpgradeModal(createInstallTask(), { version, action });
+  function begin(version: string, action: InstallActionKind, request?: TaskRequest): number {
+    const task = createInstallTask();
+    if (request) {
+      task.taskSeq = request.seq + 1;
+      task.taskInstance = request.instance;
+      task.requestId = request.request_id;
+    }
+    return openUpgradeModal(task, { version, action });
   }
 
   function attach(seq?: number | null, instance?: string | null): void {
@@ -146,7 +153,7 @@ export function createInstallProgressPanel({ api, showToast, errorMessage, fetch
   function closeUpgradeModal(): void {
     view.open = false;
     stopUpgradePolling();
-    if (!view.owned) {
+    if (!view.trackable || (!view.owned && view.display === "running")) {
       ++upgradeRunId;
       clearStoredInstallTask(installTaskStorage());
       installTask.value = createInstallTask();
@@ -189,8 +196,8 @@ export function createInstallProgressPanel({ api, showToast, errorMessage, fetch
     const taskInstance = installTask.value.taskInstance;
 
     // pip has finished by Starting. Keep the last output and read once more at the terminal state.
-    if ((view.steps.current !== "starting" || upgradeTerminal) && !upLogsPollInFlight && taskSeq !== null && taskInstance !== null) {
-      upLogsPollInFlight = true;
+    if (view.owned && (view.steps.current !== "starting" || upgradeTerminal) && logsRun !== runId && taskSeq !== null && taskInstance !== null) {
+      logsRun = runId;
       void api.upgradeLogs(taskSeq, taskInstance).then(logsRes => {
         if (!isCurrent(runId) || installTask.value.taskSeq !== taskSeq || installTask.value.taskInstance !== taskInstance || !logsRes.ok) return;
         const data = logsRes.data;
@@ -202,12 +209,12 @@ export function createInstallProgressPanel({ api, showToast, errorMessage, fetch
       }).catch(error => {
         console.warn("pollUpgradeLogs err:", error);
       }).finally(() => {
-        upLogsPollInFlight = false;
+        if (logsRun === runId) logsRun = null;
       });
     }
 
-    if (upStatusPollInFlight) return;
-    upStatusPollInFlight = true;
+    if (statusRun === runId) return;
+    statusRun = runId;
     try {
       const statusRes = await api.upgradeStatus();
       if (!isCurrent(runId)) return;
@@ -260,12 +267,20 @@ export function createInstallProgressPanel({ api, showToast, errorMessage, fetch
         return;
       }
 
-      if (!observed.owned && !data.upgrading && Date.now() - upgradeStartedAt > 10000) {
+      if (!observed.owned) {
+        const changed = observed.reason === "instance-mismatch" || observed.reason === "request-mismatch"
+          || (observed.reason === "seq-mismatch" && typeof data.seq === "number" && previousTask.taskSeq !== null && data.seq > previousTask.taskSeq);
+        if (!changed && Date.now() - upgradeStartedAt <= 10000) return;
         stopUpgradePolling();
-        const noReceipt = !installTask.value.attach && installTask.value.taskSeq === null;
+        ++upgradeRunId;
+        clearStoredInstallTask(installTaskStorage());
+        installTask.value = createInstallTask();
+        view.steps = { current: null, outcome: null };
+        paintTaskLog([], emptyText);
         view.display = "unconfirmed";
         view.titleText = () => t("progress.unconfirmedTitle");
-        view.subtitleText = () => (noReceipt ? t("progress.unconfirmedNoReceipt") : t("progress.unconfirmedMismatch"));
+        view.subtitleText = () => t(changed ? "progress.unconfirmedMismatch" : "progress.unconfirmedNoReceipt");
+        if (!view.open) showToast(view.subtitle);
         return;
       }
 
@@ -276,11 +291,12 @@ export function createInstallProgressPanel({ api, showToast, errorMessage, fetch
 
         if (observed.outcome === "failed") {
           view.titleText = () => t("progress.failedTitle", { action: taskAction() });
-          const detail = (typeof data.error === "string" && data.error.trim())
+          const detail = (typeof data.action === "string" && data.action !== "recover" && data.reason?.trim())
+            || (typeof data.error === "string" && data.error.trim())
             || (typeof data.message === "string" && data.message.trim())
             || "";
           const recoveryError = typeof data.recovery_error === "string" ? data.recovery_error.trim() : "";
-          const recoveryRequired = data.recovery_required === true;
+          const recoveryRequired = data.action === "recover" || data.recovery_required === true;
           view.subtitleText = () => {
             const recoveryNote = recoveryRequired || recoveryError
               ? (recoveryError
@@ -292,7 +308,9 @@ export function createInstallProgressPanel({ api, showToast, errorMessage, fetch
           };
         } else {
           view.titleText = () => t("progress.doneTitle", { action: taskAction() });
-          view.subtitleText = () => t("progress.doneSub");
+          view.subtitleText = () => data.actual && data.expected
+            ? t("progress.versions", { expected: data.expected, actual: data.actual })
+            : t("progress.doneSub");
           if (view.lines.length === 0) paintTaskLog([], () => t("progress.doneNoLogs"));
         }
         if (!view.open) {
@@ -306,7 +324,7 @@ export function createInstallProgressPanel({ api, showToast, errorMessage, fetch
       console.error("pollUpgradeStatus err:", error);
       recordUpgradeStatusFailure();
     } finally {
-      upStatusPollInFlight = false;
+      if (statusRun === runId) statusRun = null;
     }
   }
 
@@ -326,12 +344,13 @@ export function createInstallProgressPanel({ api, showToast, errorMessage, fetch
 
   function restore(): void {
     if (installTask.value.taskSeq !== null && installTask.value.taskInstance !== null) {
-      attach(installTask.value.taskSeq, installTask.value.taskInstance);
+      openUpgradeModal(installTask.value);
     }
   }
 
   return {
     view: shallowReadonly(view), begin, attach, accept, isCurrent,
+    get generation() { return upgradeRunId; },
     close: closeUpgradeModal,
     minimize: minimizeUpgradeModal,
     attachRunning: attachRunningInstall,

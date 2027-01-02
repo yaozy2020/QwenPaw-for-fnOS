@@ -16,6 +16,34 @@ if [ -z "$PROJ_DIR" ] || [ "$PROJ_DIR" = "/" ]; then
   echo "ERROR: 无法确定安全的项目目录" >&2
   exit 1
 fi
+build_supervisor() {
+  local target=$1 target_dir=$2
+  if [[ $target == aarch64-unknown-linux-musl ]]; then
+    export CC_aarch64_unknown_linux_musl=${CC_aarch64_unknown_linux_musl:-aarch64-linux-musl-gcc}
+    export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
+  fi
+  (cd "$PROJ_DIR/supervisor" && RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-feature=+crt-static -C relocation-model=static" \
+    "$CARGO_BIN" build --locked --release --target "$target" --target-dir "$target_dir")
+}
+
+CARGO_BIN="$(command -v cargo 2>/dev/null || true)"
+[ -z "$CARGO_BIN" ] && [ -x "$HOME/.cargo/bin/cargo" ] && CARGO_BIN="$HOME/.cargo/bin/cargo"
+if (( $# )); then
+  if [[ $# != 2 || $1 != --check-supervisor || ( $2 != x86_64 && $2 != aarch64 ) ]]; then
+    echo '用法: bash build.sh [--check-supervisor {x86_64|aarch64}]' >&2
+    exit 1
+  fi
+  [[ -n $CARGO_BIN ]] || { echo 'ERROR: 未找到 cargo 工具链' >&2; exit 1; }
+  SUP_TARGET=$(python3 -B "$PROJ_DIR/scripts/fnos_platform.py" --arch "$2" rust_target) || exit 1
+  CHECK_DIR=$(mktemp -d) || exit 1
+  trap 'rm -rf -- "$CHECK_DIR"' EXIT
+  TARGET_DIR=$(realpath -m "${CARGO_TARGET_DIR:-$CHECK_DIR}") || exit 1
+  build_supervisor "$SUP_TARGET" "$TARGET_DIR" || exit 1
+  exec_check="$TARGET_DIR/$SUP_TARGET/release/qwenpaw-supervisor"
+  bash "$PROJ_DIR/scripts/audit-fpk.sh" --check-supervisor "$2" "$exec_check" || exit 1
+  exit 0
+fi
+
 VERSION=$(grep '^version' "$PROJ_DIR/manifest" | awk -F'=' '{print $2}' | tr -d ' ')
 # 版本号提取必须有失败保护:manifest 格式漂移(缩进/换行/键改名)会让这里静默得到
 # 空串,产出文件名变成 "qwenpaw--x86.fpk" 并一路带到 Release 里。
@@ -34,7 +62,12 @@ SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git -C "$PROJ_DIR" log -1 --format=%ct
 export SOURCE_DATE_EPOCH
 mkdir -p "$FPK_OUT" || exit 1
 FPK_OUT="$(cd "$FPK_OUT" && pwd)" || exit 1
-FPK_NAME="qwenpaw-${VERSION}-x86.fpk"
+export FPK_PLATFORM="${FPK_PLATFORM-x86}"
+SUP_TARGET=$(python3 -B "$PROJ_DIR/scripts/fnos_platform.py" "$FPK_PLATFORM" rust_target) || exit 1
+if [[ $FPK_PLATFORM == arm && ${FPK_MODE:-signed} != debug ]]; then
+  echo 'ERROR: ARM 预适配仅允许调试构建' >&2; exit 1
+fi
+FPK_NAME="qwenpaw-${VERSION}-${FPK_PLATFORM}.fpk"
 case "${FPK_MODE:-signed}" in
   signed) FN_ARGS=() ;;
   debug) FN_ARGS=(--nosign); FPK_NAME="${FPK_NAME%.fpk}-debug.fpk" ;;
@@ -59,6 +92,8 @@ chmod 0700 "$PACK_WORK" "$PACK_WORK/tmp" || exit 1
 resolver=(python3 "$PROJ_DIR/tools/resolve-fnpack.py" "$PACK_WORK")
 if [ -n "${FNPACK_EXPECTED:-}" ]; then resolver+=("$FNPACK_EXPECTED"); fi
 "${resolver[@]}" || exit 1
+profile=(qwenpaw "$FPK_PLATFORM" "${FPK_MODE:-signed}" "$PACK_WORK")
+python3 -B "$PROJ_DIR/scripts/fnos_profile.py" freeze "${profile[@]}" || exit 1
 
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
@@ -80,21 +115,15 @@ else
 fi
 
 # [1b/4] 构建监督者(musl 静态链接; 不依赖 fnOS 的 glibc 版本)
-SUP_TARGET="x86_64-unknown-linux-musl"
 SUP_BIN_SRC="$PROJ_DIR/supervisor/target/$SUP_TARGET/release/qwenpaw-supervisor"
-# 探测与调用必须用同一路径:探测接受 ~/.cargo/bin 而调用裸 cargo,
-# PATH 不含它的场景下会"有 cargo"却 command not found,错误归因失真
-CARGO_BIN="$(command -v cargo 2>/dev/null || true)"
-[ -z "$CARGO_BIN" ] && [ -x "$HOME/.cargo/bin/cargo" ] && CARGO_BIN="$HOME/.cargo/bin/cargo"
 if [ -n "$CARGO_BIN" ]; then
   echo "[1b/4] 构建监督者 (cargo release --locked, musl static) ..."
-  rm -f "$SUP_BIN_SRC"
-  (cd "$PROJ_DIR/supervisor" && RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-feature=+crt-static -C relocation-model=static" \
-    "$CARGO_BIN" build --locked --release --target "$SUP_TARGET") || {
+  rm -f "$SUP_BIN_SRC" || exit 1
+  build_supervisor "$SUP_TARGET" "$PROJ_DIR/supervisor/target" || {
     echo -e "${RED}ERROR: 监督者 cargo 构建失败,终止出包${NC}"
     exit 1
   }
-elif [ "${ALLOW_STALE_BINARY:-0}" = "1" ] && [ -x "$SUP_BIN_SRC" ]; then
+elif [ "$FPK_PLATFORM" = x86 ] && [ "${ALLOW_STALE_BINARY:-0}" = "1" ] && [ -x "$SUP_BIN_SRC" ]; then
   echo -e "${YELLOW}[1b/4] 警告: 启用 ALLOW_STALE_BINARY=1,复用已有监督者产物(非全新构建)${NC}"
 else
   echo -e "${RED}ERROR: 未找到 cargo 工具链。发布构建必须通过 cargo 编译最新产物。${NC}"
@@ -149,7 +178,7 @@ echo "控制台字节预算检查 ..."
 # [2/4] staging 唯一权威白名单目录树与权限归一化
 echo "[2/4] staging 唯一权威白名单物化与权限归一化 ..."
 # 顶层纯净白名单:清单/许可/图标 (mode 0644)
-cp "$PROJ_DIR/manifest" "$STAGE/manifest" || { echo "ERROR: 复制 manifest 失败"; exit 1; }
+python3 -B "$PROJ_DIR/scripts/shipping_patch.py" --platform "$FPK_PLATFORM" --manifest-out "$STAGE/manifest" || exit 1
 cp "$PROJ_DIR/LICENSE" "$STAGE/LICENSE" || { echo "ERROR: 复制 LICENSE 失败"; exit 1; }
 cp "$PROJ_DIR/ICON.PNG" "$PROJ_DIR/ICON_256.PNG" "$STAGE/" || { echo "ERROR: 复制图标失败"; exit 1; }
 chmod 0644 "$STAGE/manifest" "$STAGE/LICENSE" "$STAGE/ICON.PNG" "$STAGE/ICON_256.PNG" || exit 1
@@ -218,13 +247,17 @@ elif command -v gzip >/dev/null 2>&1; then
   gzip -9 -c "$CONSOLE_HTML" > "$CONSOLE_HTML.gz" && chmod 0644 "$CONSOLE_HTML.gz" && echo "    预压缩: 无 node，仅生成 index.html.gz"
 fi
 
+python3 -B "$PROJ_DIR/scripts/shipping_console.py" --stage "$STAGE/app/www/dsh-web" || exit 1
+
 # 保留完整安装清单，使用 gzip 副本无损存储对应的 Console 原件。
 mkdir -p "$STAGE/app/www/patches" || exit 1
-python3 -B "$PROJ_DIR/scripts/shipping_patch.py" --stage "$STAGE/app/www/patches" || exit 1
+python3 -B "$PROJ_DIR/scripts/shipping_patch.py" --platform "$FPK_PLATFORM" --stage "$STAGE/app/www/patches" || exit 1
 find "$STAGE/app/www/patches" -type f -exec chmod 0644 {} + || exit 1
 
 # 统一所有目录为 0755 (P1-3 权限归一化)
 find "$STAGE" -type d -exec chmod 0755 {} + || exit 1
+
+python3 -B "$PROJ_DIR/scripts/fnos_receipt.py" stage "$STAGE" "$PACK_WORK/profile.json" || exit 1
 
 # fnpack 在当前目录生成 <appname>.fpk，部分错误也会返回 0。
 echo "[3/4] fnpack 构建 FPK (${FPK_MODE:-signed}) ..."
@@ -244,8 +277,10 @@ echo "[3b/4] FPK 内容与签名审计 ..."
 FPK_MODE="${FPK_MODE:-signed}" bash "$PROJ_DIR/scripts/audit-fpk.sh" "$PACK_WORK/$FPK_NAME" || exit 1
 
 echo "[4/4] 生成 SHA256 与打包工具记录 ..."
+python3 -B "$PROJ_DIR/scripts/fnos_profile.py" issue "${profile[@]}" "$PACK_WORK/$FPK_NAME" || exit 1
 (cd "$PACK_WORK" && sha256sum "$FPK_NAME" > "$FPK_NAME.sha256") || exit 1
-mv "$PACK_WORK/$FPK_NAME" "$OUTPUT" &&
+mv "$PACK_WORK/$FPK_NAME.receipt.json" "$OUTPUT.receipt.json" &&
+  mv "$PACK_WORK/$FPK_NAME" "$OUTPUT" &&
   mv "$PACK_WORK/$FPK_NAME.sha256" "$OUTPUT.sha256" &&
   mv "$PACK_WORK/fnpack.json" "$OUTPUT.fnpack.json" || exit 1
 

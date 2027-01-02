@@ -1111,7 +1111,7 @@ def read_root():
 
 
 @app.get("/api/version")
-def get_version(request: Request, response: Response):
+async def get_version(request: Request, response: Response):
     """Report the version and optionally acknowledge a local profile probe."""
     from ..utils.runtime_api import PROFILE_PROBE_HEADER, profile_probe_reply
 
@@ -1121,9 +1121,20 @@ def get_version(request: Request, response: Response):
         if reply is not None:
             response.headers[PROFILE_PROBE_HEADER] = reply
             response.headers["Cache-Control"] = "no-store"
-    return {
-        "version": __version__,
-    }
+    result = {"version": __version__}
+    if request.headers.get("x-fnos-readiness") == "1":
+        state = request.app.state
+        ready = getattr(state, "startup_ready", None)
+        registry = getattr(state, "multi_agent_manager", None)
+        result["fnos_core_ready"] = (
+            ready is not None
+            and ready.is_set()
+            and registry is not None
+            and registry.is_agent_loaded("default")
+            and registry.get_agent_startup_status("default") == "running"
+        )
+        response.headers["Cache-Control"] = "no-store"
+    return result
 
 
 @app.get("/api/doctor/runtime")

@@ -965,11 +965,22 @@ def read_root():
 
 
 @app.get("/api/version")
-def get_version():
+async def get_version(request: Request, response: Response):
     """Return the current application version (public-safe payload)."""
-    return {
-        "version": __version__,
-    }
+    result = {"version": __version__}
+    if request.headers.get("x-fnos-readiness") == "1":
+        state = request.app.state
+        ready = getattr(state, "startup_ready", None)
+        registry = getattr(state, "multi_agent_manager", None)
+        result["fnos_core_ready"] = (
+            ready is not None
+            and ready.is_set()
+            and registry is not None
+            and registry.is_agent_loaded("default")
+            and registry.get_agent_startup_status("default") == "running"
+        )
+        response.headers["Cache-Control"] = "no-store"
+    return result
 
 
 @app.get("/api/doctor/runtime")

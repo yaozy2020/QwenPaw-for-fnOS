@@ -1,6 +1,6 @@
 # 当前交接：QwenPaw for fnOS
 
-更新于 2026-12-29。本文集中记录发布状态、当前送审物料和必要证据。现行行为见[管理契约](management-contract-inventory.md)，操作与验证纪律见 [AGENTS.md](../AGENTS.md) 和[架构与验证](management-refactor-plan.md)。
+更新于 2027-01-02。本文集中记录发布状态、当前送审物料和必要证据。现行行为见[管理契约](management-contract-inventory.md)，操作与验证纪律见 [AGENTS.md](../AGENTS.md) 和[架构与验证](management-refactor-plan.md)。
 
 ## 发布状态与日志规则
 
@@ -18,9 +18,11 @@
 | 1.7.4 | 已完成 2.3.1 适配并构建签名包，未送审 |
 | 1.7.5 | 开发验证阶段，安装向导可选工作目录，最低 fnOS 1.2.1200，未送审 |
 | 1.8.0 | **已上架**（2026-12-19 用户确认）。post1 登录清理及健康检查诊断的签名、包内复验见下节 |
-| 1.8.1 | 未单独发布；该批未发布变更已合并入当前开发版本 1.8.3 |
-| 1.8.2 | 未单独发布；该批未发布变更（Miuix/飞牛双风格、首装引导、日志来源切换、端口回退与升级保留、响应速度优化、移动端修复，以及 2026-12-27 内核安装 60 秒健康窗口、提前退出快速回滚与 `supervisor.log` 记录 `err`）已合并入当前开发版本 1.8.3。前序签名包 `47c4fc3f…`（监督者 `d6af8a26…`）**从未在线提交开发者中心**，不含健康窗口修复与 1.8.3 延迟 SDK 适配，不再作为送审候选；其签名、包级与 VM4 证据仅对该历史包有效，见下方历史小节 |
-| 1.8.3 | 当前开发版本（`manifest` 为 1.8.3），累计未发布的 1.8.1、1.8.2 批次，并为 `2.3.1.post1` 随包适配合入延迟导入 Anthropic、Gemini、Playwright SDK（930 文件载荷、安装器与 FPK 审计精确路径门禁、轻量及真实 SDK 回归）。已在本机构建正式签名候选包 `9f9b5ed6…`（见下方「1.8.3 本机签名候选包」），**未送审、未发布，未做真机验收**；下方 1.8.2 历史小节中的「当前最新」「唯一候选」「送审提交指引」及 334/385/397 字旧 changelog 上传或粘贴表述**均已废止**，仅针对当时的 1.8.2 历史物料，严禁据此上传 `47c4fc3f…` |
+| 1.8.1 | 未单独发布；该批未发布变更已合并入当前开发版本 1.8.5 |
+| 1.8.2 | 未单独发布；该批未发布变更（Miuix/飞牛双风格、首装引导、日志来源切换、端口回退与升级保留、响应速度优化、移动端修复，以及 2026-12-27 内核安装 60 秒健康窗口、提前退出快速回滚与 `supervisor.log` 记录 `err`）已合并入当前开发版本 1.8.5。前序签名包 `47c4fc3f…`（监督者 `d6af8a26…`）**从未在线提交开发者中心**，不含健康窗口修复与 1.8.3 延迟 SDK 适配，不再作为送审候选；其签名、包级与 VM4 证据仅对该历史包有效，见下方历史小节 |
+| 1.8.3 | 未单独发布，变更已纳入 1.8.4。累计未发布的 1.8.1、1.8.2 批次，并为 `2.3.1.post1` 随包适配合入延迟导入 Anthropic、Gemini、Playwright SDK（930 文件载荷、安装器与 FPK 审计精确路径门禁、轻量及真实 SDK 回归）。已在本机构建正式签名候选包 `9f9b5ed6…`（见下方「1.8.3 本机签名候选包」），**未送审、未发布，未做真机验收**；下方 1.8.2 历史小节中的「当前最新」「唯一候选」「送审提交指引」及 334/385/397 字旧 changelog 上传或粘贴表述**均已废止**，仅针对当时的 1.8.2 历史物料，严禁据此上传 `47c4fc3f…` |
+| 1.8.4 | 合并 1.8.1 至 1.8.3 未发布变更，修复旧式版本钉下的 PawApp 退出清理及平台交接时额外启动旧内核的问题。S001 验收使用下方的未签名包 `6e0b259c…`。 |
+| 1.8.5 | 当前开发版本，累计 1.8.1 至 1.8.4 未发布变更，新增随套件更新的内置可选 dsh-web。`1.8.5-1` 调试版修复官方 Console 离线资源与登录响应处理，待正式包实装验收。 |
 
 > **发布状态订正（2026-12-19）**：1.8.0 已上架。本文档其余「未送审」「尚未送审」表述记录的是
 > 各自签名包在其构建日期时的状态，属于历史证据，按项目约定保留不改；判断当前发布状态
@@ -29,6 +31,279 @@
 用户确认 1.6.8 更新已撤回。1.6.9 已合并到 `main`，提交 `d4cfec6` 的[六项 CI](https://github.com/yaozy2020/QwenPaw-for-fnOS/actions/runs/49005123787)通过，本地未生成正式签名包。1.7.0 的送审更新日志汇总 1.6.8–1.7.0。
 
 更新日志按实际发布批次：单版本只写本版；多个未发布版本一起发布时才累计这批变更，不重复已发布历史。现有 1.6.6 送审包在规则明确前生成，包内仍包含 1.6.0–1.6.6 累计日志；本次文档清理保留该不可变物料，不修改 manifest 或重签包，后续说明按新规则执行。
+
+## 1.8.5-1 官方 Console 离线修复与 OES 复验（2027-01-02）
+
+T18-R6、T18-R7，主会话实施、成品实测与复核。**R7 的 ARM 独立反代通过**，范围是已注册账号、完整 `2.3.1.post1`、仅回环。管理员首次注册和正向网关需 UID 0 与 1000，现场只有单 UID 1000；x86 完整内核双入口待验。两个架构暂缓放行。
+
+### 修复与制品
+
+- 下节 R5 的官方页每段 37 次外联。三版 Web 改从内核取版本，渠道自定义图标限同源，服务商图标缺失时显示本地头像；空态使用现有组件，Vite 构建时替换组件库的默认外部图标与图标脚本。保留社区消息约定的 40 个贴纸 URL；主动访问在线社区、远程模型等另需网络。`scripts/test-shipping-console.py:130` 在三版旧包均能检出自动查询。R6 后又以 `gate.test.ts` 复现成功响应体未读（主版 1 失败、16 通过），R7 读完 `verify`、`preview-session` 成功响应再复核当前 Token。
+- 三个锁定源 `2.3.1.post1` / `2.3.1` / `2.3.0.post1`：`scripts/prepare-base-path-source.py` 按 tag 和提交重放，`npm ci --prefer-offline --no-audit --no-fund --ignore-scripts`，`npm run test:run -- --maxWorkers=2 <对应测试>`，`npm run build`（含类型、Monaco CSS、预压缩和初始体积检查）。R6 组件等专项 111 / 103 / 101 通过，R7 鉴权专项 17 / 16 / 16 通过。初始 raw / Brotli 分别 0.148 / 0.046、0.148 / 0.046、2.972 / 0.804 MiB。
+- `scripts/build-base-path-patch.py` 输入对应原版 wheel、生产 dist 与上版 manifest。三版均核对非 Console 载荷字节、哈希 URL、压缩文件及删除清单；按新补丁重放与构建源逐文件相同。主版官方页 911 文件，树 `1c24698cbe6045a0572a95b42ee99ab9bfece6ad792abefa15c5a1aafbbdd792`。`test-shipping-console.py` 8、`test-base-path-source.py` 12、`check-console-payload.test.mjs` 23、严格 lint、版本同步检查和 `gen-audit.py --check` 通过。R7 本机隔离 `cargo test --locked install::base_path_patch::` 37 项通过，`bash scripts/test-venv-recovery.sh` 7 个 SIGKILL 点通过，21.387 秒，沿用 T17 列出的独立 test-hooks 和普通测试运行时。
+- 工作区 `source .cache/activate`，子仓 `main@84b4277d`，`bash .github/candidate.sh qwenpaw <产物/qwenpaw/验收/T18-R6或T18-R7绝对目录>`。两批各 12 件，每批双架构 preflight、成品审计、12 项架构差异、8 项回执测试通过；各包 `sha256sum -c`、`./fpk verify <包> <下表对应可信回执SHA256>` 通过。R6 交付树 `498d82685eb2fce96c4102a0af9a5320c9d49378fa6d554237fc7edeab30f94c`，R7 `ba79995f7b5833fd5e46ad37116a5fbde43302fde0df33a1d9277080b1798ae4`。同平台 R5 → R7 监督者、锁、目标、内置页一致，管理页仅版本号改变；R6 → R7 回执组件差异仅 `app/www/patches`。
+
+```text
+批次 / 架构  未签名 FPK SHA-256                                                构建输出可信回执 SHA-256
+R6 x86  e385ec6ca212c3c764481315d57cf29e43fe71d8a34b6a786647a65f3366b3e4  2221e89991b0b2dc5df7c76af356e75bcbbf6bd97e687362c4cd5c0ae8bf1a4f
+R6 arm  99081f0fc9cbcfe42b9e7ada7947460309d4c6c84c9cf2abdef041d13300467a  1b7c0b55e132c75320bc18165b8c380e82c27ea0ca20f9ff89cb2b0937ba3c34
+R7 x86  a6942ef1533f80e668ac3cd1bce086c7111edc46c591b74e1b2d9beb9e167a54  798158944743bbf21b487c5735b01945e3103b7be4f6a1f822765ac20caad137
+R7 arm  e42f4d7dcea58037c55e6a0aa9824abdd567e6b143fd1d72caa135985a5db48a  60e5624998d8b87cd12a976bec06eee7cb7d9fcfed444dc985ae669db3b18afd
+```
+
+### ARM 完整内核：首访、切页、回切
+
+- 环境沿用 R5 网心云 OES A311D、fnOS 1.2.1102、Chromium 150.0.7871.100，普通账号。`systemd-run --user --pipe --wait --collect --quiet -p MemoryMax=2560M -p MemorySwapMax=128M -p TasksMax=320 -p RuntimeMaxSec=1100 -p Nice=12 …` 内隔离用户、PID、挂载和网络，仅有回环。各批从独立临时根 `bash launch install.py <包摘要>`，用 `test-builtin-console.py` 的 `stage` 解成品、真实管理 API `POST /kernel/install` 安装，核对任务和 `/status`；`bash launch setup.py <包摘要>` 以 `auto_register_from_env` 准备临时既有账号。按 ARM 锁校验的 204 件依赖及浏览器归档 SHA-256 分别为 `869fb65c036aa3062d36023a9b8a1d766c4b8bda7f5ade26f7bfb8966addc0e4`、`e2d6a41fe83f71a2385249cf442c2c4a19ca92e55cd3d567fc6fefd4c0395968`。
+- **R6 失败**：124.613 秒首装对账；`bash launch web.py <包摘要>` 三段外联 0。官方两段仍有 5 / 4 次本地失败，均观察到 `verify` 和 `preview-session` 已 200 但持续未完成，下一导航取消。首访后全树指纹变化，同期新增 `.pyc` 和缓存目录。R7 仅浏览器夹具传入 `PYTHONDONTWRITEBYTECODE=1`，逐次核对内核继承值，前后核对每个文件、链接、模式与版本钉。
+- **R7 首测**：8.494 秒进入安装，94.127 秒进入启动，131.251 秒 `done`、131.713 秒对账，安装组峰值 1312460 KiB。`bash launch web7.py <包摘要>` 的 `main` 可见和短时网络空闲早于懒加载的聊天页；首次与回切分别在 10.9 / 11.7 秒导航，触发 46 / 50 次本地请求取消，记录到 `ModelPickerPopover` 等脚本，退出 1。驱动 SHA-256 `b1ce7e627e65a0be53d00aa3edcc3ccce5a6edca2564ae77db58cc937c0c87d7`。
+- **R7 复验**：同包、同内核根，`bash launch web7b.py <包摘要>`，驱动 `ec307c40f2db6e4ab9bb183137e547dc3536610382e8f1aba2d6a2723e413599`。`/` 跳转 `/chat` 后要求聊天输入框可见且可编辑，在浏览器返回文档状态后再次确认挂起数为 0，保留 30 秒上限、0.8 秒空闲和全部失败判定。首次 / 回切的 `main` 可见 9.19 / 8.00 秒，模型选择器开始请求 12.24 / 10.87 秒，输入框可编辑 20.02 / 19.00 秒，导航前挂起与失败均为 0。早切页的取消记录单列。
+- 每段全新浏览器上下文。匿名文件请求 401，表单登录 200；直达和刷新 `/app/qwenpaw/web/settings/channels` 或 `/app/qwenpaw/web/#/agents`，校验路由和已登录界面、渠道头像、`auth/verify` 与 `workspace/files` 200 和数据形状。三段 `workspace/watch` 均收到无压缩的 `connected` 与真实新文件的 `file_change`，各主动取消已建立流 1 次。官方 367、内置 10 个公开原始资源以 `identity` 取回，200 且逐件字节一致。官方 → 内置 → 官方浏览器响应数 325 / 58 / 316（697 个 200、2 个 204），外联、页面异常、其他请求失败及未完成段均 0。状态、方法、路径与类型序列摘要依次 `e2ee0618fcb8e923817e8c1fc5b61e0ba1737f9beac51239b6e6ec6aa25aa3c1`、`611a5144b271ddc6d627f84a0d485bd7660f7b868b18d9b795308310f5ea44a7`、`2abc3cad2ba2829d0bb3e2f13ed6fad354e9be3e5d8345cff223a8928bbe918b`。
+- `/console-addon` 保存后 PID 保持、等重启，旧 `revision` 返回 409。启动、重启、回切到版本与默认 Agent 就绪 52.912 / 57.401 / 39.080 秒。真实内核解释器和静态目录与选择一致，偏好 0600，官方目录 / 文件 0555 / 0444，环境、版本钉和两套资源全树前后均为 `8bad3e6b3ab43556ea5e8c242bb5494f7d814e0dabbc12a173ee4a051a11a67f`。同 R5 的 `strace` 记录摘要 `191283a0e12973de49cc3431704aeb79ab72ace156334f40b242b9f501bcefae`，切换中无 pip、uv、npm 或 npx 可执行程序。复验 379.252 秒，含浏览器等组峰值 1469548 KiB，交换峰值、OOM、遗留后代均 0，端口关闭、哨兵存活，退出 0；专用远端测试目录已核验清理。
+
+### 两架构成品迁移与门禁
+
+- R6 x86 迁移驱动继承 SID 0，`install/process.rs:642` 拒绝登记组长，控制通道显示 `process group cleanup requires a captured leader identity`。R7 用隔离 PID 1 以 `start_new_session=True` 直启测试，确认子 SID > 1。另定位 NAS 绑定目录新建 `qwenpaw-version` 为 0700，升级回调收紧为 0600，导致指纹差异。x86 换独立 8 GiB tmpfs，ARM 使用独立本地目录，均 `umask 077`。
+- `python3 -B scripts/test-builtin-console.py <包> <包摘要> --migration` 后再去掉 `--migration`。R7 x86 / OES 原生，使用同架构普通健康替身 `f4e6a69357a3a22debef9578affbdbddb37f269bfccdf172acc422a4f0a37fa1` / `5e2dae53da918df3d146199637dba94f29238cc2aef8caf83fd771c5c557fb14`。八组各两次升级回调通过（27.630 / 153.303 秒），双向切换、内置损坏、缺对象、坏对象、坏树及双坏保留管理入口通过（20.700 / 75.071 秒）。权限和版本钉前后指纹分别 `e65e511857b5428b62ffbb684b0f77ec97084df045cc1befae0813d419a4e130` / `8a8203d8e925fb75654535ce835d3019a57b9b332ebf251a105bde79098c6942`。
+- `python3 -B .github/fnos_candidate.py gate <批次绝对目录> <x86可信回执SHA256> <ARM可信回执SHA256> <x86或arm>` 四次退出 1，`eligible=false`。R6 仅保存失败过程，x86 / ARM 各通过 6，失败 1 / 2，未运行各 37。R7 逐包记录注明复用的历史本地专项，x86 23 通过、ARM 24 通过，均 0 失败、0 跳过、21 未运行，另缺签名包，各阻断 22。待管理员网关、x86 完整内核双入口、托管 CI、同条件性能和签名验签后平台实装矩阵。静态回退使用同内核版本、同入口协议下复核通过的历史页；整包回退须先处理未决事务，停服后恢复同架构 D2、版本钉、选项、环境和数据快照。
+
+## 1.8.5 ARM 资源保护与独立反代实测（2027-01-02）
+
+T18-R5，主会话实施和复核。基线、设备和构建输出见下节 R4。以 `./fpk verify <ARM包> cfde644ea3ebdf8e7a50ed3d3a209dad3ff218d750fa4a7c3770bf1559dcf1ce` 复核 `43c9248ec28af777dbdce39964d32393fec512d060bff28228e7cf9830381c2f`，复核交付树后取同一包内监督者和载荷。OES A311D，fnOS `1.2.1102`，普通账号，私有测试应用根。下节的 `fixture`、`stage`、`start_supervisor` 和 204 件离线源按相同入口准备，`QWENPAW_GATEWAY_SOCKET` 指向夹具，`QWENPAW_WEB_PROXY_PORT` 分配独立回环端口；每次测前核对 cgroup 上限和仅有回环接口。
+
+- **隔离命令**：`systemd-run --user --pipe --wait --collect --quiet -p MemoryMax=768M -p MemorySwapMax=128M -p TasksMax=320 -p RuntimeMaxSec=960 -p Nice=12 unshare --user --map-user=1000 --map-group=1000 --mount --pid --net --mount-proc --fork --kill-child --keep-caps …`，独立 `/tmp`、`/dev/shm`，PID 1 采样、回收后代，检查哨兵。重启测试命名空间时把同一临时根重新挂到同一路径。
+- **空间不足**：只把临时 `TRIM_PKGHOME` 挂为 512 MiB tmpfs。第一次驱动按成功受理路径调用 `submit_install`，断言 HTTP 200 时得到 500。`supervisor/src/storage.rs:103` 在提交前要求运行卷至少 6144 MiB。改以原始 HTTP `POST /kernel/install` 验证拒绝：500、`success=false`、返回 512 和 6144 MiB，前后 `GET /kernel/install-status` 完全一致，无新任务、激活环境、版本钉或运行实例，退出 0。
+- **内存压力**：正常磁盘，内存 / 交换上限 768 / 128 MiB。按回执 `instance + seq + request_id` 核对，预算 675 / 128 MiB，三个并发值均为 1，预留恢复 180 秒。9.092 秒进入安装，16.821 秒 `failed`，原因 `memory_low`；`recovery_required=false`，无生效 venv、版本钉或运行实例。`supervisor/src/install/budget.rs:209` 在交换余量低于 256 MiB 时保留 192 MiB；本次组峰值 595768 KiB（上限 786432 KiB），树 RSS 峰值 238440 KiB，组文件页采样峰值 377632 KiB。保护判断按 `memory.max - memory.current`，包括文件缓存。
+- **恢复**：保留上述目录，只将瞬时服务 `MemoryMax` 改为 `2560M`，交换仍为 128 MiB。启动新监督者、取新任务基线后手动提交同一锁定版本。128.623 秒 `done`，130.192 秒 `/status` 和真实内核 `fnos_core_ready` 对账通过。安装任务树 RSS 峰值 329040 KiB，外层树 RSS 峰值 353208 KiB，组内存峰值 1033328 KiB；约每 3 秒加扫描时间的 `du -sk /tmp/full` 样本最大值 1609552 KiB（含已安装环境）。两轮组交换峰值均 0、无 OOM，端口回收、哨兵及后代检查通过。
+- **入口条件**：`supervisor/src/gateway.rs:56` 的成品信任 UID 0 网关对端。现场普通账号单 UID 映射，缺 `newuidmap` / `newgidmap`；真实 UDS 非受信对端请求 403，独立反代首次注册 403。正向管理员注册与网关双入口仍待双身份隔离环境。另用临时账户、独立环境和已装内核的 `auto_register_from_env()` 准备既有注册用户，验证独立反代登录。
+
+### 完整内核的独立反代：官方页严格离线失败
+
+- **复现输入**：`2.3.1.post1` 完整内核，安装输入归档 SHA-256 `648d2e192efc9ddcdf05480ef1583cbf50394553428025d2430826e4eeafb024`。Debian bookworm 的 `InRelease` 验签并按包索引摘要核验后，在临时目录解出 Chromium headless shell `150.0.7871.100` 和 strace `6.1` 等；浏览器归档 `46eee44a7851a1ecec37919a3cecd510b8b3356e07568d718d3c18588ac97421`。Python 3.11.2、Playwright 1.65.2、套件 Node 24.24.0 驱动。一次性隔离命令依次为 `bash launch disk tchain 768 128 disk.py`、`bash launch install tload 768 128 install.py`、`bash recover recover tload 2560 128 install.py`。复用恢复后的 `tload`，执行 `bash launch3 proxy tload 2560 128 proxy4.py` 和 `bash launch3 proxy tload 2560 128 survey.py`。两个浏览器驱动 SHA-256 分别为 `9ac6dd959513824798ca0378ded5bb369df4d453057bc6d17529246fc8e91ff6`、`3e55939fe364df66bcd9198f8fedefb0b1d26fac21ef24ddfbd33a9a9300a1f0`。
+- **切换与回切**：`/console-addon` 官方 → `dsh-web` → 官方。保存后仍为原 PID、待重启，重放过期 `revision` 得 409，原内核就绪。启动、两次重启到版本与默认 Agent 就绪分别 45.162、51.177、36.737 秒（有跟踪）。按 `api/status.rs` 将返回的字符串 PID 转整数后核对实际解释器。每段新建浏览器上下文，匿名 `/api/workspace/files` 401；表单 `POST /api/auth/login` 200，直达并刷新 `/app/qwenpaw/web/settings/channels` 或 `/app/qwenpaw/web/#/agents`，每次读 `/api/auth/verify`、`/api/workspace/files` 均 200 且响应形状符合预期。
+- **静态与推送**：独立以 `Accept-Encoding: identity` 取 `assets/` 和图片（排除 `.gz`、`.br`），官方 368 项、内置 10 项逐件 HTTP 200，字节匹配。内置页浏览器另收 58 个响应全部 200，外联与页面异常均 0。`/api/workspace/watch?root=workspace` 返回 200、`text/event-stream`、无压缩，收到 `connected` 和临时工作区真实新文件触发的 `file_change`，主动取消这条已建立的流 1 次。
+- **失败定位**：官方两段各发起 37 次外联，浏览器分别收到 236、234 个响应；`requestfailed` 分别 41、105 次，包含切页取消。单独复现官方登录、深链和刷新，收到 227 个响应，失败 42 次：`pypi.org/pypi/qwenpaw/json` 版本查询 3，`gw.alicdn.com` 图片 32、`img.alicdn.com` 图片 2，全部 `ERR_INTERNET_DISCONNECTED`；本地 `fetch` 另有 5 次 `ERR_ABORTED`。随包 `patches/qwenpaw-2.3.1.post1-base-path/payload/console/assets/ConsoleApp-wYgZDzV1.js` 存在该版本查询及外部图片地址。严格检查记录所有外联和请求失败，仅排除主动取消的已建立 SSE。完成回收后 `proxy4.py:143`、`survey.py:144` 均在 `strict offline network guard` 断言退出 1。
+- **证据**：按响应顺序汇总状态、方法、路径、资源类型，三段 SHA-256 依次 `d2cc3d378337a4b217c457ec8b512245d5a4275f09c835db9dacce2283d8b7cd`、`d738a3a91a0aad902d7e757b6bca469709a70a23a07fda9fc322e29f07e28cb3`、`76604d5fc6723ac2e5d0424fb28cf04a116ce07dff7eb0a5227c9dd6ecfce12d`，域名复现 `b278033858f94ea161cb7fcb0b875ae502cf05b1ae8f58bbfde640ca288d6b0c`。仅跟踪本次测试子树 `strace -f --seccomp-bpf -qq -s 0 -e trace=execve,execveat`，两次跟踪摘要 `efe1c8bba2bbb28bba8855dca643546ef1fe006d42a85ec0546795009daa9e42`、`81a9dbc19d264e328ce4d6f191b34b60ac87263df0787b99cba19e8d1898ccf5`，成功 `execve` 名称中无 pip、pip3、uv、npm、npx。切换前后 venv、版本钉和两套静态内容及权限指纹均为 `93ae0483e4bf5814271a95fa7ce5406d5988fcea3650d0d83fac140a583b6cf0`，偏好 `0600`。端口关闭、哨兵存活、剩余子进程 0，设备专用临时目录已核验清理。
+
+### T18-R5 门禁、回退与待验
+
+- `产物/qwenpaw/验收/T18-R5/` 从 R4 独立复制 12 件，仅更新 `arm/acceptance.json`。两包 `sha256sum -c` 通过。仓根执行 `python3 -B .github/fnos_candidate.py gate <R5批次绝对路径> <下节x86可信回执SHA256> <下节ARM可信回执SHA256> <x86或arm>`，均退出 1，`eligible=false`。x86 通过 23、未运行 21，ARM 通过 23、失败 1（`fpk.console_offline_proxy`）、未运行 21，均无跳过。含签名项分别阻断 22 / 23 项。验收记录 SHA-256 分别 `8c34b9635ca46ec8b2dff4e0ff674a6687a4b1c6cb2796c627eaeba699e96c64`、`d13359e02470170f85b3d8d4aedae351a7b12f60b82fdd906db02c88f765ec83`。
+- 已实测切回官方并重启恢复，官方页仍有外联。下一步在受控构建源处理版本查询和图标依赖，复核本地取消请求、清单与回执，再以双架构新包复验。管理员注册和网关正向链路需同时映射 UID/GID 0、1000。正式 `device.*` 仍待签名、验签和平台实装，另需同条件性能与托管 CI。整包回退先处理未决事务，再停服恢复已核验的 D2 同架构包、版本钉、选项、环境和数据快照。
+
+## 1.8.5 ARM 真机环境自检适配（2027-01-02）
+
+T18-R4，主会话实施与复核。网心云 OES A311D，fnOS `1.2.1102`，Linux `6.18.18.c1191-trim` AArch64，6 核，内存 / 交换 3754136 / 1877064 KiB。获准通过普通账号上机，调试包在独立临时目录运行。KimiCode 沙箱共享 NAS 网络，能访问回环及内网服务。实测进程用 `timeout -k 15 900 nice -n 12 unshare --user --map-user=1000 --map-group=1000 --mount --pid --net --mount-proc --fork --kill-child --keep-caps`，仅回环、独立 `/tmp` 和 `/dev/shm`、`env -i`、合成 `TRIM_*`、`umask 077`，PID 1 回收后代。
+
+### 现场故障与修正
+
+- R3 ARM 包首次离线装好 `2.3.1.post1` 后，停服、启动中、运行、重启中、再次运行时，管理员 `GET /kernel/environment` 连续 5 次返回 `pip=timeout`。同一 venv 的 `pip --version` 单跑 1.163 / 1.167 / 1.170 秒，套件 `pip3` 首次 1.588 秒。原单项上限 1.2 秒余量不足。
+- `supervisor/src/runtime/environment.rs`：在同一份运行计划和 4 秒总截止时间内，`pip` 独立使用剩余预算，其余工具串行、每项至多 1.2 秒。最多两条版本命令并行，按原 11 项顺序返回，超时回收。管理员鉴权、安装冲突和同一时刻只接受一次检测由 `supervisor/src/api/installation.rs` 负责。适用两种架构。
+- 旧实现用 `cargo test --locked environment_check_is_authenticated_and_only_returns_tool_facts` 实测返回 `timeout`，预期 `ready`，退出 101。修复后 `cargo test --locked environment_check` 2/2：1.5 秒 pip 检查 uv 已执行，断言顺序、版本和脱敏；挂起 pip 与 node 各仅剩 200 ms 时验证超时回收。
+
+### 构建及本地验证
+
+`main@84b4277dcd50422d0501190823d4231aa7650de4`，125 项输入变更 `a33d48fa82f221fa5dd0beefcf6c400de00ca2ae5660c8e142e1a26371ddd270`，交付树 `3bddc09d577814f62f9cd6e80a75ea94603995782a2b52412fb78555df935596`。工作区根 `source .cache/activate`，Linux x86_64。在 `supervisor/` 执行 `cargo fmt --all -- --check`、`cargo clippy --locked --all-targets -- -D warnings`，仓根 `STRICT_CI=1 bash scripts/lint.sh`、`python3 -B scripts/gen-audit.py --check` 通过。`CARGO_NET_OFFLINE=true RUST_TEST_THREADS=3`，隔离身份实跑 603 项，失败 0：
+
+```bash
+# UID 1000，586 + 15
+cargo test --locked -- --skip real_uds_sse_quota_keeps_status_and_authenticated_readiness_available --skip check_identity_accepts_cmdline_when_another_users_exe_is_unreadable
+# UID 0，补齐两项
+cargo test --locked --bin qwenpaw-supervisor -- real_uds_sse_quota_keeps_status_and_authenticated_readiness_available check_identity_accepts_cmdline_when_another_users_exe_is_unreadable
+```
+
+仓根 `npm_config_prefer_offline=true nice -n 12 bash .github/candidate.sh qwenpaw /vol2/1000/工作区/产物/qwenpaw/验收/T18-R4`。双架构预检和包审计、8 项回执及门禁测试通过，12 项预期差异 `differences.json` SHA-256 `9ac9a8e70a9cb0b989afb341a1a86328ea0df7cd7a5afa1b183d95e5a7d1c1db`。对 R3 同架构比较，7 组组件仅监督者变化，其余配置（除 `source`）及 11 把锁一致。沿用相同输入的 Web、dsh-web 证据；网关、锁定安装、生命周期、七处中断沿用 R2/T17 未调用手动自检的历史场景。下列分别为包、包 SHA-256、构建输出独立记录的可信回执 SHA-256：
+
+```text
+qwenpaw-1.8.5-x86-debug.fpk  88458ee2e4d79a5086082b409a78ba5b75b0dfd02a0d5f70480a306bf59c1d33  1bc4be704e44407fabe2cda069b694fdf24d394382e30298fb9c5f4ef6c1792a
+qwenpaw-1.8.5-arm-debug.fpk  43c9248ec28af777dbdce39964d32393fec512d060bff28228e7cf9830381c2f  cfde644ea3ebdf8e7a50ed3d3a209dad3ff218d750fa4a7c3770bf1559dcf1ce
+```
+
+### OES 隔离实测：完整内核
+
+- `scripts/target_locks.py` 的 `matrix()`、`select()` 取 `2.3.1.post1` / `aarch64` 的 bootstrap 与运行依赖，去重 204 件逐件核 SHA-256。传输归档 `40544c1b3eddf499541c64c00de0c61987cf6693b9d61e6f7c78fcce63832078`。一次性驱动复用 `scripts/test-builtin-console.py` 的 `fixture`、`stage` 和 `management`，移除 `QWENPAW_PYTHON_BIN`、`QWENPAW_TEST_CONTROL`，设置 `PIP_NO_INDEX=1 UV_NO_INDEX=true UV_OFFLINE=true UV_PYTHON_DOWNLOADS=never`，`PIP_FIND_LINKS` 和 `UV_FIND_LINKS` 指向上述依赖目录。
+- 使用 `scripts/test-runtime-venv-contract.py` 的 `start_supervisor`、`submit_install(base, '2.3.1.post1', 'https://127.0.0.1:1/simple')` 请求真实 `POST /kernel/install`。按 `instance + seq + request_id` 逐轮核对 `GET /kernel/install-status`。从发起计时，6.465 秒进入安装，100.354 秒进入启动，127.797 秒 `done`，128.103 秒 `/status` 对账。核验 `actual`、`resolved_version`、版本钉、恢复状态与官方页选择，核对实际 PID 的 Python 设备号和 inode 指向 `/vol1/@appcenter/python312/bin/python3.12`，进程路径含 `/vol1/@appcenter/nodejs_v24/bin`。
+- `/stop` 后实测 `/start`、`/restart`，分别 21.433 / 39.105 秒确认 `GET /app/qwenpaw/web/api/version`（`X-Fnos-Readiness: 1`）版本匹配且 `fnos_core_ready=true`，包含默认 Agent；对账 `/status` 运行 PID 后最终停服。按前述 5 个状态检测整组耗时依次 1.911 / 1.415 / 2.846 / 1.361 / 1.464 秒。5 次均读到 `venv` 的 `pip 26.2.2`，Python 3.12.13、uv 0.13.12、Node 24.24.0、npm/npx 11.21.3、git 2.39.5 均 `ready`。
+- 单样本资源预算：可用内存 / 交换 / 盘 1603 / 1833 / 20211 MiB，下载、构建、安装并发各 1，预留恢复 180 秒。安装状态上报树 RSS 峰值 321104 KiB。独立采样按 `/proc` 汇总测试子进程树（含驱动子进程，排除 PID 1 和哨兵，每轮间隔 75 ms 加遍历时间），全程 2640 次，RSS 峰值 523160 KiB、进程交换峰值 0 KiB，系统最低可用内存 1373232 KiB。结束后 `du -sk` 的 home / var / share / appdest 为 750108 / 712880 / 8492 / 58364 KiB。完整临时空间峰值与同条件 P50/P95 待测。
+
+### 两架构成品回调与门禁
+
+- x86 原生和 OES 原生分别 `python3 -B scripts/test-builtin-console.py <包> <包SHA256> --migration`，另去掉 `--migration` 测切换。监督者 SHA-256 分别 `b33d9c3d8dcc377c8c0eaf66cb886da88996d8e8438c3faad24b21ba0c5caf26`、`9f6dd4f55e3cd8554d022b7159d4475862b9ac6851ffaa7d877df0a3e6da13f2`，脚本与同架构健康替身摘要见下节 R3。8 例各两次回调，逐例修订号两架构一致；官方 914 文件、内置清单、切换、损坏回退与权限通过。两模式环境指纹分别 `0d846d181cf3b281ac4fac763b92a60b492ae3876e89c57e97fa127d26b8ad37`、`ed4d8dfba48c1a6133dc7921bcead6642f35b4b3de1c54785c3eeafca75eff73`。
+- OES 首次迁移第 6 例后，外层采样器 `pathlib.glob` 扫描已由夹具回收的临时目录，抛出 `FileNotFoundError`。将健康标记采样限定在静态模式，原迁移脚本及断言完整重跑 150.962 秒，静态模式 84.334 秒。完整内核、迁移、静态三项均退出 0，哨兵存活、剩余子进程 0，已核对并清理专用临时目录。
+- 两包 `sha256sum -c` 通过。`python3 -B .github/fnos_candidate.py gate <批次绝对路径> <x86可信回执SHA256> <ARM可信回执SHA256> <x86或arm>` 各退出 1，各通过 23，未运行 21 / 22。`acceptance.json` SHA-256 依次 `8c34b9635ca46ec8b2dff4e0ff674a6687a4b1c6cb2796c627eaeba699e96c64`、`a48e561d3463458f8a8b99f1cd0ecb93b547ad4eb14a6702cd7ea0e9821ff4bf`。正式项待签名、验签及平台实装，另需完整内核离线双入口登录、深链、REST 与流式响应、低内存压力、同条件性能与托管 CI。静态故障先切已核验官方页；整包回退先处理未决事务，再停服恢复 D2 同架构包、版本钉、选项、环境与数据快照。
+
+## 1.8.5 双架构成品回调迁移（2027-01-02）
+
+T18-R3，主会话实施与复核。`main@84b4277dcd50422d0501190823d4231aa7650de4`，交付树 `d55fd99b4b912d5765e2ff03b787252422e049a029e07820485c947299f51029`，125 个变更输入 `c44ab9f51b32167d3214e38ebb3de8d963c15986897c278dd8b3495c874d4867`。`scripts/test-builtin-console.py` SHA-256 `79e8cc0604e67d5d79a03b93311ecd076d6da22e72c270ea0d8d3ed4cad86f51`。`产物/qwenpaw/验收/T18-R3/{x86,arm}/` 下文件、包 SHA-256、单独从构建输出记录的可信回执 SHA-256：
+
+```text
+qwenpaw-1.8.5-x86-debug.fpk  68ddd2de7d940e3e80170a0805dfffe8617f43a37246cf4741e030b44005f495  965ee4ebed267e752172ba12785cd97387306f0065b8c847c8d666efefc9c142
+qwenpaw-1.8.5-arm-debug.fpk  7cafb23eb2c445737e9bd6dad114c1d05db086d91755904f8bae7669ddfc4b10  a2ddc302be0632f48ecca0e73a2c38b34f2f7cbf55d0265a659c2ae312eaca74
+```
+
+- **构建**：`STRICT_CI=1 bash scripts/lint.sh`、`python3 -B scripts/gen-audit.py --check` 通过。`npm_config_prefer_offline=true nice -n 12 bash .github/candidate.sh qwenpaw <新批次绝对路径>` 含两次 preflight 与包审计、8 项回执及门禁测试，12 项预期差异，`differences.json` SHA-256 `1f2375f81fb40c8048bbc23da10c9e234bc2c628ae3ad46fb6ad81a76d8ad765`。与 R2 同架构比较，7 组组件及除 `source` 外的构建配置含 11 把锁相同。复用同输入的 Web、Rust、安装、生命周期、七处中断、dsh-web 与 R2 网关证据。
+- **环境**：仅回环，UID/GID 1000、`umask 077`，隔离 PID 1 直启脚本并回收后代。x86_64 使用用户、进程、挂载与网络命名空间。ARM64 迁移使用 QEMU system 7.2.22，`virt`、TCG、3 vCPU、2304 MiB、无网卡，Debian `6.1.0-50-cloud-arm64`、Python 3.11。包内监督者 SHA-256 依次 `8363968ec97e7a44e5940aaa7a24d000e2bf65c9111df6a1ebe9b44b6c9ac270`、`6a4054f0a30135c899d401ebfc92a8b9dc09664f00b34c50c1bbda926ea4f141`；同架构 `qwenpaw-test-runtime` 健康替身依次 `f4e6a69357a3a22debef9578affbdbddb37f269bfccdf172acc422a4f0a37fa1`、`5e2dae53da918df3d146199637dba94f29238cc2aef8caf83fd771c5c557fb14`。使用合成注册档和 `2.3.1.post1` 夹具，补丁标记取对应包内清单摘要。
+- **迁移**：`python3 -B scripts/test-builtin-console.py <包> <包SHA256> --migration`。核验 `cmd` 回调与监督者各唯一、普通文件 0755，核对监督者与 `app/bin` 副本一致。每例两次调用包内 `upgrade_init`、`upgrade_callback`，实查管理 HTTP、启动内核替身及其静态目录，再由原 `service stop` 回收。首版用例将内核身份误读为持久文件，x86 报 `kernel.pid.starttime` 缺失；按 `kernel.rs` 的 PID 提示和内存身份契约，改读 `/proc` 启动时间、程序设备号与 inode、argv 及控制目录，监督者另比对持久启动时间和 `TRIM_PKGVAR`。两架构均通过 8 例各 2 次，端口、Socket、进程回收和无关哨兵验证通过。
+- **结果**：从未导入、关闭、损坏均用官方，损坏返回 `invalid`；完全匹配且已注册才继承内置，改坏旧档再升级仍用内置。不同摘要、声称同摘要但内容不符、未注册均用官方并返回 `legacy`。已有第 7 代内置偏好优先于旧关闭状态，移除合成注册档后再次升级保留偏好，返回 `register` 并实际启动官方页。核对每轮旧档原文、偏好单链接 0600、二次字节及 `revision`、无 pip 触发、版本钉与环境指纹。两架构逐例修订号相同。
+- **切换及回退**：另跑同一脚本去掉 `--migration`，ARM64 仅此轮加 `--runner /usr/bin/qemu-aarch64-static`，均用 x86 健康替身。官方 914 文件、内置清单、官方→内置→官方、拒绝旧修订、内置损坏和官方历史回退、双坏保留管理入口通过，ARM64 错架构停服前拒绝。前后指纹：x86 两模式 `0d846d181cf3b281ac4fac763b92a60b492ae3876e89c57e97fa127d26b8ad37`，ARM64 切换 `3a7d835d0a0171efac0ceac2923d633ae61a138e851a0c70e39780dbcbedd64a`、迁移 `ed4d8dfba48c1a6133dc7921bcead6642f35b4b3de1c54785c3eeafca75eff73`。
+- **门禁与未决**：两包 `sha256sum -c` 通过，`python3 -B .github/fnos_candidate.py gate <批次绝对路径> <x86可信回执SHA256> <ARM可信回执SHA256> <x86或arm>` 均退出 1，通过各 23，未运行 21/22。`acceptance.json` 依次 `e37f20c82c5224864681a4d8f8c6ca58e68488cbebc6eb479ae9618800cab264`、`31bfb495f7d45aafaa48a3da68642f7fcff9427c285039a41eb6494df1a8cda6`。`python3 -B scripts/target_locks.py --wheelhouse <缓存目录>` 核对三版双架构锁定文件及 202 项 ELF，缓存含 257 个 wheel 和 2 个源码包。完整内核离线双入口、登录、深链、REST 与本地流式响应，托管 CI、同条件性能、签名、真机仍待验。静态故障先切官方；按持久记录处理未决事务，再停服恢复 D2 同架构包、版本钉、选项、环境与数据快照。
+
+## 1.8.5 双身份网关补验（2027-01-02）
+
+T18-R2，主会话实施及复核。`main@84b4277dcd50422d0501190823d4231aa7650de4`，交付树 `0bfd07f42e629e338805b11f0d519149d3e4c5eeabf47fc28ea8d0a09e98fffc`，125 个变更输入 `9f1768a4a8ed8298f3419fc3a48aabb14c9d29d098e5377d56de1b9930cbff46`。测试脚本和 E2E 文档计入来源指纹，按架构与 T18 对比，7 组组件及除 `source` 外的构建配置（含 11 把锁）一致。`产物/qwenpaw/验收/T18-R2/{x86,arm}/` 下文件、包 SHA-256、构建输出的可信回执 SHA-256：
+
+```text
+qwenpaw-1.8.5-x86-debug.fpk  3483d7e51096a24879dc754f51effe2d0131c0a64c84a1a96b9137537977e662  09ee1bf3c3520e3afb3d2b0f1a89cd383dcb3eb9d75c715fffb60e67ce59e3f8
+qwenpaw-1.8.5-arm-debug.fpk  77c3eb83c149ece5caa8ffe30d3fcdfda7cc4662a00437ac06952c0df995f51d  c5700ce1455a646a3eb2f6f7a814ca9cafd721231bbd70168b4b19213125ae09
+```
+
+- **隔离与入口**：外层单身份映射 `chown` 返回 `EINVAL`。在独立 PID、挂载和网络命名空间启动 User-Mode Linux 6.1.176 x86_64，来宾仅回环，网关适配器 UID/GID 0，包进程 1000。安装预检在 2 GiB 临时卷实测返回 500（剩余 1957 MiB，至少 6144 MiB），改用 8 GiB 临时卷。普通 release 与测试运行时 SHA-256 同下方 T17。Gateway 用合成管理员及本地镜像。
+- **UDS**：网关可以读完头即拒绝，`http.client` 分次写入时先收到断管。两个适配器共用 `scripts/gateway_fixture.py`，仅在有请求体且断管时接收已有 4xx，具体状态仍由场景核验，不重发。`STRICT_CI=1 python3 -B scripts/test-gateway-uds.py GatewayUDSTests.test_role_matrix_rejects_missing_and_ordinary_identity_without_side_effects GatewayUDSTests.test_csrf_origin_rejections_and_host_rewrite_success GatewayUDSTests.test_disconnected_configuration_retains_gate_until_rollback` 通过 3/3，清理均 `live=[]`。
+- **浏览器**：按 `web/e2e/run.mjs` 分段执行。宿主在独立目录调用 `node <仓根>/web/build.mjs`，HTML SHA-256 `4164951af93a2de7f0953f89dca66da70e51984981fd30135e35b86015cd00c6`；仓根 `cargo build --locked --release --manifest-path supervisor/Cargo.toml`。来宾在 `web/` 指向上述 HTML，按引擎独立设置 `QWENPAW_UI_ARTIFACT_DIR`、结果和清理报告，`STRICT_CI=1 CI=true QWENPAW_E2E_WEB_PROXY_PORT=0 QWENPAW_BROWSER_ENGINE=<chromium或webkit> node node_modules/@playwright/test/cli.js test`。Node 24.24.0、Playwright 1.56.1、软件渲染。Chromium 141 HTTP、WebKit 26 HTTPS 各 14/14、零跳过，退出 0；两份清理报告、无关哨兵均通过。
+- **断言**：启动直达，停止确认；端口单次确认、字段焦点和动作区错误；已占用的反代端口自动改选。旧脚本在同页两次刷新时 WebKit 触发 C++ `optional` 断言；独立标签页检查镜像持久化及刷新，安装页检验恢复后 700 ms 内发起首个状态请求、事件流建立、中途刷新与丢回执只认原任务。禁用存储并阻塞日志时正向断言阶段文案。只对已建立的事件流、下游已关闭且无残片的 `IncompleteRead` 收尾。最终夹具日志仍记录 6 次 `BrokenPipeError`、3 次 TLS EOF（向下游写回）及 1 次 `RemoteDisconnected`（读取上游），保留普通请求报错及浏览器失败断言；上游断开具体原因待定位。
+- **复核**：`STRICT_CI=1 bash scripts/lint.sh`、`python3 -B scripts/gen-audit.py --check`、`npm run typecheck --prefix web` 通过；另用缓存的 `@types/node` 24.19.2 和锁定 `tsc` 严格检查 E2E 文件。`bash .github/candidate.sh qwenpaw <新批次绝对路径>` 执行两次 preflight、审计、12 项差异比较和 8 项回执/门禁测试。相同生产、单测和锁定输入复用 T17 Rust、Web、生命周期、三版安装、七处中断及 T18 dsh-web 证据。
+- **实包**：隔离 UID 1000，PID 1 回收后代；`python3 -B scripts/test-builtin-console.py <包> <包SHA256>`，ARM64 加 `--runner /usr/bin/qemu-aarch64-static`。两包均核对官方 914 文件及内置清单、官方→内置→官方指纹和损坏回退；ARM 错架构在停服前被拒。每包通过 22 项，x86/ARM64 未运行 22/23，门禁各退出 1。`differences.json` SHA-256 `dc8ceb8245b5297f0b8b4616f1acfab6c93822ff83436203333e683ce2b17328`；`acceptance.json` 依次 `8b3b8b7549e39f2160b6d9c585f1daf73b0531af78184f714815cf5b7447fc20`、`8831d2576cd9513a147eb7e9404399655f531ab5bc162337d26b86bddb45c685`。
+- **未决与回退**：托管 CI、完整内核双入口与旧配置迁移、性能、签名和真机待验。静态故障先恢复已核验官方页；整包回退按持久记录完成或撤销切换，再停服恢复 D2 同架构旧包、版本钉、选项、环境和数据快照。
+
+## 1.8.5 双架构候选验收（2027-01-01）
+
+T18 主会话在 Linux x86_64 实跑 `bash .github/candidate.sh qwenpaw <新目录>`。两份 FPK、摘要、工具与回执均与下一节 T17 对应文件逐字节一致，沿用其源码、11 把锁与可信回执。`产物/qwenpaw/验收/T18/{x86,arm}/` 各有 6 件，`differences.json` 摘要 `dcfa7545cbb6817550e4245d8c3d0b0209d1dbe968fdcd6ff6280845fd43b91b`。`acceptance.json` 的 SHA-256：x86 `9aa22f4855ad60908c8c3d73aedc719db8dda90069f8a06d9e0ffef8f2327ed0`、ARM64 `b58288a9092048c4b671e2c575a203f74896b23f133202567d9732991a87513c`。
+
+- 工作流依赖、13 个必测步骤输出、双浏览器与分开归档已本地核对；托管 CI 待运行。严格 lint、审计清单、两次 preflight 与同批回执测试 8 项通过。dsh-web 0.1.2 按审核回执 41 项输入独立运行 `npm ci && npm test && npm run addon`，4 + 10 项通过，制品、回执和源快照清单逐字节或按 SHA-256 核对一致。
+- 归档成品 `test-builtin-console.py`：隔离 UID 1000，实包监督者配测试运行时。x86 原生与 ARM64 QEMU 均核验 914 个官方页面文件、内置切换、损坏回退。环境、钉及权限指纹见各自 `fpk.console_permissions_and_pin`。完整内核双入口和重复迁移待验。
+- [放行命令](../README.md) 对两架构均退出 1。严格 UDS、Chromium、WebKit 三项夹具失败沿用 T17 单映射结果。补齐双 UID/GID 运行器、签名与实机、同条件性能后再审。回退依据仍为 T17 所列 D2 同架构包及数据快照。
+
+## 1.8.5 管理页安装对账（2027-01-01）
+
+E 轮 T17，主会话负责实现与复验。`main@84b4277dcd50422d0501190823d4231aa7650de4`，交付树 `b3082d338aa38ab7cf812baf1b680ff002b7ebeafe36f5a33322a6c086a91152`，122 个变更输入 `b8f2a69c9b34d0f5f20dbe070701cb479ed977aa286fd8ff679a29e2fe00a05e`。11 把锁与两份回执一致。基线为下一节 D2。`产物/qwenpaw/未签名/` 下文件、包 SHA-256、构建输出的可信回执 SHA-256：
+
+```text
+qwenpaw-1.8.5-x86-debug.fpk  f2f2910a9d6caf479c569a8f6a776811638f55000cf4fba4ba2663fb3d81c482  cf415c851331745a4e3d66609460b209d34a42401ccfb1a42476c21fe454abfa
+qwenpaw-1.8.5-arm-debug.fpk  052e67e48dc29b763c92baf4525effaff814692fe1d5817eb19a5a54b0fe61f8  e8d6a719c6075f286053874af6fbaf35a4ed5a4686bb56a4b114491704273524
+```
+
+- 管理页在安装前复核版本、镜像、备份和任务基准。写前保存预期身份，回执丢失及重载只查询原任务。旧实例、同序号其他任务和迟到响应不能认领日志或改写新选择。控制通道丢响应按本次请求标识核对。协议见[管理契约](management-contract-inventory.md#管理台状态导航和任务)。
+- `cargo fmt --check`、严格 Clippy、隔离 `cargo test --locked` 分身份 586 + 15 + 2 项、`npm run typecheck`、`npm run build`、严格 `npm test` 440 项通过。双标签、断网、刷新、重启、360px 两风格深浅色实测。真实 HTTP 四种事务核对受理及实装结果，三版锁定安装、升级回调 46 项、管理 API、生命周期和 7 个中断恢复通过。
+- `scripts/test-supervisor-api.py`、`scripts/test-runtime-venv-contract.py` 使用普通 `supervisor/target/release/qwenpaw-supervisor`（SHA-256 `a2db34346391b268d1022819f40659fdbd8cf38417af4678ddae1b76c27167bd`）。`bash scripts/test-venv-recovery.sh` 使用 `--features test-hooks` 独立构建的 `supervisor/target/test-hooks/release/qwenpaw-supervisor`（`ae4b92a884db9cfd27a4150e8b57967c2cb33fbbb26863421e72131f894da5a5`）及普通 `supervisor/target/release/qwenpaw-test-runtime`（`f4e6a69357a3a22debef9578affbdbddb37f269bfccdf172acc422a4f0a37fa1`）。
+- 两次 `./fpk build qwenpaw`（ARM 追加 `--arm`）含 preflight 与包审计。严格 lint、审计清单、摘要、`./fpk compare` 12 项预期差异、回执负测 4 项、`test-builtin-console.py` x86 和 QEMU ARM64 通过。与 D2 同架构回执比，仅监督者和 `app/www` 组件变化。D2 两包可信回执已验，回退先收尾事务，恢复同架构版本钉、环境与数据快照。
+- Rust 管理路由身份与 CSRF 矩阵通过。独立 UDS 及严格 Gateway Chromium / WebKit 在单 UID 映射下 `chown(1000,1000)` 返回 `EINVAL`，须双 UID/GID 环境补验。CI、正式签名与双架构真机待验。
+
+## 1.8.5 更新检查与解包复用（2027-01-01）
+
+D 轮第二批 T16，基线为下一节 D1。`main@84b4277dcd50422d0501190823d4231aa7650de4`，树 `95c0610a09fe363db717b05613dccf771a69cfb9d99d2973d2bfcf5ea3523850`，116 个变更输入 `7cf860a69ea963925be4444c6bab34da47c8435ca6b6c835db7be32fdef770ab`。工作树和 11 把锁与两份回执匹配。同架构与 D1 相比，七组组件仅监督者变化。未签名候选依次为文件名、包 SHA-256、构建输出的回执 SHA-256：
+
+```text
+qwenpaw-1.8.5-x86-debug.fpk  a2120b399eb3f066dcfc141a63da18056b5a81e7145e7c217c40f6621752958b  e89c6f01d84c4c8c1dd494e8ddf5358b0cf4c9c5fc0c1c4f9a6cbe144ee88e55
+qwenpaw-1.8.5-arm-debug.fpk  e70ec84413d77990a802c08399243456bc93a605aa7e0314b8c75f4c1021d197  4d5413042053618cd3c8204a116e6f58339009a2b32b70366d8d95b7f5d99eae
+```
+
+- **变更**：`InstallPlan::inspect` 核验清单、双锁、物理对象摘要与入口；`prepare` 在停服前完整验证，按压缩摘要暂存解码结果，读出后比对明文哈希。匿名文件仅本次计划持有，解码暂存上限 128 MiB，单文件 16 MiB。发布之前复核输入身份，旧环境首次独立发布只暂存重复对象。切换前预发布与启动时记历史分离。升级回调对已运行内核立即首探，仍须核对实际版本、默认 Agent 和探测后 PID、端口。
+- **本地**：普通 release `3cb4a04af5466403b501a838a2e31744cb6b648075328dbf65064619cf6ba60c`，独立 test-hooks `0c331819b5e4ad488e684979a8885b8c1c9f8526d3f7527ceee7cc9d0564561f`，测试运行时 `f4e6a69357a3a22debef9578affbdbddb37f269bfccdf172acc422a4f0a37fa1`。Rust 600 项（隔离 UID 0 下 583+15，另两项 Gateway 以 UID 1000 运行）、格式、严格 Clippy、lint、审计文档、生命周期、7 处 SIGKILL、管理 API、运行时契约、三版锁定安装、46 项升级回调通过。隔离 `/tmp` 需满足运行卷 6144 MiB 门槛，本次设上限 8192 MiB。
+- **成品**：`./fpk build qwenpaw` 和追加 `--arm`，含 preflight 和包审计。x86 包内两份监督者相同 `d2b4f6cc1e634b23e62ca28a12386402702e86669076bc6cda5915469b951e1b`。对该程序再跑 `test-platform-callbacks.py --filter upgrade` 46 项及 `test-locked-install.py`，三版停机重建进程树 RSS 峰值（KiB，按 `2.3.1.post1`、`2.3.0.post1`、`2.3.1`）100212、100220、100172。实际 `POST /kernel/install` 加完整随包静态载荷，在真实 CPython 3.12 venv 和测试运行时上，旧标记纯静态事务逐文件核对 914 项（272 gzip），保留 venv、标记与钉，首次 `/start` 后才记历史。
+- **前端资源**：`test-builtin-console.py <包> <包摘要>` 在 x86 原生与 ARM64 `--runner /usr/bin/qemu-aarch64-static`（ARM 监督者 `0003848513cf4b2f0eee4643e5e6684cbd01c99bb91ec717d84b1745cb611197`，宿主测试运行时）上通过。官方、内置、切回官方；同名坏对象拒绝发布、旧目录损坏回退、协议失配与双坏保留管理入口。ARM 错架构在停服前拒绝。
+- **热态数据**：D1、D2 各用同架构 x86 成品、隔离 tmpfs、同一健康运行时与 `2.3.1.post1`，每项预热 1 次再取 21 次。`upgrade-health` P50/P95（ms）169.25/172.65 → 28.30/29.38；无变化升级回调（含脚本等候）918.76/919.97 → 165.72/166.33。核对内核身份、安装序号及无 pip。完整更新停服至核心可用、严格双 UID Gateway、真实内核与模型、ARM 真机压力和发布门禁仍待验。
+- **回退**：包与回执 SHA、双架构比较、4 项异常回执测试均通过。D1 两份历史包按下一节回执复核通过。优先切回同版本、同协议的已验证官方页；整包回退先按事务记录收尾，停服后恢复同架构 D1 包及匹配环境、钉、前端选择和数据快照。
+
+## 1.8.5 默认 Agent 就绪与安装预算（2027-01-01）
+
+D 轮第一批 T14、T15，主会话实现和验证。`main@84b4277dcd50422d0501190823d4231aa7650de4`，从下一节 C2 的双架构回执起步；当前输入树 `8b0c71eaeb513028bf609c72d0cab27a728af1e676a18f0c8e5ecb301fc377a7`，115 个变更输入 `5233b2e720e9d107a1e1ec1f4ecacda5ccc362b0b501707ef8f3993daa4c5dbd`。未签名调试包，以下依次为文件、包 SHA-256、构建时单独记录的回执 SHA-256：
+
+```text
+qwenpaw-1.8.5-x86-debug.fpk  061bda22efafe731bfdf4bd81bdde2f490929a9f5c2f372904c6e229af94489a  95cba1f21384eeaeecf2fc025c37b2ef47f0140a5874a3b9868e26d7edc2d66a
+qwenpaw-1.8.5-arm-debug.fpk  1019e7d2539ca3ef6a5b9933f75d316f91d89b9e75f69ccb61f6080134abc189  7c032c13e59ef3d57aa1e073c5395049cabf49e3ad6feb84e5e363979ed93195
+```
+
+- 三个随包版的 `/api/version` 收到内部探测头才报告 `fnos_core_ready`。需运行时版本匹配、实际 default 已加载且在运行才提交。停机事务离线验收，首启补验；可选 SDK 文件存在性单列。资源不足先降并发、停服前再核空间，超时按失败恢复。契约见 [管理状态与安装](management-contract-inventory.md#配置安装与适配载荷)。
+- 独立 release 监督者 `4a811a11bfe9f828d559a288c311d781fe1f983751906e2306498efdbb25ad1b`，测试运行时 `f4e6a69357a3a22debef9578affbdbddb37f269bfccdf172acc422a4f0a37fa1`，独立 test-hooks 监督者 `818494814aef8bd762ba73e53cffc8e3cee4bbe8551a07d0a18da2d5f62ac80a`。隔离命名空间通过 7 个 SIGKILL 断点、生命周期、配置、管理 API、运行时契约和平台回调（98 项工作盘，1 项在 tmpfs 验 POSIX 只读父目录、可写子目录）。Rust 581+15 项普通身份、2 项独立 root，严格 Clippy、lint、三版各 36 项静态测试、类型检查和 428 项 Web 测试通过。真实 wheel 逐版核对补丁和就绪路由。
+- x86 包内监督者 `2541560ce1725a27ca8e41e7470c3f68d401d5cc4da4d223d7d38a23b9754077` 复验 46 项升级回调及三版真实 pip/uv + 测试 wheel。单核无 swap，下载、安装、构建各 1，恢复留 180 秒。停机重建 `2.3.1.post1`、`2.3.0.post1`、`2.3.1` 峰值分别 100860、100836、101120 KiB；缺三个可选 SDK 时首次启动通过。ARM64 包内监督者 `481dfb11e6fab154f01ff78f4ce38091f70da4650b5de493a4b266650e40befc` 通过 QEMU 错架构停服前拒绝；两包均通过官方与内置切换、损坏回退、清单审计及双架构回执异常拒绝。
+- 回退先收尾未决事务，再用同架构外壳、匹配的版本钉、环境和数据快照；下一节两份旧回执已复验。待双 UID/GID 网关 Chromium/WebKit、入口迁移、完整内核与真机 ARM 压力、升级、断电、CI 和签名验收。
+
+## 1.8.5 官方 Console 独立发布（2027-01-01）
+
+C 轮第二批 T13b。主会话实现及验证。与下一节同一 HEAD、工具链，开工树 `dace72d02a3377a970624fd8cd4e66b4376e39e23207e050ed577051aaf92cb8`。交付树 `4a5fffa125c0f0bae430e5ac1299a74c16ac9309a671681b62c391e0be466fff`，103 个变更输入 `b4bce1996983c10c43460f0928e16f67df1f2d0d870acf5ff32539a9f5f4e492`。对应未签名调试包：
+
+| 文件 | FPK SHA-256 | 可信回执 SHA-256 |
+|---|---|---|
+| `qwenpaw-1.8.5-x86-debug.fpk` | `160870e517d1c04e2dd95a39f7b3055c7f74031a341a1718beaecfdb5e8112a9` | `65c97a58b3362336f0c473e80ea4476b6a29c6a68e1298f923187cb32c74a087` |
+| `qwenpaw-1.8.5-arm-debug.fpk` | `b0f31abb22d28a3a57b7b07eeab32691c9dce4bbeaf3245c02750ccdc21922fe` | `21750ef50fb58569b443544e13021bd92386614708bf2eb92bc5f3b5951e547c` |
+
+- **边界**：`supervisor/src/install/base_path_patch/official.rs` 按版本和文件表摘要发布私有只读目录，启动按实装入口协议核验当前与历史两份。实测新目录受继承 ACL 影响为 0701，现新建后显式收紧到 0700 再核对。`console/` 从随包版本的 venv 变更、删除和回执实装表中移出。旧 C1 回执仍可读，仅有旧标记的环境可按实装版本、运行时文件与双锁识别。无可用官方资源时保留管理服务。回退依赖保留的旧目录和核验记录，未自动清除历史内容目录。
+- **本地**：普通 release 监督者 `47c54b31413b6dfca1afe3c8981fd1cddc5ca12951f96a5ae2199c303cf6d80c`，测试运行时 `d3fe474f79fb9cf6f3655adfd68086c7bfa2448c80052d5b9da43c8d6fb05d09`，独立 test-hooks `8f260e8c5e8919941199b204a4195349fba3389b5790041e471e318686e9232f`。fmt、严格 Clippy、lint、审计文档、Web 类型和 428 项、Rust 594 项（普通身份 577+15，隔离 UID 0 另 2 项）、平台回调 99 项、生命周期、7 个 SIGKILL 恢复点及三版静态鉴权各 35 项通过。Rust 并测曾有 `tcp_public_auth_gate_distinguishes_unknown_and_rechecks_without_cache` 在成功请求时多计一次版本访问，定向及单线程全套通过；并发来源未确认。
+- **成品**：双架构 preflight、审计、哈希、比较及 4 组回执反例通过，差异限 12 项。x86 musl `6f2c8a0dc8c931f94601374922ba4aa80ed1707e0de73290c783316065f8ed81` 与普通 release 均跑三版离线 HTTPS 真实 pip/uv + 测试 wheel 锁安装，原 wheel、venv、版本钉与用户数据身份保持；x86 成品另过 46 项升级（含禁止 pip/uv、坏源和旧标记）。ARM musl `5fb731c82250b63b73290a69464f759e73e3992296a07db5f1800cddc641e599` 由 QEMU 驱动。两包均用 `scripts/test-builtin-console.py` + 宿主测试运行时，2.3.1.post1 完整还原 914 文件，目录摘要 `9935cb4daea19d8097ee390235b124dfe9566a8411c8b3992e0ce0ed17a7eedd`；实测官方 → 内置 → 官方、内置损坏、对象缺失、候选损坏、协议失配与双坏关闭。ARM 错架构在停机前拒绝。
+- **待验**：严格双身份 Gateway Chromium/WebKit 需完整 UID/GID 映射；CI、两架构签名与 fnOS 真机另验。回滚用下一节同架构 C1 包及其可信回执，保留版本钉、用户目录及原环境证据。
+
+## 1.8.5 组件更新与旧版兼容（2027-01-01）
+
+C 轮第一批 T12。主会话实现与验证，子代理只读调查入口能力。Linux x86_64、glibc 2.36、Python 3.12.4、Node 24.24.0、Rust 1.99.1、fnpack 1.3.4。基于下一节 B 包的输入，HEAD `84b4277dcd50422d0501190823d4231aa7650de4` 加工作树，交付树 `639b662bef13392e329ed3fcd70310fb5beb483c3ea821bd4bbe0e28d5eaf7f8`，101 个变更输入 `f53bb1e1d4b7a9e22719e2bf8ba3f436dec2b32a34cbb28c234fc9ee8a40a3ac`。
+
+- **变更**：`supervisor/src/install/base_path_patch/components.rs` 计算五组指纹。`runtime-health`、`upgrade-health` 给出运行、锁定重建、迁移及入口能力。首次旧标记沿用原规则，更新时没有回执则按钉完整安装。后续同锁增量在独立副本核验变更和删除项，随 v2 事务切换；内置前端单独校验。官方 Console 仍随 venv 暂存、切换，需预留副本空间。独立静态目录属 T13b。
+- **回调**：B 包在原 `scripts/test-platform-callbacks.py --filter upgrade` 复现 22/46 失败。平台临时禁启导致更新提交后未按要求启动；旧用例也把首迁的官方前端偏好认作新增用户数据，且设置停机后仍直接等待端口。私有 `install` 传入 `platform_start`，记录与原运行状态分开，提交前仍按原状态回滚。测试验证偏好内容、属主和 0600，并先确认停机、再手动启动检查 PID 和版本。普通 release 跑 `python3 -B scripts/test-platform-callbacks.py` 99/99；复用成品 x86 监督者跑 `--filter upgrade` 46/46。
+- **验证**：在独立用户、PID、挂载、网络命名空间、回环网及独立临时目录运行。`cargo fmt --all -- --check`、`cargo clippy --locked --all-targets -- -D warnings`、`STRICT_CI=1 bash scripts/lint.sh`、`python3 -B scripts/gen-audit.py --check` 通过。`cargo test --locked` 按 UID 1000 跑 577 项监督者和 15 项运行时，UID 0 跑 `real_uds_sse_quota_keeps_status_and_authenticated_readiness_available`、`check_identity_accepts_cmdline_when_another_users_exe_is_unreadable` 两项；合计 594 项。`python3 -B scripts/run-console-static-tests.py --wheelhouse <缓存> --all-shipping` 三版各 35 项通过。Web 输入沿用 B 轮类型检查和 424 项结果。
+- **事务**：`cargo build --release --locked --bin qwenpaw-supervisor --bin qwenpaw-test-runtime` 与 `cargo build --release --locked --features test-hooks --target-dir target/test-hooks --bin qwenpaw-supervisor`。GNU 普通监督者、测试运行时、故障注入监督者 SHA-256 依次为 `c9ab1cccae82698ad71df6f2ded70cae37cbc943701fbb0adbb89afae645cb43`、`f6bae23d418828955b852855ac7bb072528345043c0e50a4e193a64655ce185f`、`dfb002403a7a7f8c9f627d03dd64180b1c59a8d2c2d0cf148d2dcd17ba455382`。`bash scripts/test-lifecycle.sh` 和 `bash scripts/test-venv-recovery.sh` 七处 SIGKILL 通过。普通 release 与下列 x86 包内 `cmd/qwenpaw-supervisor`（设 `QWENPAW_TEST_SUP_BIN`）分别执行 `python3 -B scripts/test-locked-install.py`。三版使用隔离 HTTPS 索引、真实 pip/uv 与测试 wheel：单改 Console、后端只改对应指纹，pip 日志与环境证据支持复用；换锁触发重建；缺锁、回执不全及已绑定入口不兼容在停机前拒绝；坏缓存回滚，保留数据、版本钉与停机状态。
+- **成品**：`./fpk build qwenpaw` 和追加 `--arm` 各含 preflight 和包审计。`python3 -B scripts/test-builtin-console.py <包> <包摘要>`，ARM 加 `--runner /usr/bin/qemu-aarch64-static`。成品监督者搭配宿主测试运行时，官方→内置→官方及损坏回退通过，ARM 另验错误架构 409 保留原进程。两包监督者 SHA-256 依次为 `eafbb78fa78297dc46d7055258a79a03beeb9ca66ef281dfd1608743888b71c1`、`6553061fe410280e026ba4e75c8effa46dd5d946e4b5c1c3ffaf7e6858676b89`。以下为文件名、包 SHA-256、构建日志中的可信回执 SHA-256：
+
+```text
+qwenpaw-1.8.5-x86-debug.fpk  24b53e72e8ba390e12cfdfc937451ca9e43fa26e1db6704f5e6f1b5bd3e83e81  415f59bce3ef7b2a7b48acdc63e25d4f39ffc4a3a5409adf3cfdc85050f774c7
+qwenpaw-1.8.5-arm-debug.fpk  0b569c0f5d36d09c23dab33046ab1280add79b082e87269863bff0003c3688cb  db34705fe32405a727179d06853c19a20844590ccf98c103cb1c523f3c7d2426
+```
+
+`./fpk compare` 仅 12 项允许差异，`shared/fnos-fpk-tools/test-receipt.py` 四组通过。回退先在当前监督者完成未决事务恢复，核验下一节同架构历史包及回执，停服并恢复原环境、版本钉、配置与数据快照。完整 UID 映射的 Gateway 浏览器联验、CI、签名、两架构真机、断电和性能基准待验。
+
+## 1.8.5 双架构依赖与运行时预检（2027-01-01）
+
+B 轮 T05–T08，主会话实现本仓、执行核心验证并复核共享工具。Linux x86_64、glibc 2.36、Python 3.12.4、Node 24.24.0、Rust 1.99.1、fnpack 1.3.4。`84b4277dcd50422d0501190823d4231aa7650de4` 加工作树，回执的构建输入树 SHA-256 `0d89ca1887d5f1bdcd697378afc59cffc645f79a2797e45a85c7568d4f620030`，89 个变更输入 `6202da83c5f84f65eee908f0407c60006cb752b6f2c8227a8623472732caba3f`。旧候选见下一节。
+
+- `./fpk build qwenpaw`、`./fpk build qwenpaw --arm` 通过 preflight、暂存及成品审计。下列每行是文件名、FPK SHA-256、构建时留存的可信回执 SHA-256。包与同名 `.receipt.json` 一并保留；复审时从可信记录取末列，执行 `python3 -B scripts/fnos_receipt.py verify <包> <回执摘要>`。
+
+```text
+qwenpaw-1.8.5-x86-debug.fpk  cd10e9261407ae1b310bcf580e1bc8282c66740c874aec3f9b8ca91e3774f60e  8741d4fb9d62d2a5182c97684fa84540c4bcca17fb019eb9afa65265744d0afa
+qwenpaw-1.8.5-arm-debug.fpk  1c3fd0aa60502781c8dcf040f55e98fb8ea6567d59e96a9ec1d3db42ab931fbc  7e7247c4d66723c21212083613e70207df85129a7aa774aabea3ea3fd07961d0
+```
+
+- `./fpk compare <x86包> <回执摘要> <ARM包> <回执摘要>`：12 处白名单差异，含外层清单、两份监督者、三版各两份锁及其补丁清单。14 个 dsh-web 文件字节与模式一致。故意修改已验证的内置入口摘要或构建输入计数，分别被白名单和同批校验拒绝。
+- `python3 -B scripts/target_locks.py --refresh <元数据> --wheelhouse <离线目录> --download` 核实 200 个精确包版本、259 份制品、202 次 ELF 检查。来源 `scripts/cp312-sources.json` SHA-256 `6b6e1c2f6a130cf82cfe4e9144b23b10cc4c3fc16af47ce2f8c449deee2fb438`，工作区缓存 `.cache/qwenpaw-cp312-6b6e1c2f6a130cf8/`。日常复核省去 `--refresh` 和 `--download`。`alibabacloud-tea==0.4.3`、`proxy-tools==0.1.0` 在独立 venv 内用引导锁的 setuptools 80.9.0、wheel 0.45.1 构建。`python3 -B scripts/test-shipping-console.py` 7 项通过，撤掉 ARM numpy 后精确报 `aarch64/cp312` 与 `numpy==2.5.5`。
+- **实装**：逐版对照两包内 bootstrap 与 requirements 锁。原生 `python3 -B scripts/test-target-locks.py <离线目录> --platform x86`，另以 `--platform arm --cross-output <站点>` 做目标组装。ARM64 用户态用 `qemu-aarch64-static -L <sysroot>` 运行 aarch64 CPython 3.12.16、pip 和 uv 0.13.12，Debian bookworm glibc 2.36；子解释器通过测试启动器转入 QEMU，补模拟 CPU 拓扑，onnxruntime 报厂商未知后导入成功。逐次在新 venv 内 `pip --python <解释器> install --no-index --no-deps --require-hashes --find-links <离线目录> -r bootstrap.lock`，再 `uv pip install --python <解释器> --no-index --find-links <离线目录> --require-hashes --no-build-isolation --upgrade -r requirements.lock`，`UV_LINK_MODE=copy`。
+- 两架构分别跑 `2.3.0.post1`、`2.3.1`、`2.3.1.post1` 三版冷装、热装、污染后恢复，18 组均通过。每版依次为 194/185/185 个依赖钉、197/187/187 个已安装包、91/87/87 个 ELF；`uv pip check`、精确版本及 numpy、cryptography、grpc、PIL、pydantic_core、onnxruntime、Tea、proxy_tools、qwenpaw 实际导入通过。热装后测试驱动修改缓存文件、确认摘要变化并隔离旧缓存，再装后核对内容；线上遇到损坏时保留现场，停止安装后将对应缓存移到私有隔离目录再重试。
+- **运行时**：注册路径优先，启动时重新解析套件，校验 ELF、Node 24、CPython 3.12 SOABI、ssl 和 ctypes。安装、重启与配置切换先预检。跨卷重绑覆盖注册目录优先、失效目录和错误架构；旧 venv 的绝对入口失效时修复应用中心套件并按原版本重建。两个包按下一节同样隔离条件执行 `python3 -B scripts/test-builtin-console.py <包> <包摘要>`（ARM 加 `--runner /usr/bin/qemu-aarch64-static`），成品监督者配合普通测试运行时验证切换与损坏回退。ARM 运行中把入口换为 x86 ELF，重启返回 409，原 PID 和启动时间均保留。此夹具与完整依赖实装分开执行。
+- **本地门禁**：`cargo test --locked` 分普通/根 UID 隔离运行合计 593 项，`cargo clippy --locked --all-targets -- -D warnings`、`STRICT_CI=1 bash scripts/lint.sh`、`python3 -B scripts/gen-audit.py --check`、Web `npm run typecheck` 与 `STRICT_CI=1 QWENPAW_UI_ARTIFACT_DIR=<隔离目录> npm test` 424 项通过。`python3 -B scripts/test-locked-install.py` 三版冷热装、缺锁保 PID、未知缓存变更拒绝与旧环境恢复，`bash scripts/test-lifecycle.sh`、`bash scripts/test-venv-recovery.sh` 七点 SIGKILL 通过。GNU 普通 release、普通测试运行时、独立 test-hooks 监督者 SHA-256 依次为 `e3e1fedfe2c981b8440f8dc262e30303f645d7d1eb10706307beda1cb5a0703d`、`f6bae23d418828955b852855ac7bb072528345043c0e50a4e193a64655ce185f`、`1132ce6e31ab47f6ff39ca2a3bc76ad17fb2e61c4d2695d32b6e11a0d2ec9e00`。
+- **放行条件**：前轮两条严格 Gateway 夹具因单 UID 映射 `chown` 失败，待在能同时映射网关与应用身份的环境复验。完整内核双入口、CI、签名、双架构真机与断电待验。未提交失败按事务记录恢复原环境、版本钉和期望启停状态，已提交则补钉收尾。整包回退先停服，使用下节相同架构历史包和匹配的状态、数据及环境快照。
+
+## 1.8.5 内置对话前端候选（2026-12-31）
+
+T13a，主会话集成与验收，独立仓构建和只读复核并行。`main@84b4277d` 加本轮工作树，成品以本节摘要识别。下方两批 1.8.5 为历史候选。本次构建之后另有反代设置、日志检索编辑进入工作树。集成抽查中前端选择用例通过，`npm run typecheck` 曾在 `LogsSection.vue` 的 `queryInput` 未定义处失败；后续按实际工作树重新核对该批变化。
+
+- 原始输入：`vendor/dsh-web/dsh-web.qpa` 0.1.2，SHA-256 `5a22b1a35616707bac9909fb28b05ddaa8e851d3b6e18c65b7ec98e2703c7de0`；回执 `7cbd203e35afc7395eab4dfb06ca113eb47ad02b1101b81788f9cbc5018bd416`。独立仓保留 41 个输入的快照，回执 `source.treeDigest` 为 `3cec86b7a2ca47f49832561e9efe186df987594126b41d2c2f37758261651020`。核对 Apache-2.0 项目、dsh MIT、8 个捆绑依赖（DOMPurify 选 Apache-2.0，含 Cure53 横幅）与构建辅助代码声明。兼容内核仅 `2.3.1.post1`，实核官方 wheel `26a5a02ab9103dd40986559d7dbdc0e4c6c750f15ca89b43999286c793d97a9c` 的 METADATA 和原生路径渲染模块。
+- `./fpk build qwenpaw`、`./fpk build qwenpaw --arm` 均通过 preflight、包审计及 `sha256sum -c`。`qwenpaw-1.8.5-x86-debug.fpk`（50,280,470 字节）`4819b088d1910ee3f44b5b9ba340337f793d7f1a5d1120d7ff396a46684b9683`；`qwenpaw-1.8.5-arm-debug.fpk`（50,237,523 字节）`08d07b744ea55ba7b28ccf4f5592ef8da99ef102f1fd347fc93a89be60adbcfa`。内层监督者分别 `7f2efbf7f56edf44f9e6dc691b8ea5d222049652b2638e18f8572095dff03578`、`6a7c2365dc3faf2dd51e0687580e0877a4be371f9d20d18e924dbe09b6ad0e84`。两个 `www/dsh-web` 的 14 个普通文件均为 0444，路径、内容和权限逐个相同，清单 `a805c34ea706fe63f11e15d892c2fc36b8198b7da0ad64cf6e382bc3d475e659`。缺件或改变任一锁输入时 `python3 -B scripts/test-shipping-console.py` 验证拒绝构建。
+- 成品离线：Linux x86_64，`unshare --map-user=1000 --map-group=1000 --keep-caps -mpfn --mount-proc`，挂隔离 `/tmp`，仅启用回环。由 PID 1 的 Python 驱动用 `subprocess.run(..., start_new_session=True)` 运行 `python3 -B scripts/test-builtin-console.py <FPK> <SHA256>`，ARM64 加 `--runner /usr/bin/qemu-aarch64-static`。两种成品监督者均配合宿主普通 `qwenpaw-test-runtime`、受控注册记录和真实协议文件，经管理 HTTP 验证仅密钥被拒、过期 409、保存时 PID/starttime 不变、停机保存保持停止、官方 → 内置 → 官方、删内置入口后回退。每次核对 `-m qwenpaw app --host 127.0.0.1`、静态目录、受管进程健康探活；切换前后环境、钉、静态内容与模式的组合指纹均为 `7e3616e2e267dc2d88540b350ebbfdf8c64d5e2ed0c29464ed460d0a9eb7571f`。
+- 分层浏览器：Chromium 从两份 FPK 取真实页面，回环夹具按 `/` 和 `/app/qwenpaw/web/` 渲染入口，模拟 `/api/auth/status`、`POST /api/auth/login`、`/api/agents`、`/api/chats` 与 `POST /api/console/chat`。登录、`/chat` 刷新、全部 10 个资产逐字节、REST 与两段 SSE 渲染通过。x86 根/前缀 54/53、ARM64 根/前缀 53/53 个本地请求（含资产复取），外部请求 0。`python3 -B scripts/run-console-static-tests.py --wheelhouse <离线目录> --all-shipping` 另以真实路由和鉴权中间件、模拟账号校验，各版 35 项通过；只有 2.3.1.post1 运行延后加载专项，另两版按条件跳过。2.3.0.post1 不替换路径 meta，保持拒绝选择。
+- 本地：`cargo test --locked`（分 UID 573+15+2）、`cargo clippy --locked --all-targets -- -D warnings`、`STRICT_CI=1 bash scripts/lint.sh`、`python3 -B scripts/gen-audit.py --check`、候选构建输入 `npm test` 419 项及 `npm run typecheck` 通过。`python3 -B scripts/test-locked-install.py` 三版、`bash scripts/test-lifecycle.sh`、`bash scripts/test-venv-recovery.sh` 七个断点通过；普通 release、独立 test-hooks、普通运行时分别 `c5ae62ee047643b7a6b09e7c76b7d3feb12e033c4c9c069d95ab55c6aa399823`、`c9ae39e06da3224afb0a883e2f70bc2f9a889bfa8178a01b03cfc0c60ed87552`、`f6bae23d418828955b852855ac7bb072528345043c0e50a4e193a64655ce185f`。
+- 阻塞和回退：严格 `npm run test:e2e:gateway --prefix web` 与 `npm run test:e2e:gateway:webkit --prefix web` 在夹具 chown 返回 EINVAL（仅一个 UID 映射），须在完整映射环境复验。真实注册、网关与独立反代串联完整内核、全过程进程追踪、CI、签名和双架构真机仍待验。前端先选择官方并重启；官方缺件时管理台修复内核。旧 `console-addon.json` 保留，整包回退应停服后恢复同架构旧包、原环境、钉与对应状态快照。
+
+## 1.8.5 开发候选：精确计划与停机意图（2026-12-31）
+
+`main@84b4277d` 加工作树。T03/T04：精确版本贯穿计划、实装和版本钉，随包锁在停服前核验；安装记录 v2 将原有环境、原运行状态与目标意图分开。未提交按记录回滚，提交后补钉清理。遇到不兼容记录、备份冲突或没有记录的非空回滚目录，保留现场并阻断自动恢复。降级前先由本版完成收尾，停服后配套恢复同平台旧包、旧环境、版本钉和状态快照。
+
+- `./fpk build qwenpaw` 和 `--arm`（工作区根）通过 preflight、`scripts/audit-fpk.sh` 及摘要复核。x86 `qwenpaw-1.8.5-x86-debug.fpk` 为 `1333fabf2b1f6c982f35bb21f4bcf540940640f4ccaf16ed693d28a091d5b15a`；ARM64 `qwenpaw-1.8.5-arm-debug.fpk` 为 `8b12bfcc65d9ff5b4a92e3a3c0eb09f1de5fce2a47bfce895211449cf75b0eef`。旧 x86 `d232d20a…` 已由归集器转入历史。
+- 本机 Linux x64，独立进程、挂载和网络命名空间。普通 release 监督者 `ba7a0cc244caa5d1d68c11b1228b4b1bb6a727ec26aa0728036c40b3218ff585`，单独 `test-hooks` 监督者 `0661a72ca55e940f0a7ba73e8fb246110d989f5df8850a766f2dd7b4ae341865`，普通测试运行时 `f6bae23d418828955b852855ac7bb072528345043c0e50a4e193a64655ce185f`。`scripts/test-venv-recovery.sh` 七点通过，拉起断点在首次探活前；提交前恢复 `1.0.0`，写钉后及已提交保留 `2.0.0`。`scripts/test-lifecycle.sh` 通过。`scripts/test-locked-install.py` 使用本地 HTTPS 夹具和真实 pip/uv，三版均验证别名、复用精确版本、缺锁保留旧 PID、缓存异常回滚及停机重装。浮动选择另在 Rust 安装任务中使用回环 Simple 索引验证。
+- `cargo test --locked` 分 UID 执行：UID 1000 下监督者 572 项及运行时 15 项，UID 0 下另两项身份用例，均通过。严格 Clippy、lint、审计报告校验、Web 419 项与类型检查通过。Chromium 和 WebKit Gateway E2E 均在测试夹具 `chown` 失败（宿主只映射一个 UID），待双 UID 环境复验。CI、签名和真机待验。
+- T13a 的独立输入 `dsh-web-0.1.1.qpa` 已完成可复现构建，仍待源码冻结和再分发审核。本批 FPK 仍沿用工作树的可选导入流程，内置选择及迁移待实现。
+
+## 1.8.5 未签名包：可选 dsh-web 对话前端（2026-12-30）
+
+本机 `main@c2790d6` 加当前工作树构建。x86 调试包 `产物/qwenpaw/未签名/qwenpaw-1.8.5-x86-debug.fpk`（49,951,085 字节），SHA-256 `d232d20af2f9886bebe246cc955e7721b49b03ed6d7d9ea7933868d99590cf7d`。独立仓 `main@b250e66` 加本地打包改动，`release/dsh-web-0.1.0.qpa`（1,140,711 字节），SHA-256 `ab9818dc0e688a1087bfa8432cd04e672d97649bfd827f47d3fa3b43444beb2b`。此包声明内核 `2.3.1.post1`。
+
+- 通过：独立仓 4 项交互与 2 项打包测试、主仓 Web 416 项、类型检查与体积预算、Rust 定向测试、严格 Clippy、lint、FPK 审计和两包摘要。Rust 网关测试使用实包和内核替身，核对下次启动目录及全部 11 个文件；合成包覆盖升级、切回官方、前一版、过期请求、损坏与权限恢复。
+- Chromium 用成品 FPK 提取的管理页和模拟 HTTP 响应核对实际 `.qpa` 提交（中文 Miuix 375px、英文飞牛 1280px），用模拟鉴权接口核对根路径及网关前缀下的外挂登录表单。当前沙箱只映射单 UID，双 UID 的普通 release 网关联验、真实内核对话及 fnOS 真机验收待执行。
+
+## 1.8.4 未签名包：S001 旧内核退出与升级（2026-12-30）
+
+本轮使用 `main@c2790d6` 加 S001 工作树变更构建的 `qwenpaw-1.8.4-x86-debug.fpk`（49,879,903 字节），已归集到工作区 `产物/qwenpaw/未签名/`。FPK SHA-256 `6e0b259cb0dba1b349c0725321e7e4cd8df912e652c8036316b10e93ad4181ca`，包内 `cmd`、`app/bin` 两处普通 release 监督者 SHA-256 均为 `416a3d50adc599711534e2b6f0b6f4e4050b58610e507f5b4d0dfdf18a6c1422`。以下结论按此摘要识别；后续并行开发的安装分段耗时日志另验。
+
+- 旧内核退出：版本钉沿用平台精确解析。双 UID 无网络设备的 QEMU TCG 中，使用 1.8.0、1.8.4 原包入口和 `2.2.2.post1` 行为替身，保留 `Version: 2.2.2.post1\r\n`、venv、数据及偏好。挂载路径的 PawApp 会话 DELETE 从 405 变为 204，带或不带 Cookie 都返回 `no-store`，仅清除匹配项。上游拒绝仍为 401，其他路径及 POST 仍为 405。快速升级时原安装回调多启动一次，导致正式启动触发 120 秒内 3 次的保护；改为平台交接时由升级回调检查并启动，原限次回归通过。
+- `2.2.2.post1` 原地保留：另取 [PyPI 官方 wheel](https://pypi.org/project/qwenpaw/2.2.2.post1/#files)（SHA-256 `5ac4b86940870edb76c29ba4fdcbf9f144693d74ac0dbcc221ef60c85adfdee7`），用独立锁准备 243 个包，逐字节比对 `qwenpaw/` 下 3249 个文件。用 1.8.0 原包创建账号并登录，保留旧式版本钉，走 `upgrade_init`、换壳、`install_callback`、`upgrade_callback`、`main start`。1.8.4 复用原 venv、解释器和旧内核，原账号可登录、默认 Agent 可用，清华源、32123、debug 和数据保留，直连旧内核退出清理前后均为 405。首轮发现 `agent.json` 有差异；与仅重启 1.8.0 对照，均由该内核 `config/config.py` 的 `_migrate_access_control_fields` 移除相同的 54 个旧渠道默认字段，逐项核对其余 JSON 值一致。
+- `2.2.2.post1` 网关联验：另在无网卡 QEMU TCG（2 vCPU、2192 MiB、网关 UID 0、服务 UID 1000）中运行同一官方内核和 1.8.4 包内监督者。经挂载网关注册、登录成功；工作区启动完成后，默认 Agent 返回 `idle`。带登录凭证直连 DELETE 返回 405，挂载 DELETE 带及不带 Cookie 均返回 204/no-store，仅清除匹配的 PawApp Cookie。为实际触发上游拒绝，在此隔离副本关闭旧内核的默认回环免登录，未登录时直连与网关均为 401，未下发清理 Cookie。停止后哨兵存活。该软件仿真环境 `main start` 后 88.9 秒才取得版本响应；原地升级回调的 60 秒窗口在上面的原生隔离环境中验证。
+- `2.3.1` 原地保留：在独立用户、PID、挂载和网络命名空间、私有 tmpfs 中，经本地 HTTPS 索引安装官方 wheel。历史签名原包按交接摘要取样，调用包内入口模拟平台交接。1.8.0（`f373d27f…`）→ 1.8.4 保留 `2.3.1` 原 venv 和解释器，未触发安装事务，复核 967 项载荷和 2793 项删除清单。原账号重新登录、默认 Agent 状态可用；根配置及工作区 `agent.json`、测试数据文件内容与权限、版本钉、自定义 HTTPS 源、端口 32123、debug 日志级别均保留。
+- `2.3.1.post1` 同版本更新：1.8.2（`47c4fc3f…`，旧补丁 `473609db…`，925/1815）和 1.8.3（`9f9b5ed6…`，旧补丁 `3ae4afaa…`，930/1815）分别升级至 1.8.4。两组均先在临时 staging 中移走 CLI 入口，观察到新环境 `activated`、原环境进入备份，再因 `kernel_exited` 失败。无平台交接令牌的故障组可直接核对 `seq=1`、`failed`、`recovery_required=false`，原 venv、解释器、补丁和服务均恢复。随后带平台交接令牌正常升级，观察到 `committed`、`Done`，补丁指纹变为 `40197a56…`（930 项载荷、2320 项删除）。每次均核对实际运行版本、账号登录、默认 Agent、数据及设置，事务目录清空，独立哨兵存活。
+- 门禁：26 项 Rust 定向测试、fmt、全目标严格 Clippy、严格 lint、preflight、审计报告检查、面板预算、打包和归集审计均通过。包内监督者配普通测试运行时（SHA-256 `d37ff59859bb171894a5cf7c0b28258162cfda6d069008f176875f0ce159f1e4`）通过 46 项升级场景和 1 项持续限次场景。包内 manifest、395 字更新日志和四份向导与构建源一致。
+- 待验：J5005 冷启动分段耗时与公网镜像、托管 CI、WebKit（需双 UID 及 Playwright WebKit 2215 和系统库）、正式签名包的 fnOS 真机升级、旧内核浏览器退出和应用中心 `update/info` 中的 `wizardInfo.changeLog`。
 
 ## 1.8.3 工作树：低并发安装复测（2026-12-29）
 
@@ -694,7 +969,7 @@
 
 2026-12-13，用户先确认 1.7.0 已送审，随后确认已下架。下方签名包摘要来自本地验签记录，实际送审文件的摘要尚未单独核对。
 
-提交 `3048e54` 保留 1.6.9 的三版载荷，优化安装、配置和升级向导，改进多实例停服、保留数据卸载及完整删除重试。正式基线仍为 `2.3.0.post1`，`2.3.1b2`、`2.3.1b3` 仅供手动预适配。更新摘要见 [README](../README.md#168170-更新汇总)。
+提交 `3048e54` 保留 1.6.9 的三版载荷，优化安装、配置和升级向导，改进多实例停服、保留数据卸载及完整删除重试。正式基线仍为 `2.3.0.post1`，`2.3.1b2`、`2.3.1b3` 仅供手动预适配。更新摘要见 [README](../README.md#更早版本摘要)。
 
 - 无签名测试包 `build/candidates/1.7.0-debug/qwenpaw-1.7.0-x86-debug.fpk` 共 48,293,343 字节，SHA256 `ff759ebb1d1c57540475267d4e23eeff17e52d8d59601fb297a6c746042ac785`。包内两份 supervisor 与构建程序一致，SHA256 `3273e59557b9ce3e09aea1a3c1fe1f951191056639ea86aeceea794a4602985f`。已核对版本、更新日志、向导、回调、1,591 份共享资源及逐版清单合计 3,075 个文件。
 - 首包快速重启时报告已停服，新实例却无法取得 `supervisor.lock`。隔离用例保留最后一个锁引用，证实旧逻辑提前返回成功。现已在正常停服剩余时限内等待锁释放，最多 2 秒。同一用例修复后通过。新包验证了短暂占锁后同一次重启成功、持续占锁时保留登记并拒绝启动，以及 60 轮并发启停和配置回调。

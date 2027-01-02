@@ -389,6 +389,16 @@ if payload.get("ok") is not True or payload.get("success") is not True:
 PYRESP
 }
 
+wait_runtime_version() {
+    local attempt
+    for ((attempt = 1; attempt <= 50; attempt++)); do
+        if verify_endpoint_version "$@"; then return 0; fi
+        sleep 0.1
+    done
+    printf '  [FAIL] 未就绪: 端口 %s，预期版本 %s\n' "$1" "$2" >&2
+    return 1
+}
+
 verify_endpoint_version() {
     local port="$1" expected="$2" body_file="$3"
     curl --silent --show-error --fail --connect-timeout 1 --max-time 3 \
@@ -464,6 +474,10 @@ txs = sorted(glob.glob(str(home / ".venv.transaction.*.json")))
 if len(txs) != 1:
     raise SystemExit(f"expected one transaction record, found {txs!r}")
 record = json.loads(pathlib.Path(txs[0]).read_text())
+if record.get('schema_version') != 2 or record.get('target_version') != '2.0.0':
+    raise SystemExit('transaction did not freeze the resolved version')
+if any(record.get(field) is not True for field in ('had_environment', 'was_running', 'desired_running')):
+    raise SystemExit('missing running service recovery intent')
 phases = {
     "after_prepare": "prepared",
     "after_rename_backup": "backed_up",
@@ -512,7 +526,10 @@ if needs_runtime:
     if len(identity) != 2 or not identity[0].isdigit() or not identity[1].isdigit():
         raise SystemExit("invalid managed runtime identity marker")
     if not any(line.strip() == f"pid={identity[0]} version=2.0.0" for line in health_log.read_text().splitlines()):
-        raise SystemExit("KernelManager health check did not receive the installed version from the managed runtime")
+        raise SystemExit("managed runtime did not serve the installed version under its own PID")
+elif point == 'after_prepare':
+    if not marker.is_file() or 'version=1.0.0' not in health_log.read_text():
+        raise SystemExit('old service was not live before prepare')
 elif marker.exists() or health_log.exists():
     raise SystemExit("managed runtime started before this crash injection point")
 PYCRASH
@@ -635,6 +652,9 @@ run_crash_test() (
         exit 1
     fi
 
+    curl --silent --show-error --fail --connect-timeout 2 --max-time 10 -X POST \
+        -H "X-Supervisor-Token: $token" "http://127.0.0.1:$PORT_SUP/start" -o "$test_dir/start.json" || exit 1
+    wait_runtime_version "$PORT_KERNEL" "1.0.0" "$test_dir/version-before-install.json" || exit 1
     if install_http_code="$(curl --silent --show-error --connect-timeout 2 --max-time 10 \
         --output "$install_response" --write-out '%{http_code}' -X POST \
         "http://127.0.0.1:$PORT_SUP/kernel/install" \
@@ -700,6 +720,13 @@ run_crash_test() (
     fi
 
     runtime_marker="$test_dir/home/venv/.qwenpaw-test-runtime.pid"
+    if [ "$point" = after_spawn_before_commit ]; then
+        if [ -s "$test_dir/home/venv/.qwenpaw-test-runtime-health" ]; then
+            printf '  [FAIL] %s: 注入前已发生健康探测\n' "$desc" >&2
+            exit 1
+        fi
+        wait_runtime_version "$PORT_KERNEL" "2.0.0" "$test_dir/version-after-spawn.json" || exit 1
+    fi
     case "$point" in
         after_health_checked|after_pin_written|after_commit|after_spawn_before_commit)
             expected_runtime=1
@@ -822,16 +849,13 @@ run_crash_test() (
                     exit 1
                 fi
             fi
-            if ! assert_port_closed "$PORT_KERNEL" "$desc 恢复回滚"; then
-                exit 1
-            fi
-            ;;
-        *)
-            if ! assert_port_closed "$PORT_KERNEL" "$desc 未启动内核"; then
-                exit 1
-            fi
             ;;
     esac
+    wait_runtime_version "$PORT_KERNEL" "$expect_ver" "$test_dir/version-after-recovery.json" || exit 1
+    read_runtime_identity "$runtime_marker" || exit 1
+    RUNTIME_ROOT="$test_dir"
+    RUNTIME_EXE_ID="$(stat -Lc '%d:%i' -- "$test_dir/home/venv/bin/python3")" || exit 1
+    runtime_identity_matches "$RUNTIME_PID" "$RUNTIME_EXE_ID" "$test_dir" "$RUNTIME_START" || exit 1
 
     if ! stop_owned_supervisor; then
         printf '  [FAIL] %s: 恢复 supervisor 清理失败\n' "$desc" >&2

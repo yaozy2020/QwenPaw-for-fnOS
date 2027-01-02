@@ -430,10 +430,21 @@ fn install_package(args: &[OsString]) -> io::Result<()> {
             "pip target version is invalid",
         ));
     }
-    fs::write(
-        current_venv_dir()?.join("installed"),
-        format!("{version}\n"),
-    )?;
+    let venv = current_venv_dir()?;
+    let site = venv.join("lib/python3.12/site-packages");
+    if site.join("qwenpaw").is_dir()
+        && version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.')
+    {
+        let dist = site.join(format!("qwenpaw-{version}.dist-info"));
+        fs::create_dir(&dist)?;
+        fs::write(
+            dist.join("METADATA"),
+            format!("Name: qwenpaw\nVersion: {version}\n"),
+        )?;
+    }
+    fs::write(venv.join("installed"), format!("{version}\n"))?;
     println!("Successfully installed qwenpaw-{version}");
     Ok(())
 }
@@ -607,7 +618,18 @@ fn handle_request(mut stream: TcpStream, venv: &Path, pid: u32) -> io::Result<()
         }
         let version = installed_version(venv)?;
         append_health_record(venv, pid, &version)?;
-        let body = format!("{{\"version\":{}}}", json_string(&version));
+        let body = if request
+            .windows(b"X-Fnos-Readiness: 1\r\n".len())
+            .any(|line| line.eq_ignore_ascii_case(b"X-Fnos-Readiness: 1\r\n"))
+        {
+            let ready = !venv.join(".test-default-pending").exists();
+            format!(
+                "{{\"version\":{},\"fnos_core_ready\":{ready}}}",
+                json_string(&version)
+            )
+        } else {
+            format!("{{\"version\":{}}}", json_string(&version))
+        };
         write_response(&mut stream, "200 OK", "application/json", body.as_bytes())
     } else if method == "GET" && path == "/api/auth/status" {
         match fs::read(venv.join(".qwenpaw-test-runtime-auth-response")) {

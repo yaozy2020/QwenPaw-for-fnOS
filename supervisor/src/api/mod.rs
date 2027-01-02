@@ -19,6 +19,7 @@ use crate::{
 
 mod authorized_dirs;
 mod installation;
+pub(crate) use installation::task_status;
 mod lifecycle;
 mod logs;
 mod metrics;
@@ -95,6 +96,7 @@ impl std::ops::DerefMut for AppState {
 pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/status", get(status))
+        .route("/console-addon", get(console_addon).post(console_addon))
         .route("/start", post(start))
         .route("/stop", post(stop))
         .route("/restart", post(restart))
@@ -116,7 +118,6 @@ pub fn build_router(state: AppState) -> Router {
             "/web-proxy/port",
             get(settings::web_proxy_port_get).post(settings::web_proxy_port_set),
         )
-        .route("/entry-login/migrate", post(settings::entry_migrate))
         .route("/settings", post(settings))
         .route("/settings/status", get(settings::settings_status))
         .route(
@@ -192,6 +193,31 @@ async fn finish_mutation(
         .unwrap_or_else(|_| err_json(StatusCode::INTERNAL_SERVER_ERROR, "管理任务结果不可用"))
 }
 
+async fn console_addon(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    request: Request<axum::body::Body>,
+) -> axum::response::Response {
+    if !check_token(&state.token, &request) {
+        return err_json(StatusCode::UNAUTHORIZED, "invalid token");
+    }
+    let body = if request.method() == axum::http::Method::POST {
+        match axum::body::to_bytes(request.into_body(), 1024).await {
+            Ok(bytes) => Some(bytes),
+            Err(_) => return err_json(StatusCode::PAYLOAD_TOO_LARGE, "request body too large"),
+        }
+    } else {
+        None
+    };
+    match tokio::task::spawn_blocking(move || state.core.console_addon(body.as_deref())).await {
+        Ok(Ok(status)) => Json(status).into_response(),
+        Ok(Err(error)) => management_error_response(error),
+        Err(_) => err_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "对话前端管理任务异常退出",
+        ),
+    }
+}
+
 fn check_token(token: &str, req: &Request<axum::body::Body>) -> bool {
     match req.headers().get("X-Supervisor-Token") {
         Some(v) => subtle_eq(v.to_str().unwrap_or(""), token),
@@ -218,9 +244,15 @@ fn err_json(code: StatusCode, msg: &str) -> axum::response::Response {
 }
 
 pub(super) fn err_json_code(status: StatusCode, code: &str, msg: &str) -> axum::response::Response {
+    let action = match code {
+        "recovery_pending" => "recover",
+        "operation_failed" => "check_logs",
+        "stale_revision" | "install_busy" | "operation_in_progress" => "refresh",
+        _ => "none",
+    };
     (
         status,
-        Json(json!({"ok": false, "success": false, "code": code, "error": msg, "message": msg})),
+        Json(json!({"ok": false, "success": false, "code": code, "reason": msg, "action": action, "error": msg, "message": msg})),
     )
         .into_response()
 }
@@ -228,6 +260,7 @@ pub(super) fn err_json_code(status: StatusCode, code: &str, msg: &str) -> axum::
 pub(crate) fn management_error_code(error: &ManagementError) -> &'static str {
     match error {
         ManagementError::OperationInProgress => "operation_in_progress",
+        ManagementError::StaleRevision => "stale_revision",
         ManagementError::RecoveryPending(_) => "recovery_pending",
         ManagementError::InstallBusy => "install_busy",
         ManagementError::InvalidSettings(_) => "invalid_settings",
@@ -238,6 +271,7 @@ pub(crate) fn management_error_code(error: &ManagementError) -> &'static str {
 pub(crate) fn management_error_status(error: &ManagementError) -> StatusCode {
     match error {
         ManagementError::OperationInProgress
+        | ManagementError::StaleRevision
         | ManagementError::RecoveryPending(_)
         | ManagementError::InstallBusy => StatusCode::CONFLICT,
         ManagementError::InvalidSettings(_) => StatusCode::BAD_REQUEST,

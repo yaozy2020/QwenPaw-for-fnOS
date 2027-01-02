@@ -108,6 +108,20 @@ mod tests {
     }
 
     #[test]
+    fn exact_aliases_use_one_shipping_identity() {
+        for alias in ["v2.3.1.post1", "V2.3.1.POST1", "2.3.1.post1"] {
+            let Some(InstallChannel::Exact(version)) = InstallChannel::parse(alias) else { panic!("{alias}") };
+            assert_eq!(version, "2.3.1.post1");
+            assert!(crate::version::has_bundled_patch(&version));
+        }
+        assert_eq!(InstallChannel::parse("LATEST"), Some(InstallChannel::Latest));
+        assert_eq!(InstallChannel::parse("Pre"), Some(InstallChannel::Beta));
+        for bad in ["vlatest", "vv2.3.1", "release", "1.2.unrecognized"] {
+            assert_eq!(InstallChannel::parse(bad), None);
+        }
+    }
+
+    #[test]
     fn channels_accept_legal_values() {
         assert!(matches!(
             InstallChannel::parse("latest"),
@@ -155,15 +169,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            uv_args(&InstallChannel::Latest),
-            vec!["pip", "install", "--upgrade", "qwenpaw"]
-        );
-        assert_eq!(
-            uv_args(&InstallChannel::Beta),
-            vec!["pip", "install", "--upgrade", "--pre", "qwenpaw"]
-        );
-        assert_eq!(
-            uv_args(&InstallChannel::Exact("2.3.0b2".into())),
+            uv_args("2.3.0b2"),
             vec!["pip", "install", "--upgrade", "qwenpaw==2.3.0b2"]
         );
     }
@@ -191,6 +197,24 @@ mod tests {
     }
 
     #[test]
+    fn running_upgrade_probes_before_the_first_cold_start_interval() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 1024];
+            let count = stream.read(&mut request).unwrap();
+            assert!(request[..count].starts_with(b"GET /web/api/version "));
+            let body = r#"{"version":"2.3.1","fnos_core_ready":true}"#;
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(400);
+        wait_for_version_deadline_at(port, "2.3.1", deadline, "/web").unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
     fn health_check_uses_the_configured_port_and_exact_version() {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -199,7 +223,7 @@ mod tests {
             let (mut stream, _) = listener.accept().unwrap();
             let mut request = [0u8; 1024];
             let _ = stream.read(&mut request);
-            let body = r#"{"version":"9.9.9"}"#;
+            let body = r#"{"version":"9.9.9","fnos_core_ready":true}"#;
             write!(
                 stream,
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -287,26 +311,31 @@ mod tests {
     }
 
     #[test]
+    fn matching_version_without_a_ready_default_agent_is_not_healthy() {
+        for response in [
+            "HTTP/1.1 200 OK\r\n\r\n{\"version\":\"2.3.0\"}",
+            "HTTP/1.1 200 OK\r\n\r\n{\"version\":\"2.3.0\",\"fnos_core_ready\":false}",
+            "HTTP/1.1 200 OK\r\n\r\n{\"version\":\"2.3.0\",\"fnos_core_ready\":\"true\"}",
+        ] {
+            let error = health_response_error(response);
+            assert!(error.contains("默认 Agent"), "{error}");
+        }
+    }
+
+    #[test]
     fn health_check_can_use_the_native_base_path() {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         let (request_tx, request_rx) = std::sync::mpsc::channel();
         let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut request = [0u8; 1024];
-            let count = stream.read(&mut request).unwrap();
-            request_tx
-                .send(String::from_utf8_lossy(&request[..count]).into_owned())
-                .unwrap();
-            let body = r#"{"version":"2.3.0"}"#;
-            write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            )
-            .unwrap();
+            for body in [r#"{"version":"2.3.0"}"#, r#"{"status":"ok","agents_loaded":["default"]}"#] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0u8; 1024];
+                let count = stream.read(&mut request).unwrap();
+                request_tx.send(String::from_utf8_lossy(&request[..count]).into_owned()).unwrap();
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+            }
         });
 
         assert!(wait_for_version_cancellable_at(
@@ -322,6 +351,7 @@ mod tests {
             .recv()
             .unwrap()
             .starts_with("GET /app/qwenpaw/web/api/version HTTP/1.1\r\n"));
+        assert!(request_rx.recv().unwrap().starts_with("GET /app/qwenpaw/web/api/healthz HTTP/1.1\r\n"));
     }
 
     #[test]
@@ -359,7 +389,7 @@ mod tests {
                         .unwrap();
                     let mut request = [0; 1024];
                     let _ = stream.read(&mut request);
-                    let body = r#"{"version":"2.0.0"}"#;
+                    let body = r#"{"version":"2.0.0","fnos_core_ready":true}"#;
                     let _ = write!(
                         stream,
                         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -376,10 +406,10 @@ mod tests {
 
     fn start_fake_install(st: &InstallState, dir: &Path, port: u16, pin: &Path) -> bool {
         st.set_base_python(dir.join("venv/base-python"));
-        st.try_start(
+        st.clone().with_install_context(true, None).try_start(
             crate::runtime::RuntimeAdapter::new(dir.join("venv"), dir, dir, "info"),
             move || port,
-            InstallChannel::Latest,
+            InstallChannel::Exact("2.0.0".into()),
             String::new(),
             dir.join("pip.log").to_string_lossy().into_owned(),
             pin.to_string_lossy().into_owned(),
@@ -613,7 +643,7 @@ mod tests {
             let observed = seen.lock().unwrap().clone();
             let _ = std::fs::remove_dir_all(&dir);
             assert_eq!(snap.phase, Phase::Failed, "{name}: {}", snap.error);
-            assert_eq!(observed, vec!["new"], "{name}: stop 必须先于 active 回滚");
+            assert_eq!(observed, vec!["old", "new"], "{name}: 先停旧实例，新实例必须先停再回滚");
         }
     }
 
@@ -739,11 +769,12 @@ mod tests {
             }),
             Arc::new(|| Err("injected spawn failure".into())),
             Arc::new(move || {
-                assert_eq!(
-                    std::fs::read_to_string(active_stop.join("installed")).unwrap(),
-                    "new"
-                );
-                stopped.lock().unwrap().push("stop");
+                let version = std::fs::read_to_string(active_stop.join("installed")).unwrap();
+                stopped.lock().unwrap().push(match version.as_str() {
+                    "old" => "stop-old",
+                    "new" => "stop-new",
+                    _ => panic!("unknown active"),
+                });
                 Ok(())
             }),
             Arc::new(move || {
@@ -775,10 +806,10 @@ mod tests {
         entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(st.snapshot().running);
         assert!(!start_fake_install(&st, &dir, 0, &dir.join("pin")));
-        assert_eq!(*order.lock().unwrap(), vec!["stop", "restore"]);
+        assert_eq!(*order.lock().unwrap(), vec!["stop-old", "stop-new", "restore"]);
         release_tx.send(()).unwrap();
         assert_eq!(wait_for_terminal(&st).phase, Phase::Failed);
-        assert_eq!(*order.lock().unwrap(), vec!["stop", "restore", "terminal"]);
+        assert_eq!(*order.lock().unwrap(), vec!["stop-old", "stop-new", "restore", "terminal"]);
         assert!(st.shutdown(Duration::from_secs(1)));
         *owner.lock().unwrap() = None;
         let _ = std::fs::remove_dir_all(&dir);
@@ -816,7 +847,7 @@ mod tests {
         release_tx.send(()).unwrap();
         assert!(st.shutdown(Duration::from_secs(2)));
         assert_eq!(st.snapshot().phase, Phase::Cancelled);
-        assert_eq!(stops.load(Ordering::SeqCst), 2);
+        assert_eq!(stops.load(Ordering::SeqCst), 3);
         assert!(!start_fake_install(&st, &dir, 0, &dir.join("pin")));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1060,6 +1091,118 @@ mod tests {
     }
 
     #[test]
+    fn cancellation_survives_interruption_and_repeated_recovery() {
+        for committed in [false, true] {
+            let dir = fake_venv("cancel-recovery");
+            let active = dir.join("venv");
+            let pin = dir.join("pin");
+            let (oc, os) = noop_callbacks();
+            let state = InstallState::new(oc, os).with_install_context(true, None);
+            state.set(|g| g.running = true);
+            let (mut tx, _) = VenvTransaction::prepare_with_python_cancellable(
+                &active,
+                88,
+                "2.0.0",
+                &pin,
+                &active.join("base-python"),
+                &state,
+                &dir.join("pid"),
+            )
+            .unwrap();
+            tx.activate().unwrap();
+            if committed {
+                tx.health_checked().unwrap();
+                tx.record.phase = TxPhase::Committed;
+                write_tx_record(&tx.tx_file, &tx.record).unwrap();
+            }
+            state.cancel();
+            if !committed {
+                tx.health_checked().unwrap();
+            }
+            let persisted: VenvTxRecord =
+                serde_json::from_slice(&std::fs::read(&tx.tx_file).unwrap()).unwrap();
+            assert_eq!(persisted.desired_running, Some(false));
+            let report = recover_pending_transactions(&active, &pin, None, &|| Ok(())).unwrap();
+            assert!(report.is_ready(), "{:?}", report.pending);
+            assert_eq!(report.desired_running, Some(false));
+            assert_eq!(report.recovered, 1);
+            assert_eq!(pin.exists(), committed);
+            let again = recover_pending_transactions(&active, &pin, None, &|| panic!()).unwrap();
+            assert!(again.is_ready());
+            assert_eq!(again.recovered, 0);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn ambiguous_prepared_preserves_staging_and_both_candidates() {
+        let dir = fake_venv("ambiguous-prepared");
+        let active = dir.join("venv");
+        let pin = dir.join("pin");
+        let tx = VenvTransaction::prepare_with_python(
+            &active,
+            90,
+            "2.0.0",
+            &pin,
+            &active.join("base-python"),
+        )
+        .unwrap();
+        std::fs::create_dir(&tx.record.backup).unwrap();
+        let report = recover_pending_transactions(&active, &pin, None, &|| panic!()).unwrap();
+        assert!(!report.is_ready());
+        assert!(tx.record.staged.exists() && tx.record.backup.exists() && active.exists());
+        assert!(tx.tx_file.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn orphan_backup_with_data_blocks_recovery_and_preserves_the_only_copy() {
+        let dir = fake_venv("orphan-backup");
+        let active = dir.join("venv");
+        let backup = dir.join(".venv.rollback.999.2");
+        std::fs::rename(&active, &backup).unwrap();
+        let result =
+            recover_pending_transactions(&active, &dir.join("pin"), None, &|| panic!()).unwrap();
+        assert!(!result.is_ready());
+        assert_eq!(
+            std::fs::read_to_string(backup.join("installed")).unwrap(),
+            "old"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn schema_two_rejects_missing_or_contradictory_running_intent() {
+        let dir = fake_venv("incomplete-intent");
+        let active = dir.join("venv");
+        let pin = dir.join("pin");
+        let mut tx = VenvTransaction::prepare_with_python(
+            &active,
+            91,
+            "2.0.0",
+            &pin,
+            &active.join("base-python"),
+        )
+        .unwrap();
+        tx.record.schema_version = 2;
+        tx.record.was_running = Some(false);
+        for desired in [None, Some(true)] {
+            tx.record.desired_running = desired;
+            write_tx_record(&tx.tx_file, &tx.record).unwrap();
+            let report = recover_pending_transactions(&active, &pin, None, &|| Ok(())).unwrap();
+            assert!(!report.is_ready());
+            assert!(tx.tx_file.exists() && tx.record.staged.exists());
+        }
+        tx.record.platform_start = true;
+        write_tx_record(&tx.tx_file, &tx.record).unwrap();
+        let report = recover_pending_transactions(&active, &pin, None, &|| Ok(())).unwrap();
+        assert!(report.is_ready());
+        assert_eq!(report.desired_running, Some(false));
+        assert!(!tx.tx_file.exists() && !tx.record.staged.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn schema_one_without_optional_fields_remains_recoverable() {
         let dir = fake_venv("schema-one");
         let tx = VenvTransaction::prepare_with_python(
@@ -1071,6 +1214,12 @@ mod tests {
         )
         .unwrap();
         let mut json = serde_json::to_value(&tx.record).unwrap();
+        let had_environment = json
+            .as_object_mut()
+            .unwrap()
+            .remove("had_environment")
+            .unwrap();
+        json["had_active"] = had_environment;
         json.as_object_mut().unwrap().remove("previous_pin");
         json.as_object_mut().unwrap().remove("resolved_version");
         std::fs::write(&tx.tx_file, serde_json::to_vec(&json).unwrap()).unwrap();
@@ -1201,6 +1350,85 @@ mod tests {
     }
 
     #[test]
+    fn latest_fetches_simple_index_once_and_selects_the_shipping_lock() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mirror = format!("http://{}/simple", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 4096];
+            let n = stream.read(&mut request).unwrap();
+            assert!(request[..n].starts_with(b"GET /simple/qwenpaw/ "));
+            let body = r#"<a href="qwenpaw-2.3.1.POST1.zip">stable</a>
+                <a href="qwenpaw-2.5.0b1.zip">beta</a><a href="qwenpaw-3.0.zip" data-yanked>withdrawn</a>"#;
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        });
+        let dir = fake_venv("latest-locked");
+        let (oc, os) = noop_callbacks();
+        let state = InstallState::new(oc, os);
+        assert!(state.try_start(
+            crate::runtime::RuntimeAdapter::new(dir.join("venv"), &dir, &dir, "info"),
+            || 0,
+            InstallChannel::Latest,
+            mirror,
+            dir.join("pip.log").to_string_lossy().into_owned(),
+            dir.join("pin").to_string_lossy().into_owned(),
+        ));
+        let done = wait_for_terminal(&state);
+        assert_eq!(
+            done.resolved_version.as_deref(),
+            Some("2.3.1.post1"),
+            "{}",
+            done.error
+        );
+        assert!(done.error.contains("缺少补丁目录"), "{}", done.error);
+        server.join().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_preflight_never_stops_or_restores_the_old_service() {
+        let dir = fake_venv("missing-shipping-lock");
+        let pin = dir.join("pin");
+        std::fs::write(&pin, "1.0.0\n").unwrap();
+        let calls = Arc::new(AtomicU64::new(0));
+        let stop = Arc::clone(&calls);
+        let restore = Arc::clone(&calls);
+        let state = InstallState::with_lifecycle(
+            Arc::new(|_| {}),
+            Arc::new(|| panic!("preflight must precede start")),
+            Arc::new(move || {
+                stop.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }),
+            Arc::new(move || {
+                restore.fetch_add(1, Ordering::SeqCst);
+                Ok(1)
+            }),
+        );
+        state.set_base_python(dir.join("venv/base-python"));
+        assert!(state.try_start(
+            crate::runtime::RuntimeAdapter::new(dir.join("venv"), &dir, &dir, "info"),
+            || 0,
+            InstallChannel::parse("V2.3.1.POST1").unwrap(),
+            String::new(),
+            dir.join("pip.log").to_string_lossy().into_owned(),
+            pin.to_string_lossy().into_owned(),
+        ));
+        let snapshot = wait_for_terminal(&state);
+        assert!(
+            snapshot.error.contains("缺少补丁目录"),
+            "{}",
+            snapshot.error
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(std::fs::read_to_string(&pin).unwrap(), "1.0.0\n");
+        assert!(!dir.join("pip.log").exists());
+        assert!(pending_transactions(&dir.join("venv")).unwrap().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn unsupported_python_rejects_before_creating_a_transaction_or_installer() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -1245,6 +1473,65 @@ mod tests {
         assert!(!dir.join("uv-cache-v2").exists());
         assert!(!dir.join("pin").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stopped_environment_never_starts_on_success_or_rollback() {
+        for fail in [true, false] {
+            let dir = fake_venv("stopped-service");
+            let pin = dir.join("pin");
+            std::fs::write(&pin, "1.0.0\n").unwrap();
+            let starts = Arc::new(AtomicU64::new(0));
+            let spawn = starts.clone();
+            let restore = starts.clone();
+            let state = InstallState::with_lifecycle(
+                Arc::new(|_| {}),
+                Arc::new(move || {
+                    spawn.fetch_add(1, Ordering::SeqCst);
+                    Err("unexpected start".into())
+                }),
+                Arc::new(|| Ok(())),
+                Arc::new(move || {
+                    restore.fetch_add(1, Ordering::SeqCst);
+                    Ok(0)
+                }),
+            )
+            .with_install_context(false, None)
+            .with_initializer(Arc::new(move |_, _| {
+                if fail {
+                    Err("init rejected".into())
+                } else {
+                    Ok(())
+                }
+            }));
+            state.set_base_python(dir.join("venv/base-python"));
+            assert!(state.try_start(
+                crate::runtime::RuntimeAdapter::new(dir.join("venv"), &dir, &dir, "info"),
+                || 0,
+                InstallChannel::Exact("2.0.0".into()),
+                String::new(),
+                dir.join("pip.log").to_string_lossy().into_owned(),
+                pin.to_string_lossy().into_owned(),
+            ));
+            let snapshot = wait_for_terminal(&state);
+            assert_eq!(starts.load(Ordering::SeqCst), 0, "{}", snapshot.error);
+            assert_eq!(
+                snapshot.phase,
+                if fail { Phase::Failed } else { Phase::Done },
+                "{}",
+                snapshot.error
+            );
+            assert_eq!(
+                std::fs::read_to_string(&pin).unwrap(),
+                if fail { "1.0.0\n" } else { "2.0.0\n" }
+            );
+            assert_eq!(
+                std::fs::read_to_string(dir.join("venv/installed")).unwrap(),
+                if fail { "old" } else { "new" }
+            );
+            assert!(pending_transactions(&dir.join("venv")).unwrap().is_empty());
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[test]
@@ -1397,6 +1684,9 @@ with (root / 'installer-trace').open('a') as trace:
         'index': os.environ.get('PIP_INDEX_URL' if module == 'pip' else 'UV_DEFAULT_INDEX'),
         'link_mode': os.environ.get('UV_LINK_MODE'),
         'downloads': os.environ.get('UV_CONCURRENT_DOWNLOADS'),
+        'builds': os.environ.get('UV_CONCURRENT_BUILDS'),
+        'installs': os.environ.get('UV_CONCURRENT_INSTALLS'),
+        'workers': os.environ.get('RAYON_NUM_THREADS'),
         'trusted_host': os.environ.get('PIP_TRUSTED_HOST')}}) + '\n')
 if (root / ('fail-' + module)).exists():
     sys.exit(1)
@@ -1417,7 +1707,7 @@ if module == 'pip':
         let mirror = "https://mirrors.aliyun.com/pypi/simple/";
         let state = InstallState::new(Arc::new(|_| {}), Arc::new(|| Ok(0)));
         let channel = InstallChannel::Exact("2.2.2.post1".into());
-        let plan = super::base_path_patch::InstallPlan::prepare(&channel).unwrap();
+        let plan = super::base_path_patch::InstallPlan::prepare(&channel, &var).unwrap();
         state.run_uv(&python, None, &plan, mirror, log).unwrap();
         std::fs::write(var.join("pip-cache/sentinel"), "pip cache").unwrap();
         std::fs::write(var.join("uv-cache-v2/sentinel"), "uv cache").unwrap();
@@ -1491,11 +1781,13 @@ if module == 'pip':
                 );
             } else {
                 assert_eq!(call["link_mode"], "copy");
-                let inherited = std::env::var("UV_CONCURRENT_DOWNLOADS").ok();
-                let default = std::thread::available_parallelism()
-                    .is_ok_and(|n| n.get() <= 2)
-                    .then_some("4");
-                assert_eq!(call["downloads"].as_str(), inherited.as_deref().or(default));
+                for (field, max) in [("downloads", 8), ("builds", 2), ("installs", 4), ("workers", 4)] {
+                    let value = call[field].as_str().and_then(|s| s.parse::<usize>().ok()).unwrap_or_default();
+                    assert!((1..=max).contains(&value), "{field}={value}");
+                    if std::thread::available_parallelism().is_ok_and(|n| n.get() == 1) {
+                        assert_eq!(value, 1, "{field}");
+                    }
+                }
                 assert_eq!(
                     call["program"],
                     python.with_file_name("uv").to_str().unwrap()
@@ -1565,16 +1857,24 @@ if module == 'pip':
             Arc::new(|| Err("injected start failure".into())),
         );
         st.set_base_python(dir.join("venv/base-python"));
-        assert!(st.try_start(
+        assert!(st.clone().with_install_context(true, None).try_start(
             crate::runtime::RuntimeAdapter::new(&venv, &dir, &dir, "info"),
             crate::api::test_support::free_port,
-            InstallChannel::Latest,
+            InstallChannel::Exact("2.0.0".into()),
             String::new(),
             dir.join("pip.log").to_string_lossy().into_owned(),
             pin.to_string_lossy().into_owned(),
         ));
         let snapshot = wait_for_terminal(&st);
         assert_eq!(snapshot.phase, Phase::Failed);
+        let line = crate::format_install_log(&snapshot);
+        let (_, timings) = line.split_once(" timings_ms=").unwrap();
+        assert!(timings
+            .split(',')
+            .next_back()
+            .unwrap()
+            .starts_with("spawn:"));
+        assert!(!timings.contains("health:") && !timings.contains("commit:"));
         assert_eq!(
             std::fs::read_to_string(venv.join("installed")).unwrap(),
             "old"
@@ -1591,6 +1891,33 @@ if module == 'pip':
             "暂存与备份目录必须清理，缓存必须保留"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn budget_exhaustion_after_activation_restores_service_without_cancelling_it() {
+        let dir = fake_venv("budget-after-activation");
+        let pin = dir.join("pin");
+        std::fs::write(&pin, "1.0.0\n").unwrap();
+        let restores = Arc::new(AtomicU64::new(0));
+        let after = restores.clone();
+        let state = InstallState::with_lifecycle(
+            Arc::new(|_| {}), Arc::new(|| panic!("expired candidate started")),
+            Arc::new(|| Ok(())), Arc::new(move || {after.fetch_add(1,Ordering::SeqCst); Ok(1)})
+        ).with_initializer(Arc::new(|state, _| {
+            state.inner.lock().unwrap().budget.as_mut().unwrap().deadline = std::time::Instant::now();
+            Ok(())
+        }));
+        assert!(start_fake_install(&state, &dir, 0, &pin));
+        let snapshot = wait_for_terminal(&state);
+        assert_eq!(snapshot.phase, Phase::Failed);
+        assert!(snapshot.error.contains("budget_exhausted"), "{}",snapshot.error);
+        assert!(snapshot.peak_tree_rss_kb > 0);
+        assert!(crate::format_install_log(&snapshot).contains("peak_tree_rss_kb="));
+        assert_eq!(restores.load(Ordering::SeqCst), 1);
+        assert_eq!(std::fs::read_to_string(pin).unwrap(), "1.0.0\n");
+        assert_eq!(std::fs::read_to_string(dir.join("venv/installed")).unwrap(), "old");
+        assert!(pending_transactions(&dir.join("venv")).unwrap().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1614,7 +1941,7 @@ if module == 'pip':
                 if let Ok((mut stream, _)) = listener.accept() {
                     let mut request = [0u8; 1024];
                     let _ = stream.read(&mut request);
-                    let body = r#"{"version":"2.0.0"}"#;
+                    let body = r#"{"version":"2.0.0","fnos_core_ready":true}"#;
                     let _ = write!(
                         stream,
                         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -1627,16 +1954,41 @@ if module == 'pip':
         });
         let st = InstallState::new(Arc::new(|_: InstallSnapshot| {}), on_success);
         st.set_base_python(dir.join("venv/base-python"));
-        assert!(st.try_start(
+        assert!(st.clone().with_install_context(true, None).try_start(
             crate::runtime::RuntimeAdapter::new(&venv, &dir, &dir, "info"),
             move || port,
-            InstallChannel::Latest,
+            InstallChannel::Exact("2.0.0".into()),
             String::new(),
             dir.join("pip.log").to_string_lossy().into_owned(),
             pin.to_string_lossy().into_owned(),
         ));
         let snapshot = wait_for_terminal(&st);
         assert_eq!(snapshot.phase, Phase::Done, "{}", snapshot.error);
+        let line = crate::format_install_log(&snapshot);
+        let (_, timings) = line.split_once(" timings_ms=").expect("安装终态须记录耗时");
+        let stages: Vec<_> = timings
+            .split(',')
+            .map(|entry| {
+                let (stage, ms) = entry.split_once(':').unwrap();
+                ms.parse::<u128>().unwrap();
+                stage
+            })
+            .collect();
+        assert_eq!(
+            stages,
+            [
+                "verify",
+                "venv",
+                "pip",
+                "uv",
+                "metadata",
+                "activate",
+                "initialize",
+                "spawn",
+                "health",
+                "commit"
+            ]
+        );
         assert_eq!(
             std::fs::read_to_string(dir.join("pip.log")).unwrap(),
             "Successfully installed qwenpaw-2.0.0\n"
@@ -1820,10 +2172,10 @@ if module == 'pip':
         let pin = dir.join("pin").to_string_lossy().to_string();
 
         st.set_base_python(dir.join("venv/base-python"));
-        assert!(st.try_start(
+        assert!(st.clone().with_install_context(true, None).try_start(
             crate::runtime::RuntimeAdapter::new(dir.join("venv"), &dir, &dir, "info"),
             crate::api::test_support::free_port,
-            InstallChannel::Latest,
+            InstallChannel::Exact("2.0.0".into()),
             String::new(),
             pip_log.clone(),
             pin.clone(),
@@ -1895,6 +2247,9 @@ if module == 'pip':
             staged: staged.clone(),
             backup: backup.clone(),
             had_active: true,
+            was_running: None,
+            desired_running: None,
+            platform_start: false,
             target_version: "2.0.0".into(),
             pin_path: pin.clone(),
             previous_pin: None,
@@ -1940,6 +2295,9 @@ if module == 'pip':
             staged: staged.clone(),
             backup: backup.clone(),
             had_active: true,
+            was_running: None,
+            desired_running: None,
+            platform_start: false,
             target_version: "2.0.0".into(),
             pin_path: pin.clone(),
             previous_pin: None,
@@ -1987,6 +2345,9 @@ if module == 'pip':
             staged: staged.clone(),
             backup: backup.clone(),
             had_active: false,
+            was_running: None,
+            desired_running: None,
+            platform_start: false,
             target_version: "2.0.0".into(),
             pin_path: pin.clone(),
             previous_pin: None,
@@ -2033,6 +2394,9 @@ if module == 'pip':
             staged: staged.clone(),
             backup: backup.clone(),
             had_active: true,
+            was_running: None,
+            desired_running: None,
+            platform_start: false,
             target_version: "2.0.0".into(),
             pin_path: pin.clone(),
             previous_pin: Some("1.0.0\n".into()),
@@ -2080,6 +2444,9 @@ if module == 'pip':
             staged: staged.clone(),
             backup: backup.clone(),
             had_active: true,
+            was_running: None,
+            desired_running: None,
+            platform_start: false,
             target_version: "2.0.0".into(),
             pin_path: pin.clone(),
             previous_pin: None,
@@ -2152,6 +2519,9 @@ if module == 'pip':
             staged: staged.clone(),
             backup: backup.clone(),
             had_active: true,
+            was_running: None,
+            desired_running: None,
+            platform_start: false,
             target_version: "2.0.0".into(),
             pin_path: pin.clone(),
             previous_pin: None,
@@ -2201,6 +2571,9 @@ if module == 'pip':
             staged: staged.clone(),
             backup: backup.clone(),
             had_active: true,
+            was_running: None,
+            desired_running: None,
+            platform_start: false,
             target_version: "2.0.0".into(),
             pin_path: pin.clone(),
             previous_pin: None,
@@ -2237,6 +2610,9 @@ if module == 'pip':
             staged: staged.clone(),
             backup: backup.clone(),
             had_active: true,
+            was_running: None,
+            desired_running: None,
+            platform_start: false,
             target_version: "2.0.0".into(),
             pin_path: pin.clone(),
             previous_pin: Some("1.0.0\n".into()),
@@ -2267,6 +2643,9 @@ if module == 'pip':
             staged: dir.join(".venv.staging.77.1"),
             backup: dir.join(".venv.rollback.77.1"),
             had_active: true,
+            was_running: None,
+            desired_running: None,
+            platform_start: false,
             target_version: "2.0.0".into(),
             pin_path: pin,
             previous_pin: None,
@@ -2302,6 +2681,9 @@ if module == 'pip':
             staged: dir.join(".venv.staging.77.2"),
             backup: dir.join(".venv.rollback.77.2"),
             had_active: true,
+            was_running: None,
+            desired_running: None,
+            platform_start: false,
             target_version: "2.0.0".into(),
             pin_path: pin,
             previous_pin: None,
@@ -2535,6 +2917,9 @@ if module == 'pip':
             staged: staged.clone(),
             backup: backup.clone(),
             had_active: true,
+            was_running: None,
+            desired_running: None,
+            platform_start: false,
             target_version: "2.0.0".into(),
             pin_path: pin.clone(),
             previous_pin: None,
@@ -2581,6 +2966,9 @@ if module == 'pip':
             staged: staged.clone(),
             backup: backup.clone(),
             had_active: true,
+            was_running: None,
+            desired_running: None,
+            platform_start: false,
             target_version: "2.0.0".into(),
             pin_path: pin.clone(),
             previous_pin: None,
@@ -2622,6 +3010,9 @@ if module == 'pip':
             staged: staged.clone(),
             backup: backup.clone(),
             had_active: true,
+            was_running: None,
+            desired_running: None,
+            platform_start: false,
             target_version: "2.0.0".into(),
             pin_path: pin.clone(),
             previous_pin: None,
@@ -2673,6 +3064,9 @@ if module == 'pip':
             staged: staged.clone(),
             backup: backup.clone(),
             had_active: true,
+            was_running: None,
+            desired_running: None,
+            platform_start: false,
             target_version: "2.0.0".into(),
             pin_path: pin.clone(),
             previous_pin: None,
@@ -2712,7 +3106,7 @@ if module == 'pip':
         assert_eq!(rc, 0, "mkfifo 失败");
 
         let start = std::time::Instant::now();
-        let result = copy_tree(&src, &dst);
+        let result = copy_tree(&src, &dst, &|| false);
         let elapsed = start.elapsed();
 
         assert!(result.is_err(), "遇到 FIFO 必须报错而不是挂死");
@@ -3153,7 +3547,7 @@ if module == 'pip':
     }
 
     impl DelayedVersionServer {
-        fn start(port: u16, ready_after: Duration) -> Self {
+        fn start(port: u16, ready_after: Duration, agent_ready: bool) -> Self {
             use std::io::{Read, Write};
             let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let server_stop = Arc::clone(&stop);
@@ -3179,7 +3573,7 @@ if module == 'pip':
                             let mut request = [0u8; 1024];
                             let count = stream.read(&mut request).unwrap_or(0);
                             if count > 0 {
-                                let body = r#"{"version":"2.0.0"}"#;
+                                let body = format!(r#"{{"version":"2.0.0","fnos_core_ready":{agent_ready}}}"#);
                                 let _ = write!(
                                     stream,
                                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -3290,11 +3684,11 @@ if module == 'pip':
                 *child_slot
                     .lock()
                     .unwrap_or_else(|error| error.into_inner()) = Some(child);
-                if let Some(delay) = ready_after {
+                if !early_exit_child {
                     *server_slot_for_spawn
                         .lock()
                         .unwrap_or_else(|error| error.into_inner()) =
-                        Some(DelayedVersionServer::start(port, delay));
+                        Some(DelayedVersionServer::start(port, ready_after.unwrap_or_default(), ready_after.is_some()));
                 }
                 Ok(pid)
             });
@@ -3406,7 +3800,13 @@ if module == 'pip':
         let p_over = unbound_loopback_port();
         let p_exit = unbound_loopback_port();
 
+        let p_pending = unbound_loopback_port();
         let (ok20, ok40, timeout_over, early_exit) = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let pending = run_install_health_case("agent-pending", p_pending, None, false);
+                assert_rolled_back_cleanly(&pending);
+                assert!(pending.error.contains("health_timeout") && pending.error.contains("默认 Agent"), "{}", pending.error);
+            });
             let h20 = scope.spawn(|| {
                 run_install_health_case("cold-20s", p20, Some(Duration::from_secs(20)), false)
             });
@@ -3510,6 +3910,7 @@ if module == 'pip':
             &|| cancelled.load(Ordering::SeqCst),
             &|| None,
             "",
+            &|_| {},
         )
         .unwrap_err();
         assert_eq!(error.kind, process::HealthFailureKind::Cancelled);
@@ -3550,6 +3951,7 @@ if module == 'pip':
             &|| false,
             &|| None,
             "",
+            &|_| {},
         )
         .unwrap_err();
         stop.store(true, Ordering::SeqCst);

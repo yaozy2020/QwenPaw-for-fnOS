@@ -6857,3 +6857,823 @@
 +  });
 +  expect(screen.getByText("<source>").tagName).toBe("CODE");
 +});
+--- a/src/qwenpaw/app/_app.py
++++ b/src/qwenpaw/app/_app.py
+@@ -1114 +1114 @@
+-def get_version(request: Request, response: Response):
++async def get_version(request: Request, response: Response):
+@@ -1124,3 +1124,14 @@
+-    return {
+-        "version": __version__,
+-    }
++    result = {"version": __version__}
++    if request.headers.get("x-fnos-readiness") == "1":
++        state = request.app.state
++        ready = getattr(state, "startup_ready", None)
++        registry = getattr(state, "multi_agent_manager", None)
++        result["fnos_core_ready"] = (
++            ready is not None
++            and ready.is_set()
++            and registry is not None
++            and registry.is_agent_loaded("default")
++            and registry.get_agent_startup_status("default") == "running"
++        )
++        response.headers["Cache-Control"] = "no-store"
++    return result
+--- a/console/src/layouts/AppBrand.test.tsx
++++ b/console/src/layouts/AppBrand.test.tsx
+@@ -1,5 +1,5 @@
+ // @vitest-environment jsdom
+-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
++import { fireEvent, render, screen } from "@testing-library/react";
+ import type { ReactNode } from "react";
+ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+@@ -53,29 +53,14 @@
+ describe("AppBrand", () => {
+   beforeEach(() => {
+     mocks.getVersion.mockReset().mockResolvedValue({ version: "1.0.0" });
+-    const oldRelease = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+-    vi.stubGlobal(
+-      "fetch",
+-      vi
+-        .fn()
+-        .mockResolvedValueOnce({
+-          json: () =>
+-            Promise.resolve({
+-              info: { version: "2.0.0" },
+-              releases: {
+-                "2.0.0": [{ upload_time_iso_8601: oldRelease }],
+-              },
+-            }),
+-        })
+-        .mockResolvedValue({ ok: false }),
+-    );
++    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
+   });
+
+   afterEach(() => {
+     vi.unstubAllGlobals();
+   });
+
+-  it("keeps the shared logo, version, action, and update reminder together", async () => {
++  it("shows the installed version without polling a public registry", async () => {
+     render(<AppBrand action={<button type="button">Collapse</button>} />);
+
+     expect(screen.getByRole("img", { name: "QwenPaw" })).toHaveAttribute(
+@@ -83,14 +68,10 @@
+       "/logo-light.svg",
+     );
+     expect(screen.getByRole("button", { name: "Collapse" })).toBeVisible();
+-    const version = await screen.findByText("v1.0.0");
+-    await waitFor(() => {
+-      expect(document.querySelector(".ant-badge-dot")).toBeInTheDocument();
+-    });
+-
+-    fireEvent.click(version);
+-
+-    expect(await screen.findByText("Version 2.0.0")).toBeVisible();
++    expect(await screen.findByText("v1.0.0")).toBeVisible();
++    fireEvent.click(screen.getByText("v1.0.0"));
++    expect(document.querySelector(".ant-badge-dot")).not.toBeInTheDocument();
++    expect(fetch).not.toHaveBeenCalled();
+   });
+
+   it("uses a provided sidebar version without requesting it again", async () => {
+@@ -103,12 +84,12 @@
+   it("stays mounted while its sidebar presentation is hidden", async () => {
+     const { container, rerender } = render(<AppBrand version="1.2.3" />);
+
+-    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
++    expect(screen.getByText("v1.2.3")).toBeVisible();
+     rerender(<AppBrand hidden version="1.2.3" />);
+
+     expect(
+       container.querySelector('img[alt="QwenPaw"]')?.closest("div"),
+     ).toHaveAttribute("hidden");
+-    expect(fetch).toHaveBeenCalledTimes(1);
++    expect(fetch).not.toHaveBeenCalled();
+   });
+ });
+--- a/console/src/layouts/AppBrand.tsx
++++ b/console/src/layouts/AppBrand.tsx
+@@ -24,14 +24,7 @@
+ import { isDesktopApp } from "../tauri/backendRuntime";
+ import { openExternalLink } from "../utils/openExternalLink";
+ import { getConsoleAssetUrl } from "../utils/runtimeBasePath";
+-import {
+-  compareVersions,
+-  getReleaseNotesUrl,
+-  isStableVersion,
+-  ONE_HOUR_MS,
+-  PYPI_URL,
+-  UPDATE_MD,
+-} from "./constants";
++import { getReleaseNotesUrl } from "./constants";
+ import styles from "./index.module.less";
+
+ function UpdateCodeBlock({ code }: { code: string }) {
+@@ -77,7 +70,6 @@
+   const onDesktop = isDesktopApp();
+   const [loadedVersion, setLoadedVersion] = useState("");
+   const version = versionProp ?? loadedVersion;
+-  const [latestVersion, setLatestVersion] = useState("");
+   const [updateModalOpen, setUpdateModalOpen] = useState(false);
+   const [updateMarkdown, setUpdateMarkdown] = useState("");
+   const logoClicksRef = useRef<number[]>([]);
+@@ -90,58 +82,8 @@
+       .catch(() => {});
+   }, [versionProp]);
+
+-  useEffect(() => {
+-    if (onDesktop) return;
+-
+-    fetch(PYPI_URL)
+-      .then((response) => response.json())
+-      .then((data) => {
+-        const releases = data?.releases ?? {};
+-        const versionsWithTime = Object.entries(releases)
+-          .filter(([candidate]) => isStableVersion(candidate))
+-          .map(([candidate, files]) => {
+-            const fileList = files as Array<{
+-              upload_time_iso_8601?: string;
+-            }>;
+-            const latestUpload = fileList
+-              .map((file) => file.upload_time_iso_8601)
+-              .filter(Boolean)
+-              .sort()
+-              .pop();
+-            return {
+-              version: candidate,
+-              uploadTime: latestUpload || "",
+-            };
+-          });
+-
+-        versionsWithTime.sort((left, right) => {
+-          const timeDiff =
+-            new Date(right.uploadTime).getTime() -
+-            new Date(left.uploadTime).getTime();
+-          return timeDiff !== 0
+-            ? timeDiff
+-            : compareVersions(right.version, left.version);
+-        });
+-
+-        const latest =
+-          versionsWithTime[0]?.version ?? data?.info?.version ?? "";
+-        const releaseTime = versionsWithTime.find(
+-          (item) => item.version === latest,
+-        )?.uploadTime;
+-        const isOldEnough =
+-          !!releaseTime &&
+-          new Date(releaseTime) <= new Date(Date.now() - ONE_HOUR_MS);
+-        setLatestVersion(isOldEnough ? latest : "");
+-      })
+-      .catch(() => {});
+-  }, [onDesktop]);
+-
+-  const hasUpdate = onDesktop
+-    ? desktop.hasUpdate
+-    : !!version &&
+-      !!latestVersion &&
+-      compareVersions(latestVersion, version) > 0;
+-  const modalVersion = onDesktop ? desktop.version : latestVersion;
++  const hasUpdate = onDesktop && desktop.hasUpdate;
++  const modalVersion = desktop.version;
+   const isBackgroundActive =
+     onDesktop &&
+     desktop.isBackground &&
+@@ -165,42 +107,11 @@
+     ? `${t("sidebar.updateModal.backgroundFailed")}: ${desktop.error.message}`
+     : t("sidebar.updateModal.backgroundFailed");
+   const handleOpenUpdateModal = () => {
+-    setUpdateMarkdown("");
++    setUpdateMarkdown(
++      desktop.body ||
++        t("sidebar.updateModal.desktopInstallHint", { version: desktop.version }),
++    );
+     setUpdateModalOpen(true);
+-    const language = i18n.language?.startsWith("zh")
+-      ? "zh"
+-      : i18n.language?.startsWith("ru")
+-      ? "ru"
+-      : "en";
+-
+-    if (onDesktop) {
+-      setUpdateMarkdown(
+-        desktop.body ||
+-          t("sidebar.updateModal.desktopInstallHint", {
+-            version: desktop.version,
+-          }),
+-      );
+-      return;
+-    }
+-
+-    const faqLanguage = language === "zh" ? "zh" : "en";
+-    fetch(`https://qwenpaw.agentscope.io/docs/faq.${faqLanguage}.md`, {
+-      cache: "no-cache",
+-    })
+-      .then((response) => (response.ok ? response.text() : Promise.reject()))
+-      .then((text) => {
+-        const zhPattern = /###\s*QwenPaw如何更新[\s\S]*?(?=\n###|$)/;
+-        const enPattern = /###\s*How to update QwenPaw[\s\S]*?(?=\n###|$)/;
+-        const match = text.match(faqLanguage === "zh" ? zhPattern : enPattern);
+-        setUpdateMarkdown(
+-          match && language !== "ru"
+-            ? match[0].trim()
+-            : UPDATE_MD[language] ?? UPDATE_MD.en,
+-        );
+-      })
+-      .catch(() => {
+-        setUpdateMarkdown(UPDATE_MD[language] ?? UPDATE_MD.en);
+-      });
+   };
+
+   const handleLogoClick = () => {
+--- a/console/src/layouts/constants.test.ts
++++ b/console/src/layouts/constants.test.ts
+@@ -12,7 +12,6 @@
+  */
+ import { describe, it, expect } from "vitest";
+ import {
+-  PYPI_URL,
+   GITHUB_URL,
+   ONE_HOUR_MS,
+   getWebsiteLang,
+@@ -25,10 +24,6 @@
+ } from "./constants";
+
+ describe("URL constants", () => {
+-  it("PYPI_URL points to qwenpaw json endpoint", () => {
+-    expect(PYPI_URL).toBe("https://pypi.org/pypi/qwenpaw/json");
+-  });
+-
+   it("GITHUB_URL points to QwenPaw repo", () => {
+     expect(GITHUB_URL).toContain("github.com");
+     expect(GITHUB_URL).toContain("QwenPaw");
+--- a/console/src/layouts/constants.ts
++++ b/console/src/layouts/constants.ts
+@@ -1,6 +1,4 @@
+ // ── URLs ──────────────────────────────────────────────────────────────────
+-
+-export const PYPI_URL = "https://pypi.org/pypi/qwenpaw/json";
+
+ export const GITHUB_URL = "https://github.com/agentscope-ai/QwenPaw" as const;
+
+--- a/console/src/pages/Agent/MCP/components/MCPAccessModal.test.tsx
++++ b/console/src/pages/Agent/MCP/components/MCPAccessModal.test.tsx
+@@ -105,10 +105,7 @@
+       children,
+     );
+
+-  const Empty = ({ description }: { description?: React.ReactNode }) =>
+-    React.createElement("div", { "data-testid": "mcp-empty" }, description);
+-
+-  return { Modal, Button, Empty };
++  return { Modal, Button };
+ });
+
+ vi.mock("./MCPAccessClientPanel", () => ({
+@@ -504,7 +501,7 @@
+     apiMocks.listMCPTools.mockResolvedValue([]);
+     renderModal();
+     await waitFor(() =>
+-      expect(screen.getByTestId("mcp-empty")).toHaveTextContent("mcp.noTools"),
++      expect(screen.getByText("mcp.noTools")).toBeVisible(),
+     );
+     expect(screen.queryByTestId("tool-panel")).not.toBeInTheDocument();
+   });
+--- a/console/src/pages/Agent/MCP/components/MCPAccessModal.tsx
++++ b/console/src/pages/Agent/MCP/components/MCPAccessModal.tsx
+@@ -1,9 +1,9 @@
+ import { SharedModal as Modal } from "@/components/interaction/SharedModal";
+ import { useAutoSave } from "@/hooks/useAutoSave";
+ import React, { useEffect, useMemo, useRef, useState } from "react";
+-import { Button, Empty } from "@agentscope-ai/design";
++import { Button } from "@agentscope-ai/design";
+ import { useMemoizedFn } from "ahooks";
+-import { Spin } from "antd";
++import { Empty, Spin } from "antd";
+ import { useTranslation } from "react-i18next";
+ import { parseErrorDetail } from "../../../../utils/error";
+ import api from "../../../../api";
+--- a/console/src/pages/Agent/MCP/index.test.tsx
++++ b/console/src/pages/Agent/MCP/index.test.tsx
+@@ -55,14 +55,14 @@
+         {children}
+       </button>
+     ),
+-    Empty: ({ description }: { description: React.ReactNode }) => (
+-      <div>{description}</div>
+-    ),
+     Input,
+     Select: () => null,
+   };
+ });
+ vi.mock("antd", () => ({
++  Empty: ({ description }: { description: React.ReactNode }) => (
++    <div>{description}</div>
++  ),
+   Alert: ({
+     message,
+     action,
+--- a/console/src/pages/Agent/MCP/index.tsx
++++ b/console/src/pages/Agent/MCP/index.tsx
+@@ -1,8 +1,8 @@
+ import { Cascade } from "@/components/interaction/Cascade";
+ import { SharedModal as Modal } from "@/components/interaction/SharedModal";
+ import { useState, useCallback, useLayoutEffect, useRef } from "react";
+-import { Button, Empty, Input, Select } from "@agentscope-ai/design";
+-import { Tabs, Alert, Segmented } from "antd";
++import { Button, Input, Select } from "@agentscope-ai/design";
++import { Empty, Tabs, Alert, Segmented } from "antd";
+ import InlineHelp from "@/components/InlineHelp";
+ import { LockKeyhole, Plus, Server, Search } from "lucide-react";
+ import type { MCPClientInfo } from "../../../api/types";
+--- /dev/null
++++ b/console/src/pages/Control/Channels/components/ChannelIcon.test.tsx
+@@ -0,0 +1,19 @@
++import { render, screen } from "@testing-library/react";
++import { expect, it } from "vitest";
++import { ChannelIcon } from "./ChannelIcon";
++
++it.each(["discord", "yuanbao", "unknown"])("uses the local avatar for %s", (key) => {
++  const { container } = render(<ChannelIcon channelKey={key} />);
++  expect(container.querySelector("img")).toBeNull();
++  expect(screen.getByTitle(key)).toHaveTextContent(key[0].toUpperCase());
++});
++
++it("only loads same-origin custom channel icons", () => {
++  const { container, rerender } = render(
++    <ChannelIcon channelKey="bot" iconUrl="https://example.invalid/icon.svg" />,
++  );
++  expect(container.querySelector("img")).toBeNull();
++  const iconUrl = `${location.origin}/icon.svg`;
++  rerender(<ChannelIcon channelKey="bot" iconUrl={iconUrl} />);
++  expect(screen.getByAltText("bot")).toHaveAttribute("src", iconUrl);
++});
+--- a/console/src/pages/Control/Channels/components/ChannelIcon.tsx
++++ b/console/src/pages/Control/Channels/components/ChannelIcon.tsx
+@@ -1,6 +1,5 @@
+ import React, { useState } from "react";
+ import {
+-  getChannelIconUrl,
+   getChannelLetterColor,
+   getChannelLetter,
+ } from "./channelIcons";
+@@ -11,25 +10,24 @@
+   iconUrl?: string;
+ }
+
+-/** Render guard: only use the given URL when it's a usable http(s)
+- *  link; otherwise fall back to the default channel icon (handles
+- *  empty / mistyped / non-http values gracefully). */
+-function isUsableIconUrl(url?: string): boolean {
+-  return !!url && /^https?:\/\//i.test(url.trim());
++function localIcon(url?: string): string | undefined {
++  if (!url) return;
++  try {
++    const icon = new URL(url);
++    if (icon.origin === location.origin && /^https?:$/.test(icon.protocol)) {
++      return icon.href;
++    }
++  } catch {
++    return;
++  }
+ }
+
+-/**
+- * Renders a channel icon: tries to load the CDN image first,
+- * falls back to an uppercase first-letter avatar on error.
+- */
+ export const ChannelIcon: React.FC<ChannelIconProps> = ({
+   channelKey,
+   size = 32,
+   iconUrl,
+ }) => {
+-  const imageUrl = isUsableIconUrl(iconUrl)
+-    ? (iconUrl as string).trim()
+-    : getChannelIconUrl(channelKey);
++  const imageUrl = localIcon(iconUrl);
+   const [imageFailed, setImageFailed] = useState(false);
+
+   const borderRadius = size * 0.25;
+@@ -53,6 +51,8 @@
+
+   return (
+     <div
++      role="img"
++      aria-label={channelKey}
+       style={{
+         width: size,
+         height: size,
+--- a/console/src/pages/Control/Channels/components/channelIcons.test.ts
++++ b/console/src/pages/Control/Channels/components/channelIcons.test.ts
+@@ -1,37 +1,5 @@
+ import { describe, it, expect } from "vitest";
+-import {
+-  getChannelIconUrl,
+-  getChannelLetterColor,
+-  CHANNEL_DEFAULT_ICON_URL,
+-} from "./channelIcons";
+-
+-describe("getChannelIconUrl", () => {
+-  it("returns specific CDN URL for known channel 'dingtalk'", () => {
+-    const url = getChannelIconUrl("dingtalk");
+-    expect(url).toMatch(/^https:\/\/gw\.alicdn\.com/);
+-    expect(url).toBe(
+-      "https://gw.alicdn.com/imgextra/i4/O1CN01g1u9vB1KdEreWzDdv_!!6000000001186-2-tps-400-400.png",
+-    );
+-  });
+-
+-  it("returns specific CDN URL for known channel 'discord'", () => {
+-    const url = getChannelIconUrl("discord");
+-    expect(url).toBe(
+-      "https://gw.alicdn.com/imgextra/i4/O1CN01BQFnBu21PWTtKbPmU_!!6000000006977-2-tps-400-400.png",
+-    );
+-  });
+-
+-  it("returns CHANNEL_DEFAULT_ICON_URL for unknown channel", () => {
+-    const url = getChannelIconUrl("unknown_channel");
+-    expect(url).toBe(CHANNEL_DEFAULT_ICON_URL);
+-  });
+-
+-  it("CHANNEL_DEFAULT_ICON_URL is a non-empty string starting with 'https://'", () => {
+-    expect(CHANNEL_DEFAULT_ICON_URL).toBeTruthy();
+-    expect(typeof CHANNEL_DEFAULT_ICON_URL).toBe("string");
+-    expect(CHANNEL_DEFAULT_ICON_URL).toMatch(/^https:\/\//);
+-  });
+-});
++import { getChannelLetterColor } from "./channelIcons";
+
+ describe("getChannelLetterColor", () => {
+   it("returns predefined color '#FF7F16' for known channel 'console'", () => {
+--- a/console/src/pages/Control/Channels/components/channelIcons.ts
++++ b/console/src/pages/Control/Channels/components/channelIcons.ts
+@@ -1,48 +1,3 @@
+-/** CDN URLs for channel logos — used as primary icon with letter-avatar fallback. */
+-export const CHANNEL_ICON_URLS: Record<string, string> = {
+-  dingtalk:
+-    "https://gw.alicdn.com/imgextra/i4/O1CN01g1u9vB1KdEreWzDdv_!!6000000001186-2-tps-400-400.png",
+-  voice:
+-    "https://gw.alicdn.com/imgextra/i1/O1CN016SJ9AO1SpA6L3j0KH_!!6000000002295-2-tps-400-400.png",
+-  sip: "https://gw.alicdn.com/imgextra/i1/O1CN016SJ9AO1SpA6L3j0KH_!!6000000002295-2-tps-400-400.png",
+-  qq: "https://gw.alicdn.com/imgextra/i3/O1CN014wGNgd27PsTzAyrcj_!!6000000007790-2-tps-400-400.png",
+-  feishu:
+-    "https://gw.alicdn.com/imgextra/i4/O1CN01jsn08m225euyUoaFN_!!6000000007069-2-tps-400-400.png",
+-  xiaoyi:
+-    "https://gw.alicdn.com/imgextra/i1/O1CN01EPS9Z81OKhIEcwpCd_!!6000000001687-2-tps-476-476.png",
+-  telegram:
+-    "https://gw.alicdn.com/imgextra/i2/O1CN0100jIva25Dqqq1VqJN_!!6000000007493-2-tps-400-400.png",
+-  slack:
+-    "https://gw.alicdn.com/imgextra/i2/O1CN01JcOK7v1GqHhRjG0fy_!!6000000000673-2-tps-512-512.png",
+-  mqtt: "https://gw.alicdn.com/imgextra/i2/O1CN0117Adu3282o9G5ZNCd_!!6000000007875-2-tps-400-400.png",
+-  imessage:
+-    "https://gw.alicdn.com/imgextra/i1/O1CN016pwG4m1uEntwJKsGl_!!6000000006006-2-tps-400-400.png",
+-  discord:
+-    "https://gw.alicdn.com/imgextra/i4/O1CN01BQFnBu21PWTtKbPmU_!!6000000006977-2-tps-400-400.png",
+-  mattermost:
+-    "https://gw.alicdn.com/imgextra/i2/O1CN01A2bvSh1eVig4fDBEF_!!6000000003877-2-tps-400-400.png",
+-  matrix:
+-    "https://gw.alicdn.com/imgextra/i2/O1CN01Q8i1P826mUQG4dCAs_!!6000000007704-2-tps-400-400.png",
+-  console:
+-    "https://gw.alicdn.com/imgextra/i3/O1CN01L3azqd1XIi7O2jumZ_!!6000000002901-2-tps-400-400.png",
+-  wecom:
+-    "https://gw.alicdn.com/imgextra/i1/O1CN01HWtzmr1hkK9beQICJ_!!6000000004315-2-tps-400-400.png",
+-  wechat:
+-    "https://gw.alicdn.com/imgextra/i4/O1CN01GsAob11fkfDWVIb3R_!!6000000004045-2-tps-400-400.png",
+-  onebot:
+-    "https://gw.alicdn.com/imgextra/i3/O1CN01xqM0EN1oKrRiAFX3K_!!6000000005207-2-tps-400-400.png",
+-  yuanbao:
+-    "https://img.alicdn.com/imgextra/i4/O1CN0164yBmJ1a2AftSglge_!!6000000003271-2-tps-225-225.png",
+-};
+-
+-export const CHANNEL_DEFAULT_ICON_URL =
+-  "https://gw.alicdn.com/imgextra/i3/O1CN01xqM0EN1oKrRiAFX3K_!!6000000005207-2-tps-400-400.png";
+-
+-/** Get the CDN icon URL for a channel, with a default fallback. */
+-export function getChannelIconUrl(channelKey: string): string {
+-  return CHANNEL_ICON_URLS[channelKey] ?? CHANNEL_DEFAULT_ICON_URL;
+-}
+-
+ /** Predefined background colors for letter-avatar icons. */
+ const LETTER_ICON_COLORS: Record<string, string> = {
+   console: "#FF7F16",
+--- a/console/src/pages/Settings/AgentStats/index.tsx
++++ b/console/src/pages/Settings/AgentStats/index.tsx
+@@ -1,6 +1,6 @@
+ import { useCallback, useEffect, useMemo, useState } from "react";
+-import { Card, Empty, Button } from "@agentscope-ai/design";
+-import { Spin, Tooltip } from "antd";
++import { Card, Button } from "@agentscope-ai/design";
++import { Empty, Spin, Tooltip } from "antd";
+ import { DatePicker } from "antd";
+ import type { Dayjs } from "dayjs";
+ import dayjs from "dayjs";
+--- a/console/src/pages/Settings/Models/components/ProviderIconComponent.test.tsx
++++ b/console/src/pages/Settings/Models/components/ProviderIconComponent.test.tsx
+@@ -3,19 +3,25 @@
+ import { ProviderIcon } from "./ProviderIconComponent";
+
+ describe("ProviderIcon", () => {
++  it.each(["openrouter", "kilo", "unknown"])("uses a local avatar for %s", (id) => {
++    const { container } = render(<ProviderIcon providerId={id} />);
++    expect(container.querySelector("img")).toBeNull();
++    expect(screen.getByTitle(id)).toHaveTextContent(id[0].toUpperCase());
++  });
++
+   it.each([13, 16, 24, 32, 36])(
+     "preserves the requested %ipx size for images and letter fallbacks",
+     (size) => {
+-      render(<ProviderIcon providerId="openrouter" size={size} />);
++      render(<ProviderIcon providerId="agentscope-platform" size={size} />);
+
+-      const image = screen.getByRole("img", { name: "openrouter" });
++      const image = screen.getByRole("img", { name: "agentscope-platform" });
+       const imageStyle = getComputedStyle(image);
+       expect(imageStyle.width).toBe(`${size}px`);
+       expect(imageStyle.height).toBe(`${size}px`);
+
+       fireEvent.error(image);
+
+-      const fallbackStyle = getComputedStyle(screen.getByTitle("openrouter"));
++      const fallbackStyle = getComputedStyle(screen.getByTitle("agentscope-platform"));
+       expect(fallbackStyle.width).toBe(`${size}px`);
+       expect(fallbackStyle.height).toBe(`${size}px`);
+     },
+@@ -24,7 +30,7 @@
+   it("supports decorative lazy-loaded icons without duplicate names", () => {
+     const { container } = render(
+       <ProviderIcon
+-        providerId="openrouter"
++        providerId="agentscope-platform"
+         size={24}
+         decorative
+         loading="lazy"
+--- a/console/src/pages/Settings/Models/components/ProviderIconComponent.tsx
++++ b/console/src/pages/Settings/Models/components/ProviderIconComponent.tsx
+@@ -7,10 +7,6 @@
+   getProviderLetter,
+ } from "./providerLetterIcon";
+
+-/** The default fallback URL returned by providerIcon() for unknown providers. */
+-const DEFAULT_FALLBACK_URL =
+-  "https://gw.alicdn.com/imgextra/i4/O1CN01IWnlOw1lebfpiFrIL_!!6000000004844-0-tps-100-100.jpg";
+-
+ interface ProviderIconProps {
+   providerId: string;
+   size?: number;
+@@ -18,18 +14,13 @@
+   loading?: "eager" | "lazy";
+ }
+
+-/**
+- * Renders a provider icon: tries to load the CDN image first,
+- * falls back to an uppercase first-letter avatar on error or for unknown providers.
+- */
+ export const ProviderIcon: React.FC<ProviderIconProps> = ({
+   providerId,
+   size = 32,
+   decorative = false,
+   loading = "eager",
+ }) => {
+-  const rawUrl = providerIcon(providerId);
+-  const imageUrl = rawUrl === DEFAULT_FALLBACK_URL ? undefined : rawUrl;
++  const imageUrl = providerIcon(providerId);
+   const [imageFailed, setImageFailed] = useState(false);
+
+   const borderRadius = size * 0.25;
+@@ -76,6 +67,8 @@
+
+   return (
+     <div
++      role={decorative ? undefined : "img"}
++      aria-label={decorative ? undefined : providerId}
+       aria-hidden={decorative || undefined}
+       style={{
+         width: size,
+--- a/console/src/pages/Settings/Models/components/providerIcon.test.ts
++++ b/console/src/pages/Settings/Models/components/providerIcon.test.ts
+@@ -1,66 +1,14 @@
+ import { describe, it, expect } from "vitest";
+ import { providerIcon } from "./providerIcon";
+
+-const FALLBACK =
+-  "https://gw.alicdn.com/imgextra/i4/O1CN01IWnlOw1lebfpiFrIL_!!6000000004844-0-tps-100-100.jpg";
+-
+ describe("providerIcon", () => {
+-  it("returns the openai CDN url for the openai provider", () => {
+-    expect(providerIcon("openai")).toBe(
+-      "https://gw.alicdn.com/imgextra/i3/O1CN01rQSexq1D7S4AYstKh_!!6000000000169-2-tps-400-400.png",
+-    );
++  it("keeps bundled logos", () => {
++    expect(providerIcon("agentscope-platform")).toBeTruthy();
+   });
+
+-  it("returns the same url for kimi-cn and kimi-intl (alias grouping)", () => {
+-    const cn = providerIcon("kimi-cn");
+-    const intl = providerIcon("kimi-intl");
+-    expect(cn).toBe(intl);
+-    expect(cn).toBe(
+-      "https://gw.alicdn.com/imgextra/i1/O1CN01xCKAr81Yz8Q9pXh1u_!!6000000003129-2-tps-400-400.png",
+-    );
+-  });
+-
+-  it("returns the fallback url for an unknown provider", () => {
+-    expect(providerIcon("unknown-provider")).toBe(FALLBACK);
+-    expect(providerIcon("")).toBe(FALLBACK);
+-  });
+-
+-  it("always returns a non-empty https url for every supported provider", () => {
+-    const known = [
+-      "modelscope",
+-      "aliyun-codingplan",
+-      "aliyun-codingplan-intl",
+-      "aliyun-tokenplan",
+-      "deepseek",
+-      "gemini",
+-      "azure-openai",
+-      "anthropic",
+-      "ollama",
+-      "minimax-cn",
+-      "minimax",
+-      "dashscope",
+-      "lmstudio",
+-      "siliconflow-cn",
+-      "siliconflow-intl",
+-      "qwenpaw-local",
+-      "zhipu-cn",
+-      "zhipu-intl",
+-      "zhipu-cn-codingplan",
+-      "zhipu-intl-codingplan",
+-      "openrouter",
+-      "opencode",
+-      "kilo",
+-      "volcengine-cn",
+-      "volcengine-cn-codingplan",
+-      "volcengine-cn-agentplan",
+-      "mimo-tokenplan",
+-      "mimo",
+-    ];
+-    for (const p of known) {
+-      const url = providerIcon(p);
+-      expect(url.startsWith("https://")).toBe(true);
+-      expect(url.length).toBeGreaterThan(0);
+-      expect(url).not.toBe(FALLBACK);
+-    }
+-  });
++  it.each(["openai", "kimi-cn", "kimi-intl", "kilo", "unknown-provider", ""])(
++    "falls back locally for %s", (provider) => {
++      expect(providerIcon(provider)).toBeUndefined();
++    },
++  );
+ });
+--- a/console/src/pages/Settings/Models/components/providerIcon.ts
++++ b/console/src/pages/Settings/Models/components/providerIcon.ts
+@@ -1,63 +1,5 @@
+ import agentscopePlatformLogo from "./agentscope-platform.png";
+
+ export const providerIcon = (provider: string) => {
+-  switch (provider) {
+-    case "agentscope-platform":
+-      return agentscopePlatformLogo;
+-    case "modelscope":
+-      return "https://gw.alicdn.com/imgextra/i4/O1CN01exenB61EAwhgY4pmA_!!6000000000312-2-tps-400-400.png";
+-    case "aliyun-codingplan":
+-    case "aliyun-codingplan-intl":
+-    case "aliyun-tokenplan":
+-      return "https://gw.alicdn.com/imgextra/i4/O1CN01nEmGhQ1we71GXW6eo_!!6000000006332-2-tps-400-400.png";
+-    case "deepseek":
+-      return "https://gw.alicdn.com/imgextra/i4/O1CN01YfmXc81ogO3pR0aW8_!!6000000005254-2-tps-400-400.png";
+-    case "gemini":
+-      return "https://gw.alicdn.com/imgextra/i2/O1CN01pDWy7z25caEvmJ3u1_!!6000000007547-2-tps-400-400.png";
+-    case "azure-openai":
+-      return "https://gw.alicdn.com/imgextra/i2/O1CN01R42n1y1hQAjCEiVlB_!!6000000004271-2-tps-400-400.png";
+-    case "kimi-cn":
+-    case "kimi-intl":
+-      return "https://gw.alicdn.com/imgextra/i1/O1CN01xCKAr81Yz8Q9pXh1u_!!6000000003129-2-tps-400-400.png";
+-    case "anthropic":
+-      return "https://gw.alicdn.com/imgextra/i2/O1CN014LwvBJ1tNDYvc3FfA_!!6000000005889-2-tps-400-400.png";
+-    case "ollama":
+-      return "https://gw.alicdn.com/imgextra/i3/O1CN01xZeNJ01R0Ufb3nqqb_!!6000000002049-2-tps-400-400.png";
+-    case "minimax-cn":
+-    case "minimax":
+-      return "https://gw.alicdn.com/imgextra/i1/O1CN01B0FaVn1VzBcO4nF1C_!!6000000002723-2-tps-400-400.png";
+-    case "openai":
+-    case "openai-response":
+-    case "openai-chatgpt":
+-      return "https://gw.alicdn.com/imgextra/i3/O1CN01rQSexq1D7S4AYstKh_!!6000000000169-2-tps-400-400.png";
+-    case "dashscope":
+-      return "https://gw.alicdn.com/imgextra/i4/O1CN01aDHDeq1mgj7gbRkhi_!!6000000004984-2-tps-400-400.png";
+-    case "lmstudio":
+-      return "https://gw.alicdn.com/imgextra/i4/O1CN01Abv67y1jHaXLqikIJ_!!6000000004523-2-tps-200-200.png";
+-    case "siliconflow-cn":
+-    case "siliconflow-intl":
+-      return "https://img.alicdn.com/imgextra/i1/O1CN01TUkzVC1clAoPa2ix8_!!6000000003640-2-tps-520-520.png";
+-    case "qwenpaw-local":
+-      return "https://gw.alicdn.com/imgextra/i2/O1CN01pyXzjQ1EL1PuZMlSd_!!6000000000334-2-tps-288-288.png";
+-    case "zhipu-cn":
+-    case "zhipu-intl":
+-    case "zhipu-cn-codingplan":
+-    case "zhipu-intl-codingplan":
+-      return "https://img.alicdn.com/imgextra/i2/O1CN01TFZcQz23xX7qacIEv_!!6000000007322-2-tps-640-640.png";
+-    case "openrouter":
+-      return "https://gw.alicdn.com/imgextra/i4/O1CN01oX74jS1ciQR9xBtZ2_!!6000000003634-2-tps-252-252.png";
+-    case "opencode":
+-      return "https://gw.alicdn.com/imgextra/i1/O1CN01d3RfoB28G5dbN4i97_!!6000000007904-2-tps-30-30.png";
+-    case "kilo":
+-      return "https://kilo.ai/favicon/android-chrome-192x192.png";
+-    case "volcengine-cn":
+-    case "volcengine-cn-codingplan":
+-    case "volcengine-cn-agentplan":
+-      return "https://img.alicdn.com/imgextra/i1/O1CN01KusRg42AJPkUV5ken_!!6000000008182-2-tps-1892-1660.png";
+-    case "mimo-tokenplan":
+-    case "mimo":
+-      return "https://img.alicdn.com/imgextra/i1/O1CN01TSCOAt1XP7fywLDei_!!6000000002915-2-tps-3483-3483.png";
+-    default:
+-      return "https://gw.alicdn.com/imgextra/i4/O1CN01IWnlOw1lebfpiFrIL_!!6000000004844-0-tps-100-100.jpg";
+-  }
++  return provider === "agentscope-platform" ? agentscopePlatformLogo : undefined;
+ };
+--- a/console/src/pages/Settings/Security/components/SkillScannerSection.tsx
++++ b/console/src/pages/Settings/Security/components/SkillScannerSection.tsx
+@@ -8,11 +8,10 @@
+   Button,
+   Modal,
+   Tooltip,
+-  Empty,
+   Tabs,
+ } from "@agentscope-ai/design";
+ import { useAppMessage } from "../../../../hooks/useAppMessage";
+-import { Select, Space } from "antd";
++import { Empty, Select, Space } from "antd";
+ import { Trash2, ShieldCheck, Eye } from "lucide-react";
+ import { useTranslation } from "react-i18next";
+ import { useSkillScanner } from "../useSkillScanner";
+--- a/console/vite.config.ts
++++ b/console/vite.config.ts
+@@ -55,6 +55,26 @@
+     },
+     plugins: [
+       react(),
++      {
++        name: "fnos-local-icons",
++        apply: "build",
++        enforce: "pre",
++        transform(code, id) {
++          if (!id.includes("/node_modules/@agentscope-ai/")) return;
++          if (id.endsWith("/commonComponents/ConfigProvider/index.js")) {
++            return code.replace(/https:\/\/at\.alicdn\.com\/t\/a\/[\w.]+/, "");
++          }
++          if (!id.includes("/chat/lib/") || !code.includes(".alicdn.com/")) return;
++          const path = id.endsWith("/FileListCard.js")
++            ? "M5 2h9l5 5v15H5z M14 2v6h5 M8 12h8 M8 16h6"
++            : "M12 2l3 7 7 3-7 3-3 7-3-7-7-3 7-3z";
++          const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="none" stroke="#6478cc" stroke-width="2" stroke-linejoin="round" d="${path}"/></svg>`;
++          return code.replace(
++            /https:\/\/(?:gw|img)\.alicdn\.com\/imgextra\/[\w/!-]+\.(?:svg|a?png)/g,
++            `data:image/svg+xml,${encodeURIComponent(svg)}`,
++          );
++        },
++      } satisfies Plugin,
+       startupMonitorPlugin(desktop ? "" : apiBaseUrl),
+       {
+         name: "console-host-document",
+--- a/console/src/auth/gate.test.ts
++++ b/console/src/auth/gate.test.ts
+@@ -90,6 +90,18 @@
+     await expect(resolveAuthGate()).rejects.toThrow("status unavailable");
+   });
+
++  it("finishes both successful responses before allowing navigation", async () => {
++    localStorage.setItem("qwenpaw_auth_token", "test-token");
++    const verify = new Response("{}");
++    const preview = new Response("{}");
++    vi.spyOn(globalThis, "fetch")
++      .mockResolvedValueOnce(verify)
++      .mockResolvedValueOnce(preview);
++    await expect(resolveAuthGate({ enabled: true, has_users: true })).resolves.toBe("ok");
++    expect(verify.bodyUsed).toBe(true);
++    expect(preview.bodyUsed).toBe(true);
++  });
++
+   it("accepts only a token verified by the backend", async () => {
+     localStorage.setItem("qwenpaw_auth_token", "window-a-token");
+     getStatus.mockResolvedValueOnce({ enabled: true, has_users: true });
+--- a/console/src/auth/gate.ts
++++ b/console/src/auth/gate.ts
+@@ -41,6 +41,7 @@
+   const response = await fetch(getApiUrl("/auth/verify"), {
+     headers: { Authorization: `Bearer ${token}` },
+   });
++  if (response.ok) await response.arrayBuffer();
+   if (getApiToken() !== token) throw new Error("Session changed. Please retry.");
+   if (response.ok) {
+     if (status.mode !== "hub") {
+@@ -48,6 +49,7 @@
+         method: "POST",
+         headers: { Authorization: `Bearer ${token}` },
+       });
++      if (preview.ok) await preview.arrayBuffer();
+       if (getApiToken() !== token) throw new Error("Session changed. Please retry.");
+       if (!preview.ok) throw new Error(`Preview session returned ${preview.status}`);
+     }

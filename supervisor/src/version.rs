@@ -7,6 +7,75 @@
 
 use serde::{Deserialize, Serialize};
 
+pub(crate) fn exact_version(input: &str) -> Option<String> {
+    if !crate::install::is_safe_exact_version(input) {
+        return None;
+    }
+    let value = input.strip_prefix(['v', 'V']).unwrap_or(input);
+    if !value.starts_with(|c: char| c.is_ascii_digit()) {
+        return None;
+    }
+    let (public, local) = match value.split_once('+') {
+        Some((public, local)) => {
+            if local
+                .split(['.', '-', '_'])
+                .any(|part| part.is_empty() || !part.bytes().all(|b| b.is_ascii_alphanumeric()))
+            {
+                return None;
+            }
+            (public, Some(local))
+        }
+        None => (value, None),
+    };
+    if public.ends_with(['.', '-', '_'])
+        || public
+            .as_bytes()
+            .windows(2)
+            .any(|pair| pair.iter().all(|b| matches!(b, b'.' | b'-' | b'_')))
+        || public
+            .split(|c: char| !c.is_ascii_digit())
+            .any(|s| !s.is_empty() && s.parse::<u64>().is_err())
+    {
+        return None;
+    }
+    let public = match public.rsplit_once('-') {
+        Some((base, n))
+            if n.bytes().all(|b| b.is_ascii_digit())
+                && base.ends_with(|c: char| c.is_ascii_digit()) =>
+        {
+            format!("{base}.post{n}")
+        }
+        _ => public.to_owned(),
+    };
+    let parsed = Pep440Version::parse(&public)?;
+    if parsed.stage == 0 && parsed.dev_num.is_none() {
+        return None;
+    }
+    let mut canonical = parsed
+        .release
+        .iter()
+        .map(u64::to_string)
+        .collect::<Vec<_>>()
+        .join(".");
+    if let Some(prefix) = ["", "a", "b", "rc"]
+        .get(parsed.stage as usize)
+        .filter(|s| !s.is_empty())
+    {
+        canonical.push_str(&format!("{prefix}{}", parsed.stage_num));
+    }
+    if let Some(n) = parsed.post_num {
+        canonical.push_str(&format!(".post{n}"));
+    }
+    if let Some(n) = parsed.dev_num {
+        canonical.push_str(&format!(".dev{n}"));
+    }
+    if let Some(local) = local {
+        canonical.push('+');
+        canonical.push_str(&local.to_ascii_lowercase().replace(['-', '_'], "."));
+    }
+    Some(canonical)
+}
+
 pub fn verified_kernel_version() -> &'static str {
     include_str!("../../patches/verified-version").trim_end()
 }

@@ -6,6 +6,8 @@
 .authorization-surface-frame { flex: 1; width: 100%; border: 0; background: var(--auth-frame-bg); }
 #webConsoleMobileText, #localeToggleBtn .locale-short { display: none; }
 @media (min-width: 769px) {
+  html[data-ui-style="miuix"] .section-nav { --nav-radius: var(--r-lg); }
+  html[data-mobile-section="overview"] #statusBadge:not(.badge-warning) { display: none; }
   .header-actions #taskCenterButton {
     padding: 0 12px;
     font-size: var(--fs-footnote1);
@@ -128,7 +130,7 @@ html[data-mobile-section] [data-mobile-panel]:not(#version) { scroll-margin-top:
 }
 .installer-summary span { color: var(--text-muted); font-size: var(--fs-footnote1); }
 .installer-summary strong { display: block; margin-top: 4px; overflow-wrap: anywhere; }
-.overview-installer .card-note { grid-column: 1 / -1; }
+#overviewGoInstall { white-space: normal; text-align: center; }
 .overview-guide h3 { font-size: var(--fs-subtitle); }
 .overview-guide ol { list-style: none; counter-reset: setup-step; }
 .overview-guide li {
@@ -195,6 +197,11 @@ html[data-mobile-section] [data-mobile-panel]:not(#version) { scroll-margin-top:
 }
 #toast.show { opacity: 1; transform: translate(-50%, 0); }
 #modalFieldError { color: var(--danger-text); font-size: var(--fs-footnote1); }
+/* 确认弹窗用共享层 MxDialog：表单间距与操作区按钮尺寸由应用补齐。 */
+.modal-form { display: grid; gap: var(--sp-3); }
+.reset-password-form { display: grid; gap: var(--sp-4); text-align: start; }
+html[data-ui-style] .mx-dialog__actions :is(button, .btn) { min-height: 44px; border-radius: var(--r-sm); }
+html[data-ui-style="miuix"] .mx-dialog__actions :is(button, .btn) { border-radius: var(--r-full); }
 .install-steps {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -294,9 +301,7 @@ html[data-mobile-section] [data-mobile-panel]:not(#version) { scroll-margin-top:
   #overviewTitle { font-size: var(--fs-title3); }
   #configurationFields .log-level-btn { padding-inline: 8px; }
   .overview-installer { padding: var(--sp-3); }
-  .installer-actions button { width: 100%; }
-  .service-actions button { flex: 1 1 0; padding-inline: 6px; }
-  .service-details summary, #overview .service-actions button, #overviewInstallButton, #refreshDashboardBtn, #version > .card-actions button { min-height: 44px; }
+  .service-details summary, #overviewGoInstall, #refreshDashboardBtn { min-height: 44px; }
   #version .version-picker { gap: var(--sp-3); }
   #exportLogsBtn { min-height: 32px; min-width: 0; padding: 0 11px; font-size: var(--fs-caption); }
   html[data-mobile-section="logs"] body { height: 100vh; min-height: 100vh; height: 100dvh; min-height: 100dvh; overflow: hidden; }

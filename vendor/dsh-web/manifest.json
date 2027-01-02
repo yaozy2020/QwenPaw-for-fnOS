@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "id": "dsh-web",
+  "version": "0.1.2",
+  "kernels": [
+    "2.3.1.post1"
+  ],
+  "package_sha256": "5a22b1a35616707bac9909fb28b05ddaa8e851d3b6e18c65b7ec98e2703c7de0",
+  "receipt_sha256": "7cbd203e35afc7395eab4dfb06ca113eb47ad02b1101b81788f9cbc5018bd416",
+  "source_sha256": "3cec86b7a2ca47f49832561e9efe186df987594126b41d2c2f37758261651020",
+  "lock_sha256": "f8f05a705c1950ebbd3da18d1384fab091945fc880d8661ec2254a897abbcab2",
+  "license": "Apache-2.0",
+  "files": {
+    "LICENSE": {
+      "bytes": 10786,
+      "sha256": "28118f2cccef3f0870558f7c719f4825cd3dd1e56593e401aa0c2cf3733b0655"
+    },
+    "THIRD_PARTY_NOTICES.md": {
+      "bytes": 162441,
+      "sha256": "6b1d74f5c27ac0c74819b0727c1a9549d62a337d4e33c3b9e2200abc62b9cf78"
+    },
+    "assets/Pages-0JjHmv6J.js": {
+      "bytes": 63399,
+      "sha256": "28b0333b1a3229e29616462602fb945379a7f5b990d9231a4cfb1272bc93decd"
+    },
+    "assets/PagesMore-DDOy35ci.js": {
+      "bytes": 98608,
+      "sha256": "fa24a586229b6fc957db211d815a33ca6a8a042137216b5f319289c31c7303ca"
+    },
+    "assets/addon-fit-wK_HjVSr.js": {
+      "bytes": 1810,
+      "sha256": "835be04eeac3b4391f250d8c41c16fe8c450b21be710c5199fab0c38a86395dd"
+    },
+    "assets/hero-paw-BHR2nm5S.svg": {
+      "bytes": 46367,
+      "sha256": "424724340022bc63e7b5f0c957300a245af03b3ba71b58e13421254d2ebf3864"
+    },
+    "assets/index-CNsc7e2x.js": {
+      "bytes": 263184,
+      "sha256": "02d92ea62fabd1d423fd81d99499e7a35a8be737f759771858ada696517c310c"
+    },
+    "assets/index-DLl6DYqV.css": {
+      "bytes": 96588,
+      "sha256": "54a44ce1e258de7d1c5650f257fe6bf8cdaa9f56a72f850c5367dac1b3b87477"
+    },
+    "assets/vendor-markdown-CkxcBglE.js": {
+      "bytes": 73493,
+      "sha256": "cb05e38a1f30d49a95e60b7254fc5faef8878a1c614628b1bcb413a3d8d3c240"
+    },
+    "assets/vendor-react-BG5THqhU.js": {
+      "bytes": 142899,
+      "sha256": "a4334addd26eb79497154fa28a042d158bc2dacc9fa0ed2e5c4dbea04b959035"
+    },
+    "assets/xterm-CYFzKaIE.js": {
+      "bytes": 289663,
+      "sha256": "7678cc3bd36d9468b6b5e65759285b942003fe3529d56fd8df406356415aa7e0"
+    },
+    "assets/xterm-LZoznX6r.css": {
+      "bytes": 4081,
+      "sha256": "74bc98ddf724be047787ec218ca121f98e81e79978d18c0b37a3aba938ccb880"
+    },
+    "index.html": {
+      "bytes": 725,
+      "sha256": "ca5032956569e5782429dccb36ced4c7054dbad8e76487471fc748469016ca14"
+    }
+  }
+}

@@ -253,7 +253,7 @@ for name, action in (
         failures.append(f"cmd/{name} must not contain a persistent helper fallback")
 
 build_script = (root / "build.sh").read_text(encoding="utf-8")
-if 'FPK_NAME="qwenpaw-${VERSION}-x86.fpk"' not in build_script:
+if 'FPK_NAME="qwenpaw-${VERSION}-${FPK_PLATFORM}.fpk"' not in build_script:
     failures.append("build.sh must use the qwenpaw FPK basename")
 for marker in (
     'cp "$SUP_BIN_SRC" "$STAGE/cmd/qwenpaw-supervisor"',

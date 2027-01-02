@@ -232,6 +232,17 @@ def render() -> str:
         a("")
     a("- FPK 携带后端补丁和完整预构建 Console；安装时不再下载源码或运行 npm/Vite")
     a("")
+    from shipping_console import payloads
+    builtin = payloads()
+    a("## 内置可选对话前端 dsh-web")
+    a("")
+    a("仅 `www/dsh-web/` 下列只读文件入包。构建输入和回执由 `scripts/shipping_console.py` 核验。")
+    a("")
+    a("| 文件 | SHA256 |")
+    a("|---|---|")
+    for path, data in sorted(builtin.items()):
+        a(f"| `{path}` | `{hashlib.sha256(data).hexdigest()}` |")
+    a("")
     a("## Gateway 源码回归夹具")
     a("")
     a("> 以下文件是源码测试夹具，不属于 FPK 物料清单。")

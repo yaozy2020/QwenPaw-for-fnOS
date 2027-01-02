@@ -475,6 +475,17 @@ class Fixture:
             return self.owns_runtime(info)
         return env_contains(info, "TRIM_PKGVAR", self.var)
 
+    def start_after_stopped_upgrade(self):
+        health = self.runtime_health()
+        require(not health["running"] and not health["reachable"], "upgrade started a previously stopped kernel")
+        require(not (self.control / "app-launches").exists(), "upgrade briefly launched a stopped kernel")
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self.supervisor_port}/start", method="POST",
+            headers={"X-Supervisor-Token": (self.var / "supervisor-token").read_text().strip()})
+        with urllib.request.urlopen(request, timeout=5) as response:
+            require(json.load(response)["success"], "manual start failed after stopped upgrade")
+        self.wait_kernel()
+
     def wait_kernel(self):
         pid_path = self.venv / ".qwenpaw-test-runtime.pid"
 
@@ -1365,6 +1376,78 @@ def case_upgrade_launches(parent, hashes, *, current=False):
                 f"duplicate upgrade restarted the healthy instance: {output}")
         require((fixture.control / "app-launches").read_text().splitlines() == expected,
                 "duplicate upgrade launched another kernel")
+        if not current:
+            check_static_upgrade(fixture, version, kernel)
+
+
+def check_static_upgrade(fixture, version, kernel):
+    store = fixture.var / "official-console" / version
+    [original] = store.glob("*/index.html")
+    require(env_contains(kernel, "QWENPAW_CONSOLE_STATIC_DIR", original.parent), "missing initial Console")
+    managed = [fixture.venv, fixture.venv / "bin/python3", fixture.pin, fixture.user_data / "config.json",
+               fixture.venv / BASE_PATH_MARKER, fixture.venv / ".qwenpaw-components.json",
+               fixture.control / "bootstrap-argv", fixture.control / "pip-started"]
+
+    def evidence():
+        return [(p.stat().st_ino, p.stat().st_mtime_ns, sha256(p) if p.is_file() else None) for p in managed]
+
+    for flag in ["fail-bootstrap", "fail-pip"]:
+        (fixture.control / flag).touch()
+    before = evidence()
+    patch = fixture.app / f"www/patches/qwenpaw-{version}-base-path"
+    manifest_path = patch / "manifest.json"
+    manifest = json.loads(manifest_path.read_bytes())
+    page = patch / "payload/console/index.html"
+    for corrupt in (False, True):
+        contents = b"<!doctype html>new release" + bytes([48 + int(corrupt)])
+        manifest["files"][0]["sha256"] = hashlib.sha256(contents).hexdigest()
+        manifest_path.write_text(json.dumps(manifest))
+        page.write_bytes(b"broken" if corrupt else contents)
+        code, output = fixture.callback("upgrade", TRIM_APP_STATUS="UPGRADE")
+        require(code == 0, f"static upgrade failed: {output[-1000:]}")
+        fixture.manager_identity()
+        kernel = fixture.wait_kernel()
+        if not corrupt:
+            [updated] = [p for p in store.glob("*/index.html") if p != original]
+            require(updated.read_bytes() == contents, "new official page was not published")
+        require(env_contains(kernel, "QWENPAW_CONSOLE_STATIC_DIR", updated.parent), "wrong Console after upgrade")
+        require(before == evidence(), "static upgrade changed environment, pin, user data or pip/uv calls")
+        require(not any((fixture.control / p).exists() for p in ("bootstrap-attempts", "pip-attempts")),
+                "static upgrade attempted to install dependencies")
+    receipt = managed[5]
+    receipt.unlink()
+    managed.remove(receipt)
+    before = evidence()
+    page.write_bytes(contents)
+    code, output = fixture.callback("upgrade", TRIM_APP_STATUS="UPGRADE")
+    require(code == 0 and evidence() == before and not receipt.exists(),
+            f"marker-only migration replaced the environment: {output[-1000:]}")
+    fixture.manager_identity()
+    kernel = fixture.wait_kernel()
+    [latest] = [p for p in store.glob("*/index.html") if p not in (original, updated)]
+    require(latest.read_bytes() == contents and env_contains(kernel, "QWENPAW_CONSOLE_STATIC_DIR", latest.parent),
+            "verified marker-only environment did not receive the new Console")
+    print("STATIC_UPGRADE_PASS: version, venv, pin, user data preserved; pip=0 uv=0; bad source and legacy marker")
+
+
+def case_legacy_platform_upgrade_handoff(parent, hashes):
+    with legacy_upgrade_fixture(parent, "legacy-handoff", hashes) as fixture:
+        sample = LEGACY_UPGRADE_SAMPLES[0]
+        seed_legacy_runtime(fixture, sample)
+        fixture.env["SUPERVISOR_AUTOSTART"] = "1"
+        fixture.user_data.joinpath("config.json").write_text("{}\n")
+        fixture.start_manager(expect_kernel=True)
+        fixture.stop_manager()
+        launches = fixture.control / "app-launches"
+        for action, expected in (("install", 1), ("upgrade", 2)):
+            code, output = fixture.callback(action, TRIM_APP_STATUS="UPGRADE", TRIM_API_TOKEN="fixture-upgrade")
+            require(code == 0, f"legacy {action} callback failed: {output[-1000:]}")
+            require(launches.read_text().splitlines() == ["old"] * expected,
+                    f"legacy {action} callback: expected {expected} launches, got {launches.read_text()!r}")
+        fixture.start_manager(expect_kernel=True)
+        require(launches.read_text().splitlines() == ["old"] * 3, "main start did not launch the retained kernel")
+        require(fixture.pin.read_bytes() == sample[2] and not (fixture.control / "pip-started").exists(),
+                "legacy platform handoff changed the original pin or ran the installer")
 
 
 def case_platform_upgrade_handoff(parent, hashes):
@@ -1683,7 +1766,7 @@ def case_exact_repair(parent, hashes):
         require((fixture.control / "pip-started").exists(), "repair task did not invoke pip")
         require((fixture.control / "init-count").read_text().strip() == "1",
                 "fresh runtime did not initialize exactly once")
-        fixture.wait_kernel()
+        fixture.start_after_stopped_upgrade()
 
 
 def case_missing_pin(parent, hashes):
@@ -2436,6 +2519,10 @@ def stage_upgrade_patch(fixture, *, corrupt=False, version="2.3.0"):
     if bootstrap.exists():
         files.append({"path": "app/bootstrap.lock", "original_sha256": None,
                       "sha256": hashlib.sha256(bootstrap.read_bytes()).hexdigest()})
+    for name in ("_app.py", "console_static.py"):
+        protocol = root / "payload/app" / name
+        protocol.write_bytes(b"# fixture\n")
+        files.append({"path": "app/" + name, "original_sha256": None, "sha256": sha256(protocol)})
     manifest = {"schema_version": 1, "base_version": version, "console_complete": True,
                 "files": files}
     raw = (json.dumps(manifest, sort_keys=True) + "\n").encode()
@@ -2531,6 +2618,26 @@ def legacy_upgrade_fixture(parent, name, hashes):
 
 def require_upgrade_data_preserved(fixture, before):
     after = upgrade_data_snapshot(fixture)
+    if "var/official-console" not in before and "var/official-console" in after:
+        version = fixture.pin.read_text().strip()
+        store = fixture.var / "official-console" / version
+        [page] = store.glob("*/index.html")
+        [record] = store.glob("verified-*.json")
+        digest = hashlib.sha256(json.dumps({"index.html": sha256(page)}, separators=(",", ":")).encode()).hexdigest()
+        require(page.parent.name == digest and json.loads(record.read_bytes()) == [digest],
+                "legacy upgrade did not save the verified Console digest")
+        for path, mode in [(store.parent, 0o700), (store, 0o700), (page.parent, 0o555), (page, 0o444), (record, 0o600)]:
+            meta = after.pop("var/" + str(path.relative_to(fixture.var)))
+            require(meta["uid"] == os.geteuid() and meta["mode"] == mode and not path.is_symlink(),
+                    f"unsafe official Console path: {path}")
+    preference = "var/console-preference.json"
+    if preference not in before and preference in after:
+        record = after.pop(preference)
+        require(record["type"] == "file" and record["mode"] == 0o600 and record["uid"] == os.geteuid(),
+                "unsafe migrated Console preference")
+        require(json.loads((fixture.var / "console-preference.json").read_text()) ==
+                {"schema": 1, "generation": 0, "selection": "official", "reason": None},
+                "legacy runtime did not default to the official Console")
     for name, limit in (("autostart-attempts.json", 3), ("repair-attempts.json", 2)):
         key = f"var/{name}"
         if key in before or key not in after:
@@ -2648,18 +2755,30 @@ def case_legacy_upgrade_exact(parent, hashes, sample):
         else:
             require(not (fixture.var / "pip-mirror-1.8.0").exists(),
                     "post-1.8.0 upgrade unexpectedly recorded the one-time migration")
+        capabilities = fixture.runtime_health()["capabilities"]
+        require(capabilities["runnable"] and not capabilities["migration_required"],
+                f"wrong legacy runtime classification: {capabilities}")
+        require(capabilities["rebuildable"] == (sample[1] in {"2.3.0.post1", "2.3.1", "2.3.1.post1"}),
+                f"untrusted legacy rebuild classification: {capabilities}")
+        fixture.start_after_stopped_upgrade()
         if expected_patch is not None:
             require((fixture.control / "bootstrap-index").read_text().splitlines() == [expected_mirror],
                     "pip did not use the expected mirror during bootstrap")
             fingerprint, contents = expected_patch
             require((fixture.venv / BASE_PATH_MARKER).read_text() == fingerprint + "\n",
                     "old or missing marker did not commit the new payload fingerprint")
-            require((fixture.venv / "lib/python3.12/site-packages/qwenpaw/console/index.html").read_bytes()
-                    == contents, "new staged payload was not activated")
+            wheel = fixture.venv / "lib/python3.12/site-packages/qwenpaw/console/index.html"
+            if sample[1] == "2.3.0":
+                page = wheel
+            else:
+                [page] = (fixture.var / "official-console" / sample[1]).glob("*/index.html")
+                require(not wheel.exists(), "standalone Console was written into the venv")
+                require(os.fsencode(f"QWENPAW_CONSOLE_STATIC_DIR={page.parent}") in fixture.wait_kernel()["environ"],
+                        "managed kernel did not select the verified directory")
+            require(page.read_bytes() == contents, "new staged payload was not activated")
             with urllib.request.urlopen(
                     f"http://127.0.0.1:{fixture.service_port}/app/qwenpaw/web/api/version", timeout=2) as response:
                 require(json.loads(response.read())["version"] == sample[1], "prefix health version mismatch")
-        fixture.wait_kernel()
         require_upgrade_data_preserved(fixture, before)
         fixture.stop_manager()
         with socket.socket() as client:
@@ -2707,7 +2826,7 @@ def case_legacy_upgrade_failure(parent, hashes, failure):
                               f"{failure} changed old runtime")
         require_same_file_set(old_pin, file_set_snapshot(fixture.pin), f"{failure} changed old pin")
         if failure != "preflight":
-            fixture.wait_kernel()
+            fixture.start_after_stopped_upgrade()
         require_upgrade_data_preserved(fixture, before)
         # Rollback must leave the original native runtime usable, not just a marker.
         code, output = fixture.command([str(fixture.binary), "service", "stop"])
@@ -2798,6 +2917,8 @@ def main():
         for mode in ("granted", "outside", "absent", "readonly", "revoked", "late-acl"):
             run_case(f"install wizard user folder {mode} through first deployment",
                      lambda mode=mode: case_install_wizard_user_directory(parent, hashes, mode), failures)
+        run_case("legacy platform upgrade preserves a rapid restart for main start",
+                 lambda: case_legacy_platform_upgrade_handoff(parent, hashes), failures)
         run_case("platform upgrade hands the verified runtime over to main start",
                  lambda: case_platform_upgrade_handoff(parent, hashes), failures)
         run_case("empty shell upgrade keeps the shell usable without installing a kernel",

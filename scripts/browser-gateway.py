@@ -8,6 +8,7 @@ import http.server
 import json
 import os
 from pathlib import Path
+import select
 import shutil
 import signal
 import socket
@@ -22,6 +23,7 @@ import time
 from urllib.parse import urlsplit
 
 from fixture_env import fixture_env
+from gateway_fixture import gateway_response
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = Path(__file__).resolve()
@@ -752,8 +754,7 @@ class GatewayHandler(http.server.BaseHTTPRequestHandler):
         require(TOKEN.encode() not in body, "private token appeared in a browser request")
         connection = UnixHTTPConnection(fixture)
         try:
-            connection.request(self.command, self.path, body=body or None, headers=headers)
-            upstream = connection.getresponse()
+            upstream = gateway_response(connection, self.command, self.path, headers, body or None)
             if parsed.path == API + "events" and upstream.status == 200:
                 response_headers = upstream.getheaders()
                 require(TOKEN not in str(response_headers),
@@ -778,6 +779,12 @@ class GatewayHandler(http.server.BaseHTTPRequestHandler):
                                 "private supervisor token was disclosed in SSE body")
                         self.wfile.write(chunk)
                         self.wfile.flush()
+                except http.client.IncompleteRead as error:
+                    # Resetting the supervisor can end chunked SSE after the browser has closed its page.
+                    peer = select.poll()
+                    peer.register(self.connection, select.POLLRDHUP)
+                    if error.partial or not any(mask & select.POLLRDHUP for _, mask in peer.poll(0)):
+                        raise
                 except (BrokenPipeError, ConnectionResetError, ssl.SSLEOFError, socket.timeout):
                     pass
                 finally:

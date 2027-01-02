@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { formatMem, type StatusData } from '../statusStore';
-import { isRunning, statusSummary } from '../statusSummary';
+import { MxBadge } from 'fnos-console-ui';
+import { isRunning, statusSummary, statusTone } from '../statusSummary';
 import { t } from '../i18n';
 
 const props = defineProps<{ data: StatusData | null; uptime: string; cpu: number | null; memKB: number | null }>();
@@ -11,11 +12,13 @@ const summary = computed(() => statusSummary(props.data));
 
 <template>
   <div class="status-summary" aria-live="polite">
-    <div class="status-head" :data-state="summary.state"><span class="status-dot" aria-hidden="true"></span><span class="status-text">{{ summary.title }}</span></div>
+    <div class="status-head" :data-state="summary.state">
+      <MxBadge :tone="statusTone[summary.state]"><template #dot /><span class="status-text">{{ summary.title }}</span></MxBadge>
+    </div>
     <p class="status-description">{{ summary.description }}</p>
-    <a v-if="data?.recoveryReason && !data.degraded" href="#logs">{{ t('status.viewLogs') }}</a>
+    <a v-if="!data?.degraded && (summary.state === 'degraded' || data?.autostartPaused)" href="#logs">{{ t('status.viewLogs') }}</a>
   </div>
-  <dl v-show="summary.state !== 'uninstalled'" class="stat-grid" :aria-label="t('overview.metricsAria')">
+  <dl v-show="!data || running" class="stat-grid" :aria-label="t('overview.metricsAria')">
     <div class="stat">
       <dt class="stat-label">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="3"/><path d="M9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3M19 9h3m-3 6h3"/></svg>

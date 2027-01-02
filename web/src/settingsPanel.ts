@@ -28,7 +28,7 @@ function canonicalMirror(value: string): string {
 interface SettingsPanelOptions {
   service: Pick<StatusView, "reachable" | "servicePort">;
   api: Pick<ApiClient,
-    "changePort" | "settingsStatus" | "checkPort" | "webProxyPort" | "changeWebProxyPort" | "migrateEntry" | "resetAuth" | "getMirror" | "setMirror">;
+    "changePort" | "settingsStatus" | "checkPort" | "webProxyPort" | "changeWebProxyPort" | "resetAuth" | "getMirror" | "setMirror">;
   showModal: ShowModal;
   showToast(message: string): void;
   errorMessage(error: unknown): string;
@@ -45,6 +45,11 @@ export function createSettingsPanel({
     entryLogin: null as boolean | null,
     pending: false, saving: false, portSeconds: null as number | null,
     proxyReadState: 'idle' as 'idle' | 'loading' | 'ready' | 'error',
+    // 失败信息留在配置卡片里，直到下一次操作；成功提示才走 toast。
+    error: "", authError: "",
+    get proxyKnown(): boolean {
+      return this.proxyReadState === 'ready' && this.proxyPort !== null && this.proxyPublic !== null;
+    },
   });
   let webProxyReadSeq = 0;
   let destroyed = false;
@@ -77,29 +82,28 @@ export function createSettingsPanel({
     finally { state.pending = false; state.saving = false; }
   }
 
-  async function precheckPort(port: number, target: "kernel" | "web-proxy"): Promise<boolean> {
+  // 返回 null 表示端口可用；返回文案时由弹窗就地显示，弹窗保持打开。
+  async function precheckPort(port: number, target: "kernel" | "web-proxy"): Promise<string | null> {
     const seq = ++portPrecheckSeq;
     try {
       const result = await api.checkPort(port, target);
-      if (destroyed || seq !== portPrecheckSeq) return false;
-      if (result.ok && result.data && (result.data.success === true || result.data.valid === true)) return true;
+      if (destroyed || seq !== portPrecheckSeq) return null;
+      if (result.ok && result.data && (result.data.success === true || result.data.valid === true)) return null;
       const code = result.data?.code;
       if (typeof code === "string" && PORT_CHECK_CODES.has(code)) {
-        showToast(localizeBackendMessage(code, "", currentLocale.value, { port }));
-      } else {
-        showToast(t("settings.portPrecheckFailed", { port }));
+        return localizeBackendMessage(code, "", currentLocale.value, { port });
       }
-      return false;
+      return t("settings.portPrecheckFailed", { port });
     } catch {
-      if (destroyed || seq !== portPrecheckSeq) return false;
-      showToast(t("settings.portPrecheckFailed", { port }));
-      return false;
+      if (destroyed || seq !== portPrecheckSeq) return null;
+      return t("settings.portPrecheckFailed", { port });
     }
   }
 
   async function changeServicePort(): Promise<void> {
+    state.error = "";
     if (service.reachable !== true) {
-      showToast(t("settings.portNotSyncedToast"));
+      state.error = t("settings.portNotSyncedToast");
       fetchStatus();
       return;
     }
@@ -116,22 +120,19 @@ export function createSettingsPanel({
         placeholder: t("settings.servicePortPlaceholder"),
         validate: isValidPortInput,
         invalidMessage: t("settings.invalidPort"),
+        check: value => value === currentPort ? Promise.resolve(null) : precheckPort(Number.parseInt(value, 10), "kernel"),
       },
     });
     if (destroyed || raw === null || raw === false || raw === currentPort) return;
     const newPort = Number.parseInt(raw, 10);
     if (!Number.isInteger(newPort) || newPort < 0 || newPort > 65535 || (newPort > 0 && newPort < 1024)) {
-      showToast(t("settings.invalidPort"));
+      state.error = t("settings.invalidPort");
       return;
     }
-    if (!await precheckPort(newPort, "kernel")) return;
-    const ok = await showModal({
-      title: t("settings.changePortVerifyTitle"),
-      message: newPort === 0 ? t("settings.changePortVerifyAutoMsg") : t("settings.changePortVerifyMsg", { port: newPort }),
-      type: "warn",
-      confirmText: t("settings.changePortConfirm"),
-    });
-    if (destroyed || !ok || service.reachable !== true) return;
+    if (service.reachable !== true) {
+      state.error = t("settings.portNotSyncedToast");
+      return;
+    }
     state.saving = true;
     const started = performance.now();
     let confirmed = false;
@@ -168,7 +169,7 @@ export function createSettingsPanel({
       const data = operationSucceeded(result);
       showToast(data.message || t("settings.portChanged", { port: newPort }));
     } catch (error) {
-      if (!destroyed) showToast(confirmed ? t("settings.changePortFailed", { error: errorMessage(error) }) : t("settings.portUnconfirmed"));
+      if (!destroyed) state.error = confirmed ? t("settings.changePortFailed", { error: errorMessage(error) }) : t("settings.portUnconfirmed");
     } finally {
       state.portSeconds = null;
       if (!destroyed) { fetchStatus(); fetchLogs(); }
@@ -206,13 +207,29 @@ export function createSettingsPanel({
     }
   }
 
-  async function changeWebProxyPort(): Promise<void> {
-    if (state.proxyPublic === null || state.proxyPort === null) {
-      showToast(t("settings.proxyUnknownToast"));
-      await fetchWebProxyPort();
-      return;
+  function proxySnapshot() {
+    if (!state.proxyKnown || state.proxyPort === null || state.proxyPublic === null) {
+      state.error = t("settings.proxyUnknownToast");
+      return null;
     }
-    const currentPort = String(state.proxyPort);
+    const revision = webProxyReadSeq;
+    return {
+      port: state.proxyPort,
+      publicAccess: state.proxyPublic,
+      current() {
+        if (destroyed) return false;
+        if (revision === webProxyReadSeq && state.proxyKnown) return true;
+        state.error = t("settings.proxyChangedDuringEdit");
+        return false;
+      },
+    };
+  }
+
+  async function changeWebProxyPort(): Promise<void> {
+    state.error = "";
+    const snapshot = proxySnapshot();
+    if (!snapshot) return;
+    const currentPort = String(snapshot.port);
     const raw = await showModal({
       title: t("settings.changeProxyTitle"),
       message: t("settings.changeProxyMsg"),
@@ -225,27 +242,17 @@ export function createSettingsPanel({
         placeholder: t("settings.proxyPortPlaceholder"),
         validate: isValidPortInput,
         invalidMessage: t("settings.invalidProxyPort"),
+        check: value => value === currentPort ? Promise.resolve(null) : precheckPort(Number(value), "web-proxy"),
       },
     });
     if (raw === null || raw === false) return;
     const newPort = Number(raw);
     if (!Number.isInteger(newPort) || newPort < 0 || newPort > 65535 || (newPort > 0 && newPort < 1024)) {
-      showToast(t("settings.invalidProxyPort"));
+      state.error = t("settings.invalidProxyPort");
       return;
     }
-    if (!await precheckPort(newPort, "web-proxy")) return;
-    const ok = await showModal({
-      title: t("settings.switchProxyTitle"),
-      message: newPort === 0 ? t("settings.switchProxyAutoMsg") : t("settings.switchProxyFixedMsg", { port: newPort }),
-      type: "warn",
-      confirmText: t("settings.switchProxyConfirm"),
-    });
-    if (!ok) return;
-    const publicAccess = state.proxyPublic;
-    if (publicAccess === null) {
-      showToast(t("settings.proxyScopeUnknown"));
-      return;
-    }
+    if (!snapshot.current()) return;
+    const { publicAccess } = snapshot;
     state.saving = true;
     ++webProxyReadSeq;
     setWebProxyScope(null);
@@ -259,19 +266,16 @@ export function createSettingsPanel({
       state.proxyReadState = 'ready';
       showToast(t("settings.proxyChanged", { port: data.port }));
     } catch (error) {
-      showToast(t("settings.proxyChangeFailed", { error: errorMessage(error) }));
+      state.error = t("settings.proxyChangeFailed", { error: errorMessage(error) });
       await fetchWebProxyPort();
     }
   }
 
   async function setWebProxyPublic(publicAccess: boolean): Promise<void> {
-    const previous = state.proxyPublic;
-    const port = state.proxyPort;
-    if (previous === null || port === null) {
-      setWebProxyScope(null);
-      await fetchWebProxyPort();
-      return;
-    }
+    state.error = "";
+    const snapshot = proxySnapshot();
+    if (!snapshot) return;
+    const { port } = snapshot;
     state.proxyDraft = publicAccess;
     if (publicAccess) {
       const ok = await showModal({
@@ -285,7 +289,10 @@ export function createSettingsPanel({
         return;
       }
     }
-    if (state.proxyPublic !== previous || state.proxyPort !== port) return;
+    if (!snapshot.current()) {
+      state.proxyDraft = state.proxyPublic ?? false;
+      return;
+    }
     state.saving = true;
     ++webProxyReadSeq;
     setWebProxyScope(null);
@@ -295,37 +302,19 @@ export function createSettingsPanel({
       state.proxyReadState = 'ready';
       showToast(publicAccess ? t("settings.publicEnabled") : t("settings.publicDisabled"));
     } catch (error) {
-      showToast(t("settings.scopeChangeFailed", { error: errorMessage(error) }));
+      state.error = t("settings.scopeChangeFailed", { error: errorMessage(error) });
       await fetchWebProxyPort();
     }
   }
 
-  async function migrateEntry(): Promise<void> {
-    if (state.entryLogin !== false || !await showModal({
-      title: t("settings.migrateTitle"),
-      message: t("settings.migrateMsg"),
-      confirmText: t("settings.migrateConfirm"),
-      type: "warn",
-    })) return;
-    state.saving = true;
-    try {
-      const token = localStorage.getItem('qwenpaw_auth_token');
-      if (!token) throw new Error(t("settings.migrateNoToken"));
-      operationSucceeded(await api.migrateEntry(token));
-      state.entryLogin = true;
-      if (localStorage.getItem('qwenpaw_auth_token') === token) localStorage.removeItem('qwenpaw_auth_token');
-      showToast(t("settings.migrateDone"));
-    } catch (error) { showToast(t("settings.migrateFailed", { error: errorMessage(error) })); }
-    await fetchWebProxyPort();
-  }
-
   async function resetAuth(password: string): Promise<void> {
+    state.authError = "";
     state.saving = true;
     try {
       operationSucceeded(await api.resetAuth(password));
       showToast(t("settings.resetDone"));
     } catch (error) {
-      showToast(t("settings.resetFailed", { error: errorMessage(error) }));
+      state.authError = t("settings.resetFailed", { error: errorMessage(error) });
     }
   }
 
@@ -366,7 +355,6 @@ export function createSettingsPanel({
     fetchWebProxyPort: () => state.saving ? Promise.resolve() : fetchWebProxyPort(),
     changeWebProxyPort: () => runAction(changeWebProxyPort),
     setWebProxyPublic: (value: boolean) => runAction(() => setWebProxyPublic(value)),
-    migrateEntry: () => runAction(migrateEntry),
     resetAuth: (password: string) => runAction(() => resetAuth(password)),
     loadMirror,
     mirror,

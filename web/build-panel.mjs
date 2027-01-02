@@ -3,6 +3,7 @@ import vue from '@vitejs/plugin-vue';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
+import { restoreStandardBackdropFilter } from './backdrop-css.mjs';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 export async function buildPanel(buildId = 'dev', { testHooks = false } = {}) {
@@ -26,7 +27,8 @@ export async function buildPanel(buildId = 'dev', { testHooks = false } = {}) {
   const script = output.find(file => file.fileName === 'main.js');
   const sheet = output.find(file => file.fileName === 'main.css');
   if (output.length !== 2 || script?.type !== 'chunk' || sheet?.type !== 'asset') throw new Error('Expected a self-contained JS and CSS pair');
-  const js = script.code, css = String(sheet.source);
+  const js = script.code;
+  const { css } = restoreStandardBackdropFilter(String(sheet.source));
   const safeJs = js.replace(/<\/script>/gi, '<\\/script>').replace(/<!--/g, '\\x3C!--');
   const template = await readFile(join(root, 'src/index.html'), 'utf8');
   const html = template.replace('/*__INLINE_CSS__*/', () => css.replace(/<\/style>/gi, '<\\/style>'))

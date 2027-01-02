@@ -246,6 +246,9 @@ enum ControlRequest {
     },
     Install {
         version: String,
+        request_id: Option<String>,
+        #[serde(default)]
+        platform_start: bool,
         #[serde(default, deserialize_with = "crate::mirror::explicit")]
         mirror: Option<String>,
     },
@@ -300,8 +303,18 @@ fn handle_connection(mut stream: UnixStream, state: AppState, runtime: tokio::ru
                 "message": "下载源已保存"
             })
         }),
-        ControlRequest::Install { version, mirror } => runtime
-            .block_on(state.core.submit_install(&version, mirror.as_deref()))
+        ControlRequest::Install {
+            version,
+            mirror,
+            platform_start,
+            request_id,
+        } => runtime
+            .block_on(state.core.submit_install(
+                &version,
+                mirror.as_deref(),
+                platform_start,
+                request_id.clone(),
+            ))
             .map(|acceptance| match acceptance {
                 crate::management::InstallAcceptance::Started { seq } => {
                     state.events.invalidate();
@@ -309,6 +322,8 @@ fn handle_connection(mut stream: UnixStream, state: AppState, runtime: tokio::ru
                         "status": 200,
                         "ok": true,
                         "success": true,
+                        "code": "install_started",
+                        "request_id": request_id,
                         "message": "安装已开始",
                         "seq": seq,
                         "instance": crate::api::instance_id(),
@@ -326,21 +341,10 @@ fn handle_connection(mut stream: UnixStream, state: AppState, runtime: tokio::ru
                 }),
             }),
         ControlRequest::InstallStatus {} => {
-            let snapshot = state.core.install_snapshot();
-            Ok(serde_json::json!({
-                "status": 200,
-                "ok": true,
-                "success": true,
-                "upgrading": snapshot.running,
-                "phase": crate::install::phase_wire(&snapshot.phase),
-                "seq": snapshot.seq,
-                "instance": crate::api::instance_id(),
-                "recovery_required": snapshot.recovery_required,
-                "recovery_error": snapshot.recovery_error,
-                "fetched": snapshot.fetched,
-                "message": snapshot.message,
-                "error": snapshot.error,
-            }))
+            let mut status = crate::api::task_status(&state.core.install_snapshot());
+            status["status"] = 200.into();
+            status["ok"] = true.into();
+            Ok(status)
         }
         ControlRequest::RuntimeHealth {} | ControlRequest::UpgradeHealth {} => {
             Ok(serde_json::json!({
@@ -476,7 +480,7 @@ pub fn submit_mirror(path: &Path, value: &str) -> Result<(), String> {
     submit_request(path, body, "mirror")
 }
 
-const INSTALL_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+pub(crate) const INSTALL_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 const INSTALL_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Debug, PartialEq, Eq)]
@@ -492,11 +496,17 @@ struct InstallIdentity {
     instance: String,
 }
 
-pub fn install_and_wait(path: &Path, version: &str, mirror: &str) -> Result<(), String> {
+pub fn install_and_wait(
+    path: &Path,
+    version: &str,
+    mirror: &str,
+    platform_start: bool,
+) -> Result<(), String> {
     install_and_wait_with_timeout(
         path,
         version,
         mirror,
+        platform_start,
         INSTALL_TIMEOUT,
         INSTALL_POLL_INTERVAL,
     )
@@ -506,6 +516,7 @@ fn install_and_wait_with_timeout(
     path: &Path,
     version: &str,
     mirror: &str,
+    platform_start: bool,
     timeout: Duration,
     poll_interval: Duration,
 ) -> Result<(), String> {
@@ -514,21 +525,40 @@ fn install_and_wait_with_timeout(
     }
     let deadline = Instant::now() + timeout;
     let request_timeout = timeout.min(CLIENT_TIMEOUT);
+    let request_id = &crate::random_token()?[..32];
     let body = serde_json::to_vec(&serde_json::json!({
         "operation": "install",
+        "request_id": request_id,
         "version": version,
         "mirror": mirror,
+        "platform_start": platform_start,
     }))
     .map_err(|error| error.to_string())?;
-    let accepted = request_value_with_timeout(path, body, "install", request_timeout)?;
-    let identity = parse_install_acceptance(&accepted)?;
+    let (identity, mut first_status) =
+        match request_value_with_timeout(path, body, "install", request_timeout) {
+            Ok(accepted) => (parse_install_acceptance(&accepted)?, None),
+            Err(error) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(error);
+                }
+                let status = install_status_with_timeout(path, remaining.min(CLIENT_TIMEOUT))?;
+                if status["request_id"].as_str() != Some(request_id) {
+                    return Err(format!("安装回执丢失，未能确认原任务: {error}"));
+                }
+                (install_identity(&status)?, Some(status))
+            }
+        };
 
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return Err(format!("安装任务 {} 等待终态超时", identity.seq));
         }
-        let status = install_status_with_timeout(path, remaining.min(CLIENT_TIMEOUT))?;
+        let status = match first_status.take() {
+            Some(status) => status,
+            None => install_status_with_timeout(path, remaining.min(CLIENT_TIMEOUT))?,
+        };
         match parse_install_progress(&status, &identity)? {
             InstallProgress::Pending => {
                 let pause = poll_interval.min(deadline.saturating_duration_since(Instant::now()));
@@ -550,6 +580,14 @@ fn parse_install_acceptance(response: &serde_json::Value) -> Result<InstallIdent
     {
         return Err(response_error(response, "install"));
     }
+    let identity = install_identity(response)?;
+    if response.get("running").and_then(serde_json::Value::as_bool) != Some(true) {
+        return Err("install acceptance did not start a running task".into());
+    }
+    Ok(identity)
+}
+
+fn install_identity(response: &serde_json::Value) -> Result<InstallIdentity, String> {
     let seq = response
         .get("seq")
         .and_then(serde_json::Value::as_u64)
@@ -561,9 +599,6 @@ fn parse_install_acceptance(response: &serde_json::Value) -> Result<InstallIdent
         .filter(|instance| !instance.trim().is_empty())
         .ok_or_else(|| "install acceptance did not include a valid instance".to_string())?
         .to_string();
-    if response.get("running").and_then(serde_json::Value::as_bool) != Some(true) {
-        return Err("install acceptance did not start a running task".into());
-    }
     Ok(InstallIdentity { seq, instance })
 }
 
@@ -981,11 +1016,11 @@ mod tests {
     fn private_control_parses_installation_and_runtime_operations() {
         assert!(matches!(
             parse_control_request(br#"{"operation":"install","version":"latest","mirror":"aliyun"}"#),
-            Ok(ControlRequest::Install { version, mirror }) if version == "latest" && mirror.as_deref() == Some("aliyun")
+            Ok(ControlRequest::Install { version, mirror, platform_start: false, request_id: None }) if version == "latest" && mirror.as_deref() == Some("aliyun")
         ));
         assert!(matches!(
             parse_control_request(br#"{"operation":"install","version":"2.3.0"}"#),
-            Ok(ControlRequest::Install { version, mirror: None }) if version == "2.3.0"
+            Ok(ControlRequest::Install { version, mirror: None, platform_start: false, request_id: None }) if version == "2.3.0"
         ));
         assert!(matches!(
             parse_control_request(br#"{"operation":"install","version":"latest","mirror":""}"#),
@@ -1117,6 +1152,34 @@ mod tests {
         assert_eq!(health["runtime"]["version"], "2.3.0");
         assert_eq!(health["runtime"]["running"], false);
         assert_eq!(health["runtime"]["healthy"], false);
+        assert_eq!(health["runtime"]["capabilities"]["runnable"], true);
+        assert_eq!(health["runtime"]["capabilities"]["rebuildable"], false);
+        assert_eq!(
+            health["runtime"]["capabilities"]["migration_required"],
+            false
+        );
+        let binding = state.kernel.entry_record();
+        std::fs::write(&binding, "bound").unwrap();
+        let blocked = exchange_request(
+            &listener,
+            &state,
+            &runtime,
+            br#"{"operation":"runtime-health"}"#,
+        );
+        assert_eq!(blocked["runtime"]["capabilities"]["entry_auth"], false);
+        assert_eq!(blocked["runtime"]["capabilities"]["runnable"], false);
+        assert_eq!(
+            blocked["runtime"]["capabilities"]["migration_required"],
+            true
+        );
+        assert!(state
+            .core
+            .preflight_runtime()
+            .await
+            .err()
+            .unwrap()
+            .contains("入口鉴权"));
+        std::fs::remove_file(binding).unwrap();
 
         let share = Path::new(&state.share_dir);
         std::fs::write(
@@ -1191,7 +1254,7 @@ touch "$QWENPAW_WORKING_DIR/config.json"
                 let kernel = Arc::clone(&state.kernel);
                 move || kernel.port()
             },
-            crate::install::InstallChannel::Latest,
+            crate::install::InstallChannel::Exact("2.0.0".into()),
             String::new(),
             format!("{}/pip.log", state.var_dir),
             format!("{}/qwenpaw-version", state.var_dir),
@@ -1242,7 +1305,7 @@ touch "$QWENPAW_WORKING_DIR/config.json"
             &listener,
             &state,
             &runtime,
-            br#"{"operation":"install","version":"latest","mirror":"aliyun"}"#,
+            br#"{"operation":"install","version":"2.0.0","mirror":"aliyun"}"#,
         );
         let identity_is_valid = response["seq"].as_u64().is_some_and(|seq| seq > 0)
             && response["instance"]
@@ -1312,7 +1375,7 @@ touch "$QWENPAW_WORKING_DIR/config.json"
                 }
                 let body: &[u8] = if index == 0 {
                     assert!(request[..size].starts_with(b"GET /api/version "));
-                    br#"{"version":"2.3.0"}"#
+                    br#"{"version":"2.3.0","fnos_core_ready":true}"#
                 } else {
                     br#"{"enabled":true,"has_users":true}"#
                 };
@@ -1387,6 +1450,7 @@ touch "$QWENPAW_WORKING_DIR/config.json"
                     assert_eq!(request["operation"], "install");
                     assert_eq!(request["version"], "2.3.0");
                     assert_eq!(request["mirror"], "aliyun");
+                    assert_eq!(request["platform_start"], true);
                 } else {
                     assert_eq!(request["operation"], "install-status");
                 }
@@ -1398,11 +1462,49 @@ touch "$QWENPAW_WORKING_DIR/config.json"
             &path,
             "2.3.0",
             "aliyun",
+            true,
             Duration::from_secs(2),
             Duration::from_millis(1),
         )
         .unwrap();
         server.join().unwrap();
+    }
+
+    #[test]
+    fn platform_install_lost_response_checks_its_own_request_once() {
+        for matched in [true, false] {
+            let dir = TestDir::new("control-platform-lost");
+            let path = socket_path(&dir, "var");
+            let listener = bind_private_socket(&path).unwrap();
+            let server =
+                thread::spawn(move || {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let install: serde_json::Value =
+                        serde_json::from_slice(&read_request(&mut stream).unwrap()).unwrap();
+                    assert_eq!(install["operation"], "install");
+                    let id = install["request_id"].as_str().unwrap();
+                    assert_eq!(id.len(), 32);
+                    drop(stream);
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let query: serde_json::Value =
+                        serde_json::from_slice(&read_request(&mut stream).unwrap()).unwrap();
+                    assert_eq!(query["operation"], "install-status");
+                    write_response(&mut stream, &serde_json::json!({
+                    "status":200,"success":true,"seq":1,"instance":"worker-a","phase":"done",
+                    "request_id": if matched {id} else {"other"}
+                })).unwrap();
+                });
+            let result = install_and_wait_with_timeout(
+                &path,
+                "2.3.0",
+                "aliyun",
+                true,
+                Duration::from_secs(2),
+                Duration::from_millis(1),
+            );
+            server.join().unwrap();
+            assert_eq!(result.is_ok(), matched, "{result:?}");
+        }
     }
 
     #[test]
@@ -1432,6 +1534,7 @@ touch "$QWENPAW_WORKING_DIR/config.json"
             &path,
             "2.3.0",
             "aliyun",
+            true,
             Duration::from_secs(2),
             Duration::from_millis(1),
         );
@@ -1540,6 +1643,7 @@ touch "$QWENPAW_WORKING_DIR/config.json"
             &path,
             "2.3.0",
             "aliyun",
+            true,
             Duration::from_secs(2),
             Duration::from_millis(1),
         );

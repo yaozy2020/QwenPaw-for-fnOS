@@ -6,6 +6,8 @@ export interface StatusData {
   // 三态必须区分:把"未知"写成 false 会被下游当成"确定未安装"
   installed: boolean | null | undefined;
   running: boolean;
+  installing?: boolean;
+  install?: Pick<NonNullable<StatusResponse["install"]>, "seq" | "instance">;
   startup?: StatusResponse["startup"];
   pid: string;
   startAt: number | null; // epoch 秒

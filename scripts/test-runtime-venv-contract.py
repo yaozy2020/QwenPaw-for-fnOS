@@ -190,7 +190,7 @@ def make_qwenpaw_wheels(wheel_dir):
                 "        if self.path not in ('/api/version', '/app/qwenpaw/web/api/version'):\n"
                 "            self.send_error(404)\n"
                 "            return\n"
-                "        payload = json.dumps({'version': qwenpaw.__version__, 'prefix': sys.prefix, 'module': qwenpaw.__file__}).encode()\n"
+                "        payload = json.dumps({'version': qwenpaw.__version__, 'fnos_core_ready': True, 'prefix': sys.prefix, 'module': qwenpaw.__file__}).encode()\n"
                 "        self.send_response(200)\n"
                 "        self.send_header('Content-Type', 'application/json')\n"
                 "        self.send_header('Content-Length', str(len(payload)))\n"
@@ -513,7 +513,8 @@ def process_identity_matches(process, identity):
         and current["starttime"] == identity["starttime"]
         and (current["device"], current["inode"]) == (identity["device"], identity["inode"])
         and current["cmdline"]
-        and current["cmdline"][0] == os.fsencode(str(BIN))
+        and process.args[-1] == str(BIN)
+        and current["cmdline"] == [os.fsencode(arg) for arg in process.args] + [b""]
     )
 
 
@@ -625,11 +626,12 @@ def create_trim_fixture(root, system_python, index_url, supervisor_port, kernel_
     return paths, env
 
 
-def start_supervisor(root, env):
+def start_supervisor(root, env, *, runner=None):
     log_path = root / "supervisor.stdout.log"
     log_file = log_path.open("wb")
+    argv = [str(BIN)] if runner is None else [str(runner.resolve(strict=True)), str(BIN)]
     process = subprocess.Popen(
-        [str(BIN)],
+        argv,
         cwd=root,
         env=env,
         stdin=subprocess.DEVNULL,
@@ -686,13 +688,18 @@ def start_supervisor(root, env):
         raise RuntimeError(f"{error}{suffix}\n{detail}") from error
 
 
-def wait_install_terminal(base, process, log_path):
+def wait_install_terminal(base, process, log_path, receipt):
     def poll():
         status, payload, _ = http_json(base + "/kernel/install-status", token=TOKEN)
         if status != 200 or not isinstance(payload, dict):
             return None
         phase = payload.get("phase")
         if not payload.get("upgrading") and phase in ("done", "failed"):
+            check(all(payload.get(k) == v for k, v in receipt.items()), "terminal belongs to accepted task")
+            check(payload["code"] == f"install_{phase}", "terminal task code matches phase")
+            check(payload["actual"] == (payload["resolved_version"] if phase == "done" else None), "only verified installs report an actual version")
+            _, overview, _ = http_json(base + "/status", token=TOKEN)
+            check(overview["install"] == payload, "overview and install status agree after completion")
             return payload
         return None
 
@@ -706,17 +713,23 @@ def wait_install_terminal(base, process, log_path):
 
 
 def submit_install(base, version, index_url):
+    before_status, before, _ = http_json(base + "/kernel/install-status", token=TOKEN)
+    check(before_status == 200 and before["upgrading"] is False, "idle install baseline before write")
+    task = {"instance": before["instance"], "seq": before["seq"], "request_id": os.urandom(16).hex()}
     status, payload, raw = http_json(
         base + "/kernel/install",
         token=TOKEN,
         method="POST",
-        body={"version": version, "mirror": index_url},
+        body={"version": version, "mirror": index_url, "task": task},
         timeout=20,
     )
     check(
         status == 200 and isinstance(payload, dict) and payload.get("success") is True,
         f"real HTTP POST /kernel/install accepted qwenpaw=={version} (HTTP {status}; {raw[:200]})",
     )
+    receipt = {**task, "seq": task["seq"] + 1}
+    check(all(payload.get(key) == value for key, value in receipt.items()), "acceptance matches request and baseline")
+    return receipt
 
 
 def check_local_uv_adapter_guards(active, env, root, expected_version, label):
@@ -1116,8 +1129,8 @@ def run_contract(root):
         print(f"KERNEL_HTTP=http://127.0.0.1:{kernel_port}", flush=True)
         check(True, "release supervisor started as an identity-verified isolated process with temporary TRIM paths")
 
-        submit_install(base, "1.0.0", index_url)
-        first = wait_install_terminal(base, supervisor, supervisor_log_path)
+        receipt = submit_install(base, "1.0.0", index_url)
+        first = wait_install_terminal(base, supervisor, supervisor_log_path, receipt)
         check(first.get("phase") == "done", f"HTTP initial install reaches done (phase={first.get('phase')}; error={first.get('error')!r})")
         if first.get("phase") == "done":
             check_generation(paths, supervisor_env, root, "1.0.0", kernel_port, probe_wheel, base, "generation 1 after staged→active")
@@ -1147,8 +1160,8 @@ def run_contract(root):
         else:
             check(False, "init protocol probes ran using the active real venv python")
 
-        submit_install(base, "2.0.0", index_url)
-        upgraded = wait_install_terminal(base, supervisor, supervisor_log_path)
+        receipt = submit_install(base, "2.0.0", index_url)
+        upgraded = wait_install_terminal(base, supervisor, supervisor_log_path, receipt)
         check(upgraded.get("phase") == "done", f"HTTP upgrade reaches done (phase={upgraded.get('phase')}; error={upgraded.get('error')!r})")
         if upgraded.get("phase") == "done":
             check_generation(paths, supervisor_env, root, "2.0.0", kernel_port, probe_wheel, base, "generation 2 after staged→active upgrade")
@@ -1169,8 +1182,8 @@ def run_contract(root):
             except (IndexError, ValueError):
                 return None
 
-        submit_install(base, "3.0.0", index_url)
-        rolled_back = wait_install_terminal(base, supervisor, supervisor_log_path)
+        receipt = submit_install(base, "3.0.0", index_url)
+        rolled_back = wait_install_terminal(base, supervisor, supervisor_log_path, receipt)
         rollback_error = str(rolled_back.get("error", ""))
         exit_elapsed = health_elapsed_seconds(rollback_error)
         check(
@@ -1196,8 +1209,8 @@ def run_contract(root):
             "3.0.0 test wheel remains installable but fails during app startup",
         )
 
-        submit_install(base, "4.0.0", index_url)
-        timed_out = wait_install_terminal(base, supervisor, supervisor_log_path)
+        receipt = submit_install(base, "4.0.0", index_url)
+        timed_out = wait_install_terminal(base, supervisor, supervisor_log_path, receipt)
         timeout_error = str(timed_out.get("error", ""))
         timeout_elapsed = health_elapsed_seconds(timeout_error)
         timeout_attempts = health_attempts(timeout_error)

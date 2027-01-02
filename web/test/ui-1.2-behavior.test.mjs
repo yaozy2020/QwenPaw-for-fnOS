@@ -54,7 +54,7 @@ async function fixture(t, options = {}) {
     versions: { success: true, latest_stable: "2.0.0", recommended_version: "2.0.0", versions: [
       { version: "2.1.0b1", is_beta: true }, { version: "2.0.0", is_beta: false }, { version: "1.9.0", is_beta: false },
     ] },
-    install: { success: true, upgrading: false, running: false, seq: 0, instance: "worker-a", phase: "idle" },
+    install: { success: true, upgrading: false, running: false, seq: 41, instance: "worker-a", phase: "idle" },
     logs: ["原始服务日志"],
     supervisorLogs: ["[Supervisor] +0s token file ready", "[Supervisor] +1s failed to sync mirror", "[Supervisor] +2s listening ready"],
     installLogs: ["本任务日志"],
@@ -92,8 +92,13 @@ async function fixture(t, options = {}) {
     if (req.method() === "POST") {
       state.posts.push({ path, body: path === 'kernel/admin-password' ? null : req.postDataJSON(), csrf: req.headers()["x-csrf-token"] });
       if (path === "kernel/install") {
-        state.install = { success: true, upgrading: true, running: true, seq: 42, instance: "worker-a", phase: "installing" };
-        return route.fulfill({ json: { success: true, seq: 42, instance: "worker-a" } });
+        const { task, version } = req.postDataJSON();
+        if (task.seq !== state.install.seq || task.instance !== state.install.instance) {
+          return route.fulfill({ status: 409, json: { success: false, code: 'stale_task' } });
+        }
+        state.install = { ...task, seq: task.seq + 1, success: true, upgrading: true, running: true, expected: version, phase: 'installing' };
+        if (state.dropInstallReceipt) return route.abort('failed');
+        return route.fulfill({ json: { ...task, success: true, seq: state.install.seq } });
       }
       if (path === 'stop' && state.controlHeld) await state.controlHeld;
       if (path === "kernel/admin-password") {
@@ -126,6 +131,7 @@ async function fixture(t, options = {}) {
       state.statusRequests++;
       const statusCode = state.statusCode || 200;
       const status = structuredClone(state.status);
+      if (status.install) Object.assign(status.install, { seq: state.install.seq, instance: state.install.instance });
       if (state.statusHeld) {
         const held = state.statusHeld;
         state.statusHeld = null;
@@ -272,7 +278,12 @@ browserTest('checking install protection submits one protected job after confirm
   const backup = page.getByLabel('安装前备份已有数据');
   await expect(backup).not.toBeChecked(); await backup.check();
   await openInstall(page);
-  assert.deepEqual(state.posts.filter(p => p.path === 'kernel/install').map(p => p.body), [{version:'2.0.0',mirror:'',backup:true}]);
+  const installs = state.posts.filter(p => p.path === 'kernel/install');
+  assert.equal(installs.length, 1);
+  const { task, ...body } = installs[0].body;
+  assert.deepEqual(body, {version:'2.0.0',mirror:'',backup:true});
+  assert.deepEqual(task, { seq: 41, instance: 'worker-a', request_id: state.install.request_id });
+  assert.match(task.request_id, /^[0-9a-f]{32}$/);
 });
 
 async function pollNow(page, state) {
@@ -464,6 +475,25 @@ browserTest("header and overview distinguish starting, unconfirmed and ready pro
     await expect(header).toHaveAttribute("href", "/app/qwenpaw/web/");
     await expect(page.locator(".overview-web-cta")).toBeVisible();
   }
+});
+
+browserTest("overview hides stopped metrics and authorization waits for startup on the same process", async t => {
+  const { page, state } = await fixture(t, { status: { ...runningStatus, running: false } });
+  await page.goto(origin + prefix);
+  await expect(page.locator('#btnStartService')).toBeVisible();
+  await expect(page.locator('#statusCardMount .stat-grid')).toBeHidden();
+  state.status = { ...runningStatus, startup: 'starting' };
+  await page.evaluate(() => window.fetchStatus());
+  await page.locator('[data-section="authorization"]').click();
+  await expect(page.locator('#authorizedDirsStatus')).toContainText('正在启动');
+  await expect(page.locator('#openBackupBtn')).toBeDisabled();
+  assert.equal(state.projectReads ?? 0, 0);
+  state.status.startup = 'ready';
+  await page.evaluate(() => window.fetchStatus());
+  await expect(page.locator('#openBackupBtn')).toBeEnabled();
+  await expect(page.locator('#addAuthorizedDirBtn')).toBeEnabled();
+  await page.evaluate(() => window.fetchStatus());
+  assert.equal(state.projectReads, 1);
 });
 
 browserTest("panel: paused autostart explains manual recovery without disabling Start", async t => {
@@ -732,8 +762,10 @@ browserTest("mobile install dialog separates task state from recent diagnostic o
   await expect(page.locator('#upSteps [data-step="installing"]')).toHaveAttribute("data-status", "done");
   const completedMark = await page.locator('#upSteps [data-step="downloading"] .step-mark').evaluate(element => getComputedStyle(element, "::before").content);
   assert.ok(completedMark.includes("✓"), "completed steps need a non-color cue");
+  // 底部抽屉有入场动画：量位置前先等它结束。
+  await page.locator("#upgradeModal .mx-dialog__panel").evaluate(element => Promise.all(element.getAnimations().map(animation => animation.finished)));
   const terminal = await box(page.locator("#upTerminal"));
-  const modal = await box(page.locator("#upgradeModal .modal-box"));
+  const modal = await box(page.locator("#upgradeModal .mx-dialog__panel"));
   assert.ok(terminal.height <= 220, `terminal height ${terminal.height}`);
   assert.ok(modal.y >= 0 && modal.y + modal.height <= 844, `modal bounds ${JSON.stringify(modal)}`);
   await page.screenshot({ path: join(screenshotDirectory, "install-dialog-mobile-390.png") });
@@ -860,11 +892,7 @@ browserTest("install steps follow only the owned task and mark where it stopped"
   await page.keyboard.press("Tab");
   await expect(page.locator("#btnUpMinimize")).toBeFocused();
 
-  state.install = { ...state.install, instance: "worker-b", phase: "starting" };
-  await pollNow(page, state);
-  await expect(step("installing")).toHaveAttribute("aria-current", "step");
-
-  state.install = { ...state.install, instance: "worker-a", phase: "starting" };
+  state.install = { ...state.install, phase: "starting" };
   await pollNow(page, state);
   await expect(step("starting")).toHaveAttribute("aria-current", "step");
   await expect(step("installing")).toHaveAttribute("data-status", "done");
@@ -872,6 +900,8 @@ browserTest("install steps follow only the owned task and mark where it stopped"
   state.install = { ...state.install, upgrading: false, running: false, phase: "failed" };
   await pollNow(page, state);
   await expect(page.locator("#upTitle")).toContainText("遇到问题");
+  await expect(page.locator('#upDoneIcon path')).toHaveAttribute('d', 'M6 6l12 12M6 18L18 6');
+  await expect(page.locator('#upSubTitle')).toContainText('查看日志');
   await expect(step("starting")).toHaveAttribute("data-status", "failed");
   await expect(step("installing")).toHaveAttribute("data-status", "done");
 });
@@ -1061,6 +1091,15 @@ browserTest("log windows remain bounded and rotation replaces unrelated history"
   await page.evaluate(() => window.fetchLogs());
   await expect(terminal.locator(".log-chunk > div")).toHaveCount(1);
   await expect(terminal).toHaveText("轮转后的日志");
+  state.logs = [];
+  await page.evaluate(() => window.fetchLogs());
+  await expect(terminal.locator('.log-chunk > div')).toHaveCount(0);
+  await openLogTools(page);
+  await expect(page.locator('#copyLogsBtn')).toBeDisabled();
+  state.logs = ['新文件第一行'];
+  await page.evaluate(() => window.fetchLogs());
+  await expect(terminal).toHaveText('新文件第一行');
+  assert.equal(state.liveLogQueries.at(-1), 2000);
 });
 
 browserTest("a full disjoint log tail refetches the complete window before dropping history", async t => {
@@ -1413,7 +1452,7 @@ browserTest("i18n: live locale switch updates transient error banners and active
   await page.locator("#localeToggleBtn").click();
   await page.locator("#taskCenterButton").click();
   await expect(page.locator("#upTitle")).toHaveText("QwenPaw 安装任务");
-  await expect(page.locator("#upTerminal")).toContainText("正在下载依赖包...");
+  await expect(page.locator("#upTerminal")).toContainText("正在下载依赖包…");
 });
 
 browserTest("i18n: settings language selector can return to follow system locale", async t => {
@@ -1713,7 +1752,7 @@ browserTest("195px viewport keeps section headings and overview content readable
   const { page } = await fixture(t, {
     viewport: { width: 195, height: 422 },
     deviceScaleFactor: 2,
-    status: runningStatus,
+    status: { ...runningStatus, startup: 'unconfirmed' },
   });
   await page.goto(origin + prefix);
   assert.equal(await page.evaluate(() => devicePixelRatio), 2);
@@ -1891,7 +1930,8 @@ browserTest("running overview provides direct console access and hides installat
     version: "2.0.0", port: 18088, authStatus: "protected", install: { running: false },
   } });
   await page.goto(origin + prefix);
-  await expect(page.locator("#statusCardMount .status-description")).toContainText("内核进程正在运行");
+  await expect(page.locator("#statusCardMount .status-text")).toHaveText("运行中");
+  await expect(page.locator("#statusCardMount .status-description")).toHaveText("可进入 Web 对话。");
   await expect(page.locator("#btnWebConsole")).toHaveAttribute("href", "/app/qwenpaw/web/");
   await expect(page.locator("#webConsoleText")).toHaveText("进入 Web 对话");
   await expect(page.locator("#webConsoleMobileText")).toHaveText("对话");
@@ -2379,6 +2419,21 @@ for (const uiStyle of ["miuix", "fnos"]) {
   });
 }
 
+browserTest("first install in progress replaces install instructions with the task status", async t => {
+  const { page } = await fixture(t, {
+    viewport: { width: 390, height: 844 },
+    status: { success: true, installed: false, running: false, install: { running: true } },
+    install: { success: true, upgrading: true, running: true, seq: 42, instance: "worker-a", phase: "installing" },
+  });
+  await page.goto(origin + prefix);
+  await expect(page.locator('#overviewRunningInstall')).toBeVisible();
+  await expect(page.locator('#overview .status-text')).toHaveText('安装中');
+  await expect(page.locator('#overviewGuide')).toBeHidden();
+  await expect(page.locator('#kernelInstallTip')).toBeHidden();
+  await expect(page.locator('#btnUpgradeAction')).toBeDisabled();
+  await expect(page.locator('#btnWebConsole')).not.toHaveAttribute('aria-label', '前往安装');
+});
+
 browserTest("mobile install progress exposes exactly one entry", async t => {
   const { page } = await fixture(t, {
     viewport: { width: 390, height: 844 },
@@ -2566,7 +2621,7 @@ for (const width of [360, 390, 768, 1440]) {
 }
 
 browserTest("mobile configuration is grouped as its own section", async t => {
-  const { page } = await fixture(t, { viewport: { width: 390, height: 844 } });
+  const { page } = await fixture(t, { viewport: { width: 390, height: 844 }, status: runningStatus });
   await page.goto(origin + prefix);
   await page.locator('#mobileSectionNav [data-section="configuration"]').click();
   await expect(page.locator("#configuration")).toBeVisible();
@@ -2577,6 +2632,61 @@ browserTest("mobile configuration is grouped as its own section", async t => {
   await expect(page.locator("#overview")).toBeHidden();
   await expect(page.locator("#version")).toBeHidden();
   await expect(page.locator('#mobileSectionNav [data-section="configuration"]')).toHaveAttribute("aria-current", "page");
+});
+
+browserTest('built-in console requires an explicit save, shows the active choice and never replays a lost update', async t => {
+  const { page } = await fixture(t, { status: runningStatus, viewport: { width: 375, height: 800 } });
+  const data = { success: true, selection: 'official', current: 'official', next: 'official', version: '0.1.2', revision: '0', unavailable: 'register' };
+  const posts = [];
+  await page.route('**/api/console-addon*', route => {
+    const req = route.request();
+    if (req.method() === 'POST') {
+      const body = req.postDataJSON();
+      posts.push(body);
+      if (body.selection === 'official') return route.abort();
+      Object.assign(data, { selection: body.selection, next: body.selection, pending_restart: true, revision: '1' });
+    }
+    return route.fulfill({ json: data });
+  });
+  await page.goto(origin + prefix + '#configuration');
+  const group = page.locator('#consoleAddon');
+  await group.locator('summary').press('Enter');
+  const builtin = group.getByRole('radio', { name: /dsh-web/ });
+  const official = group.getByRole('radio', { name: /官方/ });
+  const refresh = group.getByRole('button', { name: /刷新/ });
+  const save = group.getByRole('button', { name: '保存选择' });
+  await expect(group).toContainText('完成注册');
+  await expect(builtin).toBeDisabled();
+  await expect(group.locator('input[type=file]')).toHaveCount(0);
+  data.unavailable = null;
+  await refresh.click();
+  await expect(builtin).toBeEnabled();
+  await official.press('ArrowDown');
+  await expect(builtin).toBeChecked();
+  assert.equal(posts.length, 0);
+  await save.press('Enter');
+  await expect(group).toContainText('待重启');
+  await expect(group).toContainText('0.1.2');
+  await expect(group.locator('.info-val')).toHaveText(['官方 Console', '内置 dsh-web', '内置 dsh-web']);
+  for (const width of [320, 375, 768, 1280]) {
+    await page.emulateMedia({ colorScheme: width === 375 || width === 768 ? 'dark' : 'light' });
+    await page.setViewportSize({ width, height: 800 });
+    await group.scrollIntoViewIfNeeded();
+    assert.ok(await group.evaluate(el => el.scrollWidth <= el.clientWidth));
+    await group.screenshot({ path: join(screenshotDirectory, `addon-${width}.png`) });
+  }
+  await official.check();
+  await save.click();
+  await expect(group).toContainText('未收到确认');
+  await refresh.click();
+  await expect(builtin).toBeChecked();
+  Object.assign(data, { current: 'stopped', unavailable: 'damaged', reason: 'damaged', next: 'official', pending_restart: false });
+  await refresh.click();
+  await expect(group).toContainText('服务已停止');
+  await expect(group).toContainText('重新安装套件');
+  await expect(group).not.toContainText('待重启');
+  await expect(official).toBeEnabled();
+  assert.deepEqual(posts, [{ selection: 'dsh-web', revision: '0' }, { selection: 'official', revision: '1' }]);
 });
 
 browserTest('workspace lists fnOS grants separately and binds only the selected folder after rechecking', async t => {
@@ -2989,6 +3099,27 @@ browserTest("mobile authorization page owns directory controls and opens the ups
   await expect(page.locator("#webEntryFrame")).toHaveAttribute("src", "/app/qwenpaw/web/backups");
 });
 
+for (const withPath of [true, false]) {
+  browserTest(`restored reauthorization is consumed without rebinding (path: ${withPath})`, async t => {
+    const projectDirs = withPath ? [] : [{ path: '/vol1/work' }];
+    const { page, state } = await fixture(t, {
+      status: runningStatus, projectDirs: [...projectDirs],
+      initScript: includePath => {
+        const state = 'renewed';
+        const result = { status: 'success', method: 'authorizeUserFile', state };
+        if (includePath) result.path = ['/vol1/work'];
+        localStorage.setItem('qwenpaw.auth-result.v1', JSON.stringify({ state, result, ts: Date.now() }));
+      },
+      initScriptArgs: withPath,
+    });
+    await page.goto(origin + prefix + '#authorization');
+    await expect(page.locator('#addAuthorizedDirBtn')).toBeEnabled();
+    assert.equal(await page.evaluate(() => localStorage.getItem('qwenpaw.auth-result.v1')), null);
+    assert.deepEqual(state.projectWrites ?? [], []);
+    assert.deepEqual(state.projectDirs, projectDirs);
+  });
+}
+
 browserTest("console reconstruction displays the directory and opens it in the native file manager", async t => {
   const state = "recovered-auth";
   const search = `?status=success&method=pickUserFile&state=${state}&path=%5B%22%2Fvol1%2Fwork%22%5D`;
@@ -3366,7 +3497,7 @@ browserTest("port modals keep empty and out-of-range input open inline without p
   assert.equal(state.posts.filter(post => post.path === "web-proxy/port").length, 0);
 });
 
-browserTest("precheck business conflicts show bilingual port hints and never reach confirm dialog or POST", async t => {
+browserTest("precheck business conflicts keep the dialog open with an inline hint and never POST", async t => {
   const supervisorConflictPort = 19331;
   const { page, state } = await fixture(t, {
     status: runningStatus,
@@ -3381,33 +3512,29 @@ browserTest("precheck business conflicts show bilingual port hints and never rea
       },
     },
   });
-  await page.clock.install();
   await page.goto(origin + prefix + "#configuration");
   await expect(page.locator("#btnChangeServicePort")).toBeEnabled();
   await page.locator("#btnChangeServicePort").click();
   await page.locator("#modalInput").fill(String(supervisorConflictPort));
   await page.locator("#modalConfirmBtn").click();
-  const toast = page.locator("#toast");
-  await expect(toast).toContainText(`端口 ${supervisorConflictPort} 已被管理控制台占用，请改用 0 或空闲端口`);
-  await expect(toast).toHaveClass(/\bshow\b/);
-  await page.clock.fastForward(1500);
-  await expect(page.locator("#customModal")).not.toHaveClass(/active/);
+  await expect(page.locator("#customModal")).toHaveClass(/active/);
+  await expect(page.locator("#modalFieldError")).toHaveText(`端口 ${supervisorConflictPort} 已被管理控制台占用，请改用 0 或空闲端口`);
+  await expect(page.locator("#modalInput")).toHaveAttribute("aria-invalid", "true");
+  await expect(page.locator("#toast")).not.toHaveClass(/\bshow\b/);
   assert.deepEqual(state.portChecksSeen, [{ method: "GET", port: supervisorConflictPort, target: "kernel" }]);
   assert.equal(state.posts.length, 0);
+  await page.locator("#modalCancelBtn").click();
+  await expect(page.locator("#customModal")).not.toHaveClass(/active/);
 
   await page.getByRole("button", { name: "修改反代端口" }).click();
   await page.locator("#modalInput").fill("19332");
   await page.locator("#modalConfirmBtn").click();
-  await expect(toast).toHaveText("端口 19332 已被 QwenPaw 内核占用，请改用 0 或空闲端口");
-  await page.clock.fastForward(1100);
-  await expect(toast).toHaveClass(/\bshow\b/);
-  await page.clock.fastForward(1400);
-  await expect(toast).not.toHaveClass(/\bshow\b/);
-  await expect(page.locator("#customModal")).not.toHaveClass(/active/);
+  await expect(page.locator("#customModal")).toHaveClass(/active/);
+  await expect(page.locator("#modalFieldError")).toHaveText("端口 19332 已被 QwenPaw 内核占用，请改用 0 或空闲端口");
   assert.equal(state.posts.length, 0);
 });
 
-browserTest("precheck network failure and 503 give honest retry hint without claiming port invalid", async t => {
+browserTest("precheck network failure and 503 give honest retry hint inside the dialog", async t => {
   const { page, state } = await fixture(t, {
     status: runningStatus,
     portChecks: {
@@ -3421,8 +3548,10 @@ browserTest("precheck network failure and 503 give honest retry hint without cla
     await page.locator("#btnChangeServicePort").click();
     await page.locator("#modalInput").fill(String(port));
     await page.locator("#modalConfirmBtn").click();
-    await expect(page.locator("#toast")).toContainText(`暂时无法校验端口 ${port}`);
-    await expect(page.locator("#toast")).not.toContainText("已被管理控制台占用");
+    await expect(page.locator("#customModal")).toHaveClass(/active/);
+    await expect(page.locator("#modalFieldError")).toContainText(`暂时无法校验端口 ${port}`);
+    await expect(page.locator("#modalFieldError")).not.toContainText("已被管理控制台占用");
+    await page.locator("#modalCancelBtn").click();
     await expect(page.locator("#customModal")).not.toHaveClass(/active/);
   }
   assert.equal(state.posts.length, 0);
@@ -3454,8 +3583,10 @@ browserTest("English UI localizes precheck conflict and retry messages without C
     await page.locator("#btnChangeServicePort").click();
     await page.locator("#modalInput").fill(String(port));
     await page.locator("#modalConfirmBtn").click();
-    await expect(page.locator("#toast")).toHaveText(expected);
-    assert.equal(/[\u4e00-\u9fff]/.test(await page.locator("#toast").textContent()), false);
+    await expect(page.locator("#modalFieldError")).toHaveText(expected);
+    assert.equal(/[\u4e00-\u9fff]/.test(await page.locator("#modalFieldError").textContent()), false);
+    await expect(page.locator("#customModal")).toHaveClass(/active/);
+    await page.locator("#modalCancelBtn").click();
     await expect(page.locator("#customModal")).not.toHaveClass(/active/);
   }
 });
@@ -3465,12 +3596,12 @@ browserTest("previously retired service ports pass validation and submit", async
   await page.goto(origin + prefix);
   await expect(page.locator("#statusCardMount .status-text")).toHaveText("运行中");
   await page.locator('[data-section="configuration"]').click();
-  for (const port of [19090, 19091]) {
+  for (const [index, port] of [19090, 19091].entries()) {
     await page.locator("#btnChangeServicePort").click();
     await page.locator("#customModal.active #modalInput").fill(String(port));
     await page.locator("#customModal.active #modalConfirmBtn").click();
-    await page.locator("#customModal.active #modalTitle").filter({ hasText: "修改服务端口确认" }).waitFor();
-    await page.locator("#customModal.active #modalConfirmBtn").click();
+    // 单弹窗提交后直接保存：等这次写入落地，而不是等上一条提示消失。
+    await expect.poll(() => state.posts.filter(post => post.path === "port").length).toBe(index + 1);
     await expect(page.locator("#toast")).toContainText("端口设置已应用，正在重启并刷新实际端口");
   }
   assert.deepEqual(state.posts.filter(post => post.path === "port").map(post => post.body.port), [19090, 19091]);
@@ -3484,7 +3615,6 @@ browserTest("kernel port supports automatic assignment and custom fixed values",
   await expect(page.locator("#modalInput")).toHaveValue("0");
   await page.locator("#modalInput").fill("19090");
   await page.locator("#modalConfirmBtn").click();
-  await page.locator("#modalConfirmBtn").click();
   await expect(page.locator("#toast")).toContainText("端口设置已应用");
 
   state.status = { ...runningStatus };
@@ -3492,7 +3622,6 @@ browserTest("kernel port supports automatic assignment and custom fixed values",
   await expect(page.locator("#valPort")).toHaveText("18088");
   await page.locator("#btnChangeServicePort").click();
   await page.locator("#modalInput").fill("0");
-  await page.locator("#modalConfirmBtn").click();
   await expect(page.locator("#modalMessage")).toContainText("自动选择");
   await page.locator("#modalConfirmBtn").click();
   await expect.poll(() => state.posts.filter(post => post.path === "port").length).toBe(2);
@@ -3520,7 +3649,7 @@ browserTest("unreachable status clears stale overview values until a fresh snaps
   await expect(page.locator("#btnChangeServicePort")).toBeDisabled();
   await page.locator("#btnChangeServicePort").dispatchEvent("click");
   await expect(page.locator("#customModal")).not.toHaveClass(/active/);
-  await expect(page.locator("#toast")).toContainText("服务状态尚未同步");
+  await expect(page.locator("#settingsActionError")).toContainText("服务状态尚未同步");
   assert.equal(state.posts.filter(post => post.path === "port").length, 0);
 
   state.statusCode = 200;
@@ -3560,7 +3689,8 @@ browserTest("unknown proxy scope cannot be silently sent as private when changin
   await expect(page.locator("#valWebProxyPort")).toHaveText("43126");
   await expect(page.locator("#webProxyPublic")).toBeDisabled();
   assert.equal(await page.locator("#webProxyPublic").evaluate(el => el.indeterminate), true);
-  await page.getByRole("button", {name: "修改反代端口"}).click();
+  await expect(page.getByRole("button", { name: "修改反代端口" })).toHaveCount(0);
+  await expect(page.locator('#retryWebProxyPort')).toBeEnabled();
   await expect(page.locator("#customModal")).not.toHaveClass(/active/);
   assert.equal(state.posts.length, 0);
   state.proxy = { port: 43126, public: true };
@@ -3570,7 +3700,6 @@ browserTest("unknown proxy scope cannot be silently sent as private when changin
   await expect(page.locator("#webProxyPublic")).toBeChecked();
   await page.getByRole("button", { name: "修改反代端口" }).click();
   await page.locator("#modalInput").fill("43127");
-  await page.locator("#modalConfirmBtn").click();
   await page.locator("#modalConfirmBtn").click();
   await expect.poll(() => state.posts.length).toBe(1);
   assert.deepEqual(state.posts[0].body, { port: 43127, public: true });
@@ -3594,10 +3723,10 @@ browserTest("temporary auth probe failure preserves proxy settings and localizes
     await expect(page.locator('#webProxyPublic')).toBeEnabled();
     await page.locator('#webProxyPublic').check();
     await page.locator('#modalConfirmBtn').click();
-    await expect(page.locator('#toast')).toContainText(english
+    await expect(page.locator('#settingsActionError')).toContainText(english
       ? 'authentication status is temporarily unavailable'
       : '暂时无法确认 QwenPaw 鉴权状态');
-    await expect(page.locator('#toast')).not.toContainText('backend fallback');
+    await expect(page.locator('#settingsActionError')).not.toContainText('backend fallback');
     await expect(page.locator('#webProxyPublic')).not.toBeChecked();
     await expect(page.locator('#webProxyPublic')).toBeEnabled();
     await expect(page.locator('#valWebProxyPort')).toHaveText('43126');
@@ -3634,13 +3763,7 @@ browserTest("owned task remains reopenable in background and terminal without ad
   await page.locator("#taskCenterButton").click();
   await expect(page.locator("#upgradeModal")).toHaveClass(/active/);
   await page.locator("#btnUpMinimize").click();
-  state.install = { success: true, upgrading: false, running: false, seq: 43, instance: "worker-a", phase: "done" };
-  await pollNow(page, state);
-  await expect(page.locator("#upTitle")).not.toContainText("顺利完成");
-  state.install = { ...state.install, seq: 42, instance: "worker-b" };
-  await pollNow(page, state);
-  await expect(page.locator("#upTitle")).not.toContainText("顺利完成");
-  state.install = { ...state.install, instance: "worker-a" };
+  state.install = { ...state.install, upgrading: false, running: false, phase: "done" };
   await pollNow(page, state);
   await expect(page.locator("#upTitle")).toContainText("顺利完成");
   await page.locator("#taskCenterButton").click();
@@ -3674,6 +3797,43 @@ browserTest("version, archive, mirror and running-task controls work with keyboa
   await page.keyboard.press("Enter");
   await expect(page.locator("#upgradeModal")).toHaveClass(/active/);
   assert.equal(state.posts.filter(post => post.path === "kernel/install").length, 0);
+});
+
+for (const [theme, uiStyle, change] of [
+  ['light', 'fnos', { instance: 'worker-b' }], ['dark', 'fnos', { seq: 43 }],
+  ['light', 'miuix', { request_id: 'another-tab' }], ['dark', 'miuix', { instance: 'worker-b' }],
+]) {
+  browserTest(`lost install receipt stops on a different task in ${theme} ${uiStyle}`, async t => {
+    const { page, state } = await fixture(t, {
+      viewport: { width: 360, height: 740 }, uiStyle, dropInstallReceipt: true,
+      initScript: theme => localStorage.setItem('qwenpaw_theme_v2', theme), initScriptArgs: theme,
+    });
+    await page.goto(origin + prefix + '#version');
+    await openInstall(page);
+    await expect.poll(() => state.install.seq).toBe(42);
+    state.install = { ...state.install, ...change, phase: 'done', upgrading: false, running: false };
+    await expect(page.locator('#upTitle[role="status"]')).toContainText('无法确认');
+    await expect(page.locator('#upSubTitle')).toContainText('不匹配');
+    await expect(page.locator('#upDoneIcon polyline')).toHaveCount(0);
+    await expect(page.locator('#upTerminal')).toHaveCount(0);
+    await expect(page.locator('#btnUpClose')).toBeInViewport();
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('qwenpaw.install-task.v1')), null);
+    assert.equal(state.posts.filter(post => post.path === 'kernel/install').length, 1);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+    await page.screenshot({ path: join(screenshotDirectory, `task-mismatch-${theme}-${uiStyle}.png`) });
+  });
+}
+
+browserTest('a lost receipt restores only the matching completed task on reload', async t => {
+  const { page, state } = await fixture(t, { dropInstallReceipt: true });
+  await page.goto(origin + prefix);
+  await openInstall(page);
+  await expect.poll(() => state.install.seq).toBe(42);
+  state.install = { ...state.install, phase: 'done', upgrading: false, running: false, actual: '2.0.0' };
+  await page.reload();
+  await expect(page.locator('#upSubTitle')).toContainText('已安装：2.0.0');
+  await expect(page.locator('#upDoneIcon polyline')).toBeVisible();
+  assert.equal(state.posts.filter(post => post.path === 'kernel/install').length, 1);
 });
 
 browserTest("page reconstruction resumes only the stored task identity without another install POST", async t => {
@@ -3717,7 +3877,7 @@ browserTest("reopening a terminal task refreshes logs written after completion",
   await page.goto(origin + prefix);
   await openInstall(page);
   await expect(page.locator("#upTerminal")).toContainText("正在安装内核");
-  state.install = { success: true, upgrading: false, running: false, seq: 42, instance: "worker-a", phase: "done" };
+  state.install = { ...state.install, upgrading: false, running: false, phase: "done" };
   await pollNow(page, state);
   await expect(page.locator("#upTitle")).toContainText("顺利完成");
   await page.locator("#btnUpClose").click();
@@ -3731,7 +3891,7 @@ browserTest("terminal completion replaces the running fallback when no install l
   await page.goto(origin + prefix);
   await openInstall(page);
   await expect(page.locator("#upTerminal")).toContainText("正在安装内核");
-  state.install = { success: true, upgrading: false, running: false, seq: 42, instance: "worker-a", phase: "done" };
+  state.install = { ...state.install, upgrading: false, running: false, phase: "done" };
   await pollNow(page, state);
   await expect(page.locator("#upTitle")).toContainText("顺利完成");
   await expect(page.locator("#upTerminal")).not.toContainText("正在安装内核");
@@ -3757,7 +3917,7 @@ browserTest("an owned terminal task updates the overview without waiting for SSE
   await page.goto(origin + prefix);
   await openInstall(page);
   state.status = { ...runningStatus };
-  state.install = { success: true, upgrading: false, seq: 42, instance: 'worker-a', phase: 'done' };
+  state.install = { ...state.install, upgrading: false, running: false, phase: 'done' };
   await expect(page.locator('#upTitle')).toContainText('顺利完成');
   await expect(page.locator('#statusCardMount .status-text')).toHaveText('运行中', {timeout: 4000});
   await expect(page.locator('#upgradeModal')).toHaveClass(/active/);
@@ -3773,7 +3933,7 @@ browserTest("terminal completion preserves received task output when the final l
   await expect(page.locator("#upTerminal")).toContainText("本任务日志");
   // 此用例验证没有最终日志时的回退；非空的最新任务日志应优先显示。
   state.installLogs = [];
-  state.install = { success: true, upgrading: false, running: false, seq: 42, instance: "worker-a", phase: "done" };
+  state.install = { ...state.install, upgrading: false, running: false, phase: "done" };
   await pollNow(page, state);
   await expect(page.locator("#upTitle")).toContainText("顺利完成");
   await expect(page.locator("#upTerminal")).not.toContainText("正在安装内核");
@@ -3811,7 +3971,7 @@ for (const outcome of ["accepted", "rejected", "network-error"]) {
     t.after(() => release());
     await page.route("**/api/kernel/install", async route => {
       state.posts.push({ path: "kernel/install", body: route.request().postDataJSON() });
-      state.install = { success: true, upgrading: true, seq: 42, instance: "worker-a", phase: "installing" };
+      state.install = { ...route.request().postDataJSON().task, success: true, upgrading: true, seq: 42, phase: "installing" };
       await held;
       if (outcome === "network-error") return route.abort("failed");
       return route.fulfill({ json: { success: outcome === "accepted", seq: 42, instance: "worker-a" } });
@@ -4025,7 +4185,22 @@ browserTest("install confirmations preserve each action's warning, version and c
   await expect(page.locator("#taskCenterButton")).toBeHidden();
 });
 
-browserTest("install submits the version confirmed before an asynchronous selection change", async t => {
+browserTest('a second tab with a completed install invalidates the first confirmation', async t => {
+  const a = await fixture(t);
+  const b = await fixture(t);
+  await Promise.all([a.page.goto(origin + prefix), b.page.goto(origin + prefix)]);
+  await a.page.locator('#btnUpgradeAction').click();
+  await expect(a.page.locator('#modalMessage')).toContainText('2.0.0');
+  await openInstall(b.page);
+  await expect.poll(() => b.state.install.seq).toBe(42);
+  a.state.install = b.state.install = { ...b.state.install, phase: 'done', running: false, upgrading: false, actual: '2.0.0' };
+  await a.page.locator('#modalConfirmBtn').click();
+  await expect(a.page.getByText(/安装任务已变化/).first()).toBeVisible();
+  assert.equal(a.state.posts.filter(p => p.path === 'kernel/install').length, 0);
+  assert.equal(b.state.posts.filter(p => p.path === 'kernel/install').length, 1);
+});
+
+browserTest("install requires fresh confirmation after an asynchronous selection change", async t => {
   const { page, state } = await fixture(t);
   await page.goto(origin + prefix + "#version");
   await expect(page.locator("#btnUpgradeAction")).toBeEnabled();
@@ -4033,9 +4208,9 @@ browserTest("install submits the version confirmed before an asynchronous select
   await expect(page.locator("#modalMessage")).toContainText("2.0.0");
   await page.evaluate(() => window.pickVersion("1.9.0"));
   await page.locator("#modalConfirmBtn").click();
-  await expect.poll(() => state.posts.filter(post => post.path === "kernel/install").length).toBe(1);
-  assert.equal(state.posts.find(post => post.path === "kernel/install").body.version, "2.0.0");
-  await expect(page.locator("#upTitle")).toHaveText("正在安装 QwenPaw v2.0.0");
+  await expect(page.getByText(/请重新确认安装/).first()).toBeVisible();
+  assert.equal(state.posts.filter(post => post.path === "kernel/install").length, 0);
+  await expect(page.locator("#btnUpgradeAction")).toContainText("1.9.0");
 });
 
 for (const outcome of ["done", "failed"]) {
@@ -4125,7 +4300,7 @@ browserTest("password recovery never confirms an HTTP refusal or a missing ackno
     await password.fill('fixture');
     await page.getByLabel('确认新密码').fill('fixture');
     await page.getByRole('button', {name:'保存新密码'}).click();
-    await expect(page.locator('#toast')).toContainText('密码重置未确认');
+    await expect(page.locator('#authActionError')).toContainText('密码重置未确认');
     await expect(page.locator('#resetAuthBtn')).toBeEnabled();
   }
   assert.deepEqual(state.posts.map(p => p.path), Array(3).fill('kernel/admin-password'));
@@ -4245,6 +4420,58 @@ browserTest("settings actions: double removal keeps confirmation focus and only 
   assert.deepEqual(state.projectDirs, [keep]);
 });
 
+browserTest('first registration offers setup guidance without account migration or reset', async t => {
+  const {page, state} = await fixture(t, {
+    viewport: {width: 390, height: 844},
+    status: {...runningStatus, authStatus: 'uninitialized'},
+  });
+  await page.addInitScript(() => localStorage.setItem('language', 'en'));
+  await page.goto(origin + prefix + '#configuration');
+  await expect(page.locator('#valAdminStatus')).toContainText('尚未创建管理员');
+  await expect(page.getByRole('button', {name: /迁移旧账号|重置 QwenPaw 管理员密码/})).toHaveCount(0);
+  await expect(page.locator('#valAuthDesc')).toContainText('注册');
+  assert.equal(await page.evaluate(() => localStorage.getItem('language')), 'en');
+  await page.locator('#localeModeGroup [data-locale-option="zh-CN"]').click();
+  assert.equal(await page.evaluate(() => localStorage.getItem('language')), 'zh');
+  assert.deepEqual(state.posts, []);
+  await page.locator('#valAuthDesc').scrollIntoViewIfNeeded();
+  await page.screenshot({path: join(screenshotDirectory, 'configuration-registration.png'), animations: 'disabled'});
+  await page.locator('#localeModeGroup [data-locale-option="en"]').click();
+  assert.equal(await page.evaluate(() => localStorage.getItem('language')), 'en');
+  await page.locator('#localeModeGroup [data-locale-option="system"]').click();
+  assert.equal(await page.evaluate(() => localStorage.getItem('language')), 'en');
+});
+
+browserTest('returning from the fnOS chat overlay refreshes the automatic binding state', async t => {
+  const {page, state} = await fixture(t, {
+    userAgent: 'Mobile FNAppType/Android', viewport: {width: 390, height: 844},
+    status: {...runningStatus, authStatus: 'uninitialized'},
+  });
+  await page.goto(origin + prefix + '#configuration');
+  await expect(page.locator('#valAuthDesc')).toContainText('注册');
+  await expect(page.locator('#valWebProxyPort')).toHaveText('43126');
+  await page.locator('#btnWebConsole').click();
+  await expect(page.locator('#webEntryOverlay')).toBeVisible();
+  state.status = runningStatus;
+  state.proxy.entryLogin = true;
+  await page.goBack();
+  await expect(page.locator('#entryLoginState')).toContainText('使用飞牛管理员会话');
+  await expect(page.locator('#resetAuthBtn')).toBeVisible();
+  assert.deepEqual(state.posts, []);
+});
+
+browserTest('configuration picks up a desktop login completed in another tab', async t => {
+  const {page, state} = await fixture(t, {status: runningStatus});
+  await page.goto(origin + prefix + '#configuration');
+  await expect(page.locator('#valAuthDesc')).toContainText('登录一次');
+  await expect(page.locator('#resetAuthBtn')).toBeVisible();
+  await expect(page.getByRole('button', {name: /迁移旧账号/})).toHaveCount(0);
+  state.proxy.entryLogin = true;
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(page.locator('#entryLoginState')).toContainText('使用飞牛管理员会话');
+  assert.deepEqual(state.posts, []);
+});
+
 browserTest("configuration distinguishes the fnOS desktop entry from standalone proxy login", async t => {
   const { page } = await fixture(t, {
     status: runningStatus,
@@ -4262,7 +4489,7 @@ browserTest("configuration distinguishes the fnOS desktop entry from standalone 
   await page.screenshot({ path: join(screenshotDirectory, "configuration-entry-desktop.png"), fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.locator('#uiStyleGroup [data-ui-style-option="miuix"]').click();
-  await page.screenshot({ path: join(screenshotDirectory, "configuration-entry-mobile-miuix-390.png"), fullPage: true });
+  await page.screenshot({ path: join(screenshotDirectory, "configuration-entry-mobile-miuix-390.png"), fullPage: true, animations: 'disabled' });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   const reset = await box(page.locator("#resetAuthBtn"));
   assert.ok(reset.height >= 44, `reset touch target ${reset.height}`);
@@ -4302,9 +4529,22 @@ browserTest('log panel filters by level and keyword without extra requests and c
   await page.goto(origin + prefix + '#logs');
   const terminal = page.locator('#logTerminal');
   await expect(terminal).toContainText('INFO heartbeat ok');
-  const beforeReads = state.logRequests;
+  const beforeReads = state.liveLogQueries.length;
 
   await openLogTools(page);
+  const instantDownload = page.waitForEvent('download');
+  await page.evaluate(() => {
+    const input = document.getElementById('logSearchInput');
+    input.value = 'heartbeat';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    document.getElementById('exportLogsBtn').click();
+    input.value = 'mirror';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    document.getElementById('copyLogsBtn').click();
+  });
+  assert.equal(await readFile(await (await instantDownload).path(), 'utf8'), 'INFO heartbeat ok\n');
+  assert.equal(await page.evaluate(() => window.__copiedLogs), 'WARN slow mirror response');
+  await page.locator('#logSearchInput').fill('');
   await page.locator('.log-level-btn[data-level="warn"]').click();
   await expect(terminal).toContainText('WARN slow mirror response');
   await expect(terminal).toContainText('ERROR gateway timeout');
@@ -4334,7 +4574,7 @@ browserTest('log panel filters by level and keyword without extra requests and c
   await expect(terminal.locator('mark.log-highlight')).toHaveCount(0);
   await expect(page.locator('#exportLogsBtn')).toHaveText('导出');
   await expect(page.locator('#logFilterCount')).toHaveCount(0);
-  assert.equal(state.logRequests, beforeReads);
+  assert.equal(state.liveLogQueries.length, beforeReads);
 });
 
 browserTest('section nav ignores modifier clicks and keeps the current section', async t => {

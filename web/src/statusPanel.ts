@@ -22,7 +22,9 @@ export function createStatusPanel({ api, errorMessage, visible }: StatusPanelOpt
     data: null as Readonly<StatusData> | null,
     cpu: null as number | null,
     memKB: null as number | null,
-    busyInstall: false,
+    get busyInstall(): boolean {
+      return !!this.data?.installing;
+    },
     versionValue: "",
     checkedAt: null as Date | null,
     uptime: "",
@@ -31,8 +33,14 @@ export function createStatusPanel({ api, errorMessage, visible }: StatusPanelOpt
     get servicePort(): string {
       return this.reachable === false ? t("status.unavailable") : this.port;
     },
+    get starting(): boolean {
+      return !!this.data?.running && this.data.startup === 'starting';
+    },
+    get consoleAvailable(): boolean {
+      return this.reachable === true && !!this.data?.installed && this.data.running && !this.starting && !this.recovery;
+    },
     get backupAvailable(): boolean {
-      return this.reachable === true && !!this.data?.installed && !!this.data.running && !this.recovery;
+      return this.consoleAvailable;
     },
     get needsInstaller(): boolean {
       return this.data?.installed === false && !this.recovery && !this.busyInstall;
@@ -97,11 +105,12 @@ export function createStatusPanel({ api, errorMessage, visible }: StatusPanelOpt
       if (mySeq !== statusReqSeq || document.hidden) return;
       view.reachable = true;
       view.recovery = data.install?.recovery_required === true ? data.install.recovery_error?.trim() || t("status.recoveryFallback") : "";
-      view.busyInstall = !!data.install?.running;
+      const installing = !!data.install?.running;
       view.versionValue = data.installed ? data.version || "" : "";
       view.data = { installed: data.installed, recoveryReason: view.recovery, running: !!data.running,
-        startup: data.startup,
-        autostartPaused: data.autostartPaused === true && !data.running && !view.busyInstall,
+        startup: data.startup, installing,
+        install: { seq: data.install?.seq, instance: data.install?.instance },
+        autostartPaused: data.autostartPaused === true && !data.running && !installing,
         pid: String(data.pid ?? "-"), startAt: data.running && data.startAt ? data.startAt : null };
       view.cpu = typeof data.cpu === "number" ? data.cpu : null;
       view.memKB = typeof data.memKB === "number" ? data.memKB : null;
@@ -113,7 +122,6 @@ export function createStatusPanel({ api, errorMessage, visible }: StatusPanelOpt
       console.error("fetchStatus err:", error);
       view.reachable = false;
       view.checkedAt = null;
-      view.busyInstall = false;
       view.versionValue = "";
       view.data = { installed: null, running: false, pid: "-", startAt: null, degraded: true, degradedDetail: errorMessage(error) };
       view.cpu = null;

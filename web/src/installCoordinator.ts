@@ -1,4 +1,4 @@
-import { ApiClientError, type ApiClient } from "./api.ts";
+import type { ApiClient, TaskRequest } from "./api.ts";
 import type { createInstallProgressPanel } from "./installProgressPanel.ts";
 import type { ModalOptionsWithoutInput } from "./modal.ts";
 import type { createVersionPanel } from "./versionPanel.ts";
@@ -33,7 +33,14 @@ export function createInstallCoordinator({
     return true;
   }
 
+  let submitting = false;
   async function checkOrUpgrade(): Promise<void> {
+    if (submitting) return;
+    submitting = true;
+    try { await confirmInstall(); } finally { submitting = false; }
+  }
+
+  async function confirmInstall(): Promise<void> {
     if (service.data?.installed && !service.versionValue) {
       showToast(t("service.versionUnconfirmed"));
       return;
@@ -44,6 +51,9 @@ export function createInstallCoordinator({
       return;
     }
     if (blocked()) return;
+    const generation = progress.generation;
+    const baseline = service.data?.install;
+    const current = versionPanel.currentRunningVersion();
     const requestedMirror = currentMirror();
     const backup = versionPanel.view.backup;
     const action = versionPanel.currentInstallActionKind();
@@ -52,63 +62,71 @@ export function createInstallCoordinator({
       title: t(`install.confirm.${action}Title`),
       message: t(`install.confirm.${action}Msg`, {
         note: compatibilityNote,
-        current: versionPanel.currentRunningVersion(),
+        current,
         version: requestedVersion,
       }),
       type: action === "install" ? "primary" : action === "downgrade" ? "danger" : "warn",
       confirmText: t(`install.confirm.${action}Btn`),
       cancelText: t(action === "downgrade" ? "install.confirm.downgradeCancel" : "common.cancel"),
     });
-    if (!ok) return;
+    if (!ok || !progress.isCurrent(generation)) return;
 
     if (blocked()) return;
+    let task: TaskRequest;
     try {
       const status = await api.upgradeStatus();
-      if (status.ok && status.data.recovery_required === true) {
+      if (!progress.isCurrent(generation)) return;
+      const { seq, instance, upgrading, running } = status.data;
+      if (!status.ok || status.data.success === false || typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 0 || !instance || typeof upgrading !== "boolean") {
+        showToast(t("progress.readStatusFailed", { status: status.status }));
+        return;
+      }
+      if (status.data.recovery_required) {
         showToast(status.data.recovery_error || t("install.recoveryBlocked"));
         return;
       }
-      if (status.ok && status.data.upgrading) {
+      if (upgrading || running) {
         showToast(t("install.alreadyRunning"));
-        await progress.attachRunning();
+        progress.attach(seq, instance);
         return;
       }
-    } catch {}
+      if ((baseline?.seq !== undefined && baseline.seq !== seq) || (baseline?.instance && baseline.instance !== instance)) {
+        showToast(t("backend.stale_task"));
+        return;
+      }
+      const request_id = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
+      task = { seq, instance, request_id };
+    } catch (error) {
+      if (progress.isCurrent(generation)) showToast(t("progress.cannotConnect", { error: errorMessage(error) }));
+      return;
+    }
     if (blocked()) return;
 
-    if (!versionPanel.hasVersion(requestedVersion) || requestedMirror !== currentMirror()) {
+    if (versionPanel.selectedVersion() !== requestedVersion || !versionPanel.hasVersion(requestedVersion)
+      || requestedMirror !== currentMirror() || backup !== versionPanel.view.backup
+      || action !== versionPanel.currentInstallActionKind() || current !== versionPanel.currentRunningVersion()) {
       showToast(t("install.changedRetry"));
       return;
     }
-    const requestRunId = progress.begin(requestedVersion, action);
+    const requestRunId = progress.begin(requestedVersion, action, task);
 
     try {
-      const result = await api.upgrade(requestedVersion, requestedMirror, backup);
-      if (!progress.isCurrent(requestRunId)) return;
+      const result = await api.upgrade(requestedVersion, requestedMirror, backup, task);
+      if (!progress.isCurrent(requestRunId) || progress.view.owned) return;
       const data = result.data;
-      if (data.success === false) {
+      if (result.status < 500 && data.success === false) {
         const backendMsg = localizeBackendMessage(data.code, data.message);
-        if (data.running) {
-          showToast(backendMsg || t("install.alreadyRunningFallback"));
-          progress.attach(data.seq, data.instance);
-          return;
-        }
         showToast(t("install.notStarted", { reason: backendMsg || t("install.backendRejected") }));
         progress.close();
         return;
       }
-      if (!result.ok || data.success !== true) {
-        throw new Error(localizeBackendMessage(data.code, data.message) || t("install.acceptFailed", { status: result.status }));
+      if (result.ok && data.success && data.seq === task.seq + 1 && data.instance === task.instance && data.request_id === task.request_id) {
+        progress.accept(data.seq, data.instance);
+      } else {
+        progress.resume();
       }
-      progress.accept(data.seq, data.instance);
-    } catch (error) {
-      if (!progress.isCurrent(requestRunId)) return;
-      if (!(error instanceof ApiClientError)) {
-        showToast(t("install.requestFailed", { error: errorMessage(error) }));
-        progress.close();
-        return;
-      }
-      progress.attach();
+    } catch {
+      if (progress.isCurrent(requestRunId)) progress.resume();
     }
   }
 

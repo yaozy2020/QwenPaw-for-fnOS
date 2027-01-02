@@ -10,15 +10,29 @@ use serde_json::json;
 
 use super::{begin_operation, check_token, err_json, sync_main_entry, try_operation, AppState};
 use crate::{
-    install::{phase_wire, InstallChannel},
+    install::{phase_wire, InstallSnapshot, Phase},
     management::InstallAcceptance,
 };
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskGuard {
+    seq: u64,
+    instance: String,
+    request_id: String,
+}
+
+fn provided_task<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<TaskGuard>, D::Error> {
+    <TaskGuard as serde::Deserialize>::deserialize(d).map(Some)
+}
 
 #[derive(serde::Deserialize)]
 struct InstallReq {
     #[serde(default)]
     backup: bool,
     version: String,
+    #[serde(default, deserialize_with = "provided_task")]
+    task: Option<TaskGuard>,
     #[serde(default, deserialize_with = "crate::mirror::explicit")]
     mirror: Option<String>,
 }
@@ -42,6 +56,26 @@ pub(super) async fn kernel_install(
         Ok(operation) => operation,
         Err(response) => return *response,
     };
+    if let Some(task) = &req.task {
+        let current = state.core.install_snapshot();
+        if task.instance != super::instance_id()
+            || task.seq != current.seq
+            || current.running
+            || current.request_id.as_ref() == Some(&task.request_id)
+        {
+            let reason = "安装任务已变化，请刷新后重新确认";
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "ok": false, "success": false, "code": "stale_task", "action": "refresh",
+                    "reason": reason, "message": reason, "error": reason,
+                    "seq": current.seq, "instance": super::instance_id(),
+                })),
+            )
+                .into_response();
+        }
+    }
+    let request_id = req.task.map(|task| task.request_id);
     let (channel, mirror) = match state
         .core
         .resolve_install_request(&req.version, req.mirror.as_deref())
@@ -51,7 +85,13 @@ pub(super) async fn kernel_install(
     };
     let acceptance = match state
         .core
-        .submit_install_prepared(channel, mirror, operation, req.backup, false)
+        .submit_install_prepared(
+            channel,
+            mirror,
+            operation,
+            crate::management::InstallOrigin::Manual { backup: req.backup },
+            request_id.clone(),
+        )
         .await
     {
         Ok(acceptance) => acceptance,
@@ -60,13 +100,15 @@ pub(super) async fn kernel_install(
     match acceptance {
         InstallAcceptance::Started { seq } => {
             state.events.invalidate();
-            Json(json!({"ok": true, "success": true, "code": "install_started", "message": "安装已开始", "seq": seq, "instance": super::instance_id()}))
+            Json(json!({"ok": true, "success": true, "code": "install_started", "message": "安装已开始", "action": "refresh", "reason": null, "request_id": request_id, "seq": seq, "instance": super::instance_id()}))
                 .into_response()
         }
         InstallAcceptance::Busy { seq } => Json(json!({
             "ok": true,
             "success": false,
             "code": "install_busy",
+            "reason": "安装正在进行中,请等待完成后再试",
+            "action": "refresh",
             "message": "安装正在进行中,请等待完成后再试",
             "seq": seq,
             "instance": super::instance_id(),
@@ -199,21 +241,50 @@ pub(super) async fn install_status(
     if !check_token(&state.token, &req) {
         return err_json(StatusCode::UNAUTHORIZED, "invalid token");
     }
-    let s = state.core.install_snapshot();
-    Json(json!({
-        "success": true,
+    Json(task_status(&state.core.install_snapshot())).into_response()
+}
+
+pub(crate) fn task_status(s: &InstallSnapshot) -> serde_json::Value {
+    let (code, action) = if s.recovery_required {
+        ("recovery_pending", "recover")
+    } else if s.running {
+        ("install_running", "refresh")
+    } else {
+        match s.phase {
+            Phase::Idle => ("install_idle", "none"),
+            Phase::Done => ("install_done", "none"),
+            Phase::Failed => ("install_failed", "check_logs"),
+            Phase::Cancelled => ("install_cancelled", "none"),
+            _ => ("install_running", "refresh"),
+        }
+    };
+    let reason = s
+        .recovery_error
+        .as_deref()
+        .or_else(|| (!s.error.is_empty()).then_some(s.error.as_str()));
+    let actual = if s.phase == Phase::Done && !s.running {
+        s.resolved_version.as_deref()
+    } else {
+        None
+    };
+    json!({
+        "code": code, "reason": reason, "action": action,
+        "request_id": s.request_id, "expected": s.expected, "actual": actual,
+        "running": s.running, "success": true,
         "upgrading": s.running,
         "starting_secs": s.starting_secs,
         "phase": phase_wire(&s.phase),
         "seq": s.seq,
         "instance": super::instance_id(),
+        "budget": s.budget,
+        "peak_tree_rss_kb": s.peak_tree_rss_kb,
         "recovery_required": s.recovery_required,
         "recovery_error": s.recovery_error,
         "fetched": s.fetched,
+        "resolved_version": s.resolved_version,
         "message": s.message,
         "error": s.error,
-    }))
-    .into_response()
+    })
 }
 
 use crate::install::removal::{
@@ -318,14 +389,11 @@ pub(super) async fn kernel_pin(
     // 版本钉会被安装脚本拼回 `qwenpaw=={pin}`,必须与安装入口同一白名单;
     // 且钉语义是"精确恢复",latest/beta 不是合法钉值(venv 重建会还原成
     // `qwenpaw==latest` 这类坏规格)
-    if !matches!(
-        InstallChannel::parse(&req.version),
-        Some(InstallChannel::Exact(_))
-    ) {
+    let Some(version) = crate::version::exact_version(&req.version) else {
         return err_json(StatusCode::BAD_REQUEST, "版本钉仅接受合法的精确版本号");
-    }
+    };
     let pin_path = format!("{}/qwenpaw-version", state.var_dir);
-    let pin_content = format!("{}\n", req.version);
+    let pin_content = format!("{version}\n");
     let wrote = tokio::task::spawn_blocking(move || {
         crate::install::atomic_write_0600(&pin_path, &pin_content)
     })
@@ -334,8 +402,7 @@ pub(super) async fn kernel_pin(
     match wrote {
         Ok(_) => {
             state.events.invalidate();
-            Json(json!({"ok": true, "message": format!("版本钉已更新: {}", req.version)}))
-                .into_response()
+            Json(json!({"ok": true, "message": format!("版本钉已更新: {version}")})).into_response()
         }
         Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     }
@@ -346,6 +413,98 @@ mod tests {
     use super::*;
     use crate::api::test_support::{install_python, TestDir};
 
+    #[tokio::test]
+    async fn install_precondition_rejects_stale_tabs_and_previous_instances_before_work() {
+        let dir = TestDir::new("install-precondition");
+        let state = dir.state(crate::api::test_support::free_port());
+        for (seq, instance) in [(1, super::super::instance_id()), (0, "previous")] {
+            let mut req = install_request(&state, "");
+            *req.body_mut() = axum::body::Body::from(
+                json!({"version":"2.0.0", "task":{
+                    "seq":seq,"instance":instance,"request_id":"abcdef0123456789abcdef0123456789"
+                }})
+                .to_string(),
+            );
+            let result = kernel_install(State(state.clone()), req).await;
+            assert_eq!(result.status(), StatusCode::CONFLICT);
+            let bytes = axum::body::to_bytes(result.into_body(), 4096)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["code"], "stale_task");
+            assert_eq!(body["action"], "refresh");
+            assert_eq!(state.install.snapshot().seq, 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn guarded_install_consumes_its_baseline_once_even_after_worker_exit() {
+        let dir = TestDir::new("install-guard");
+        let state = dir.state(crate::api::test_support::free_port());
+        install_python_with_installer_recorder(&dir, &state);
+        let id = "abcdef0123456789abcdef0123456789";
+        let request = |id: &str| {
+            let mut req = install_request(&state, "");
+            *req.body_mut() = axum::body::Body::from(
+                json!({"version":"V2.0.0", "mirror":"", "task":{
+                    "seq":0,"instance":super::super::instance_id(),"request_id":id
+                }})
+                .to_string(),
+            );
+            req
+        };
+        let mut denied = request(id);
+        denied.headers_mut().clear();
+        assert_eq!(
+            kernel_install(State(state.clone()), denied).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            kernel_install(State(state.clone()), request("invalid"))
+                .await
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(state.install.snapshot().seq, 0);
+        let (a, b) = tokio::join!(
+            kernel_install(State(state.clone()), request(id)),
+            kernel_install(
+                State(state.clone()),
+                request("123456789abcdef0123456789abcdef0")
+            )
+        );
+        let (winner, loser) = if a.status() == StatusCode::OK {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        assert!(wait_for_install(&state).await);
+        assert_eq!(winner.status(), StatusCode::OK);
+        assert_eq!(loser.status(), StatusCode::CONFLICT);
+        let receipt: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(winner.into_body(), 4096)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(receipt["seq"], 1);
+        assert_eq!(
+            kernel_install(State(state.clone()), request(id))
+                .await
+                .status(),
+            StatusCode::CONFLICT
+        );
+        let status = task_status(&state.install.snapshot());
+        assert_eq!(status["seq"], 1);
+        assert_eq!(status["request_id"], receipt["request_id"]);
+        assert!(status["request_id"].is_string());
+        assert_eq!(status["expected"], "2.0.0");
+        assert_eq!(status["code"], "install_failed", "{status}");
+        assert_eq!(status["action"], "check_logs");
+        assert!(status["actual"].is_null());
+        assert!(status["reason"].is_string());
+    }
+
     #[test]
     fn install_mirror_distinguishes_omitted_from_official_and_invalid() {
         let parse = |body: &str| serde_json::from_str::<InstallReq>(body).map(|req| req.mirror);
@@ -355,6 +514,7 @@ mod tests {
             Some(String::new())
         );
         assert!(parse(r#"{"version":"latest","mirror":null}"#).is_err());
+        assert!(parse(r#"{"version":"latest","task":null}"#).is_err());
     }
 
     fn install_request(state: &AppState, mirror: &str) -> Request<axum::body::Body> {
@@ -362,7 +522,7 @@ mod tests {
             .method("POST")
             .header("X-Supervisor-Token", &state.token)
             .body(axum::body::Body::from(
-                json!({"version": "latest", "mirror": mirror}).to_string(),
+                json!({"version": "V2.0.0", "mirror": mirror}).to_string(),
             ))
             .unwrap()
     }
@@ -435,7 +595,14 @@ if pathlib.Path(sys.argv[0]).name == 'uv' and sys.argv[1:3] == ['pip', 'install'
         );
         assert_eq!(
             uv["argv"],
-            json!(["pip", "install", "--upgrade", "qwenpaw", "--python", python])
+            json!([
+                "pip",
+                "install",
+                "--upgrade",
+                "qwenpaw==2.0.0",
+                "--python",
+                python
+            ])
         );
         assert_eq!(bootstrap["cache"], format!("{}/pip-cache", state.var_dir));
         assert_eq!(uv["cache"], format!("{}/uv-cache-v2", state.var_dir));
@@ -587,7 +754,7 @@ if pathlib.Path(sys.argv[0]).name == 'uv' and sys.argv[1:3] == ['pip', 'install'
                 .method("POST")
                 .header("X-Supervisor-Token", &state.token)
                 .body(axum::body::Body::from(
-                    r#"{"version":"latest","backup":true}"#,
+                    r#"{"version":"2.0.0","backup":true}"#,
                 ))
                 .unwrap()
         };
@@ -765,7 +932,11 @@ if pathlib.Path(sys.argv[0]).name == 'uv' and sys.argv[1:3] == ['pip', 'install'
 [ -z "${VIRTUAL_ENV+x}" ] && [ "$#" = 1 ] || exit 1
 case "${0##*/} $1" in
  'python3 --version') echo Python 3.12.4;;
- 'pip --version') echo "pip 26.2.2 from /private/path";;
+ 'pip --version')
+    sleep 1.5
+    [ -f "${0%/*}/uv-checked" ] || exit 1
+    echo "pip 26.2.2 from /private/path";;
+ 'uv --version') touch "${0%/*}/uv-checked"; echo 'uv 0.13.12';;
  'node --version') echo v24.0.1;;
  'go version') echo 'go version go1.22.0 linux/amd64';;
  'java -version') echo 'openjdk version "21.0.4"' >&2;;
@@ -788,7 +959,10 @@ esac
         let tool = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap();
         assert_eq!(tool("python3")["source"], "venv");
         assert_eq!(tool("python3")["version"], "3.12.4");
+        assert_eq!(tools[1]["name"], "pip");
+        assert_eq!(tool("pip")["status"], "ready");
         assert_eq!(tool("pip")["version"], "26.2.2");
+        assert_eq!(tool("uv")["version"], "0.13.12");
         assert_eq!(tool("node")["version"], "24.0.1");
         assert_eq!(tool("go")["version"], "1.22.0");
         assert_eq!(tool("java")["version"], "21.0.4");
@@ -918,7 +1092,7 @@ esac
         let state = dir.state(crate::api::test_support::free_port());
         let events = state.events.subscribe();
 
-        let response = kernel_pin(State(state.clone()), pin_request(&state, "2.3.0")).await;
+        let response = kernel_pin(State(state.clone()), pin_request(&state, "V2.3.0")).await;
 
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(

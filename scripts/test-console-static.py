@@ -9,7 +9,7 @@ Run with an existing Python environment containing FastAPI, Starlette and httpx:
 --module-root names the qwenpaw package directory, not its parent. Standard
 unittest options, including -v, -q, -k and individual test names, are forwarded.
 Only the static/base-path modules and their real dependencies are imported:
-package shells bypass QwenPaw's __init__ files. Six route integration cases also
+package shells bypass QwenPaw's __init__ files. The route integration cases also
 compile and execute the actual _app.py root/static route AST nodes; the full
 application and its lifespan are never imported or started.
 Requests use in-process ASGI transport. All fixture files live in a temporary
@@ -640,6 +640,35 @@ class ConsoleStaticFilesTests(unittest.IsolatedAsyncioTestCase):
 
         return await asyncio.wait_for(exchange(), timeout=5)
 
+    async def test_readiness_requires_activation_and_running_default_without_listing_agents(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        target = self.module_root / 'app/_app.py'
+        route, = (node for node in ast.parse(target.read_bytes()).body
+                  if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == 'get_version')
+        runtime = SimpleNamespace(PROFILE_PROBE_HEADER='profile', profile_probe_reply=lambda x: x)
+        env = dict(app=SimpleNamespace(get=lambda _: lambda fn: fn), Request=object, Response=object,
+                   __version__='fixture', __package__='qwenpaw.app')
+        exec(compile(ast.Module(body=[route], type_ignores=[]), str(target), 'exec'), env)
+        ready = asyncio.Event()
+        registry = Mock()
+        state = SimpleNamespace(startup_ready=ready, multi_agent_manager=registry)
+        request = SimpleNamespace(headers={}, app=SimpleNamespace(state=state))
+        response = SimpleNamespace(headers={})
+        with patch.dict(sys.modules, {'qwenpaw.utils.runtime_api': runtime}):
+            self.assertEqual(await env['get_version'](request, response), {'version': 'fixture'})
+            request.headers['x-fnos-readiness'] = '1'
+            for active, loaded, phase, expected in [(False, True, 'running', False), (True, False, 'running', False),
+                                                     (True, True, 'failed', False), (True, True, 'running', True)]:
+                if active:
+                    ready.set()
+                registry.is_agent_loaded.side_effect = lambda key: loaded and key == 'default'
+                registry.get_agent_startup_status.side_effect = lambda key: phase if key == 'default' else 'pending'
+                self.assertEqual(await env['get_version'](request, response),
+                                 {'version': 'fixture', 'fnos_core_ready': expected})
+                self.assertEqual(response.headers['Cache-Control'], 'no-store')
+            registry.get_agent.assert_not_called()
+
     async def test_native_auth_console_resources_and_settings_refresh(self):
         client = await self.real_route_client(native_auth=True)
         resources = ("qwenpaw.png", "online.svg", "logo-dark.svg", "logo-light.svg",
@@ -660,6 +689,34 @@ class ConsoleStaticFilesTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(body, LOGO_BODY)
         response, _ = await self.route_request(client, BASE_PATH + "/" + HASHED_JS)
         self.assertEqual(response.status_code, 200)
+
+    async def test_builtin_console_uses_original_routes_and_keeps_entry_immutable(self):
+        module = load_source_module('qwenpaw.shipping_console', ROOT / 'scripts/shipping_console.py')
+        files = module.payloads()
+        import json
+        compatible = json.loads(files['manifest.json'])['kernels']
+        source = (self.module_root / 'app/_app.py').read_bytes()
+        supported = any(source == (ROOT / f'patches/qwenpaw-{v}-base-path/payload/app/_app.py').read_bytes()
+                        for v in compatible)
+        client = await self.real_route_client(native_auth=True)
+        for name, content in files.items():
+            self.write_file(name, content)
+        for path in ('/', '/index.html', '/settings/models', '/chat'):
+            response, body = await self.route_request(client, BASE_PATH + path)
+            self.assertEqual(response.status_code, 200)
+            self.assertIn('no-store', self.cache_directives(response))
+            self.assertIn(f'<base href="{BASE_PATH}/">'.encode(), body)
+            self.assertIn(f'window.__qpBase = "{BASE_PATH}";'.encode(), body)
+            if supported or hasattr(self.route_base_path, '_BASE_PATH_META_TOKEN'):
+                self.assertIn(f'name="qwenpaw-base-path" content="{BASE_PATH}"'.encode(), body)
+            else:
+                self.assertIn(b'name="qwenpaw-base-path" content=""', body)
+        for name, content in files.items():
+            if name.startswith('assets/'):
+                response, body = await self.route_request(client, BASE_PATH + '/' + name)
+                self.assertEqual(response.status_code, 200, name)
+                self.assertEqual(hashlib.sha256(body).digest(), hashlib.sha256(content).digest(), name)
+        self.assertEqual((self.static_root / 'index.html').read_bytes(), files['index.html'])
 
     async def test_native_auth_covers_every_shipping_console_page(self):
         # Two kernels can share auth.py but expose different Console routes.

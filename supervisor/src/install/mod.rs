@@ -1,4 +1,5 @@
 pub(crate) mod base_path_patch;
+mod budget;
 mod channel;
 mod data_backup;
 mod io;
@@ -10,12 +11,14 @@ mod transaction;
 pub use channel::*;
 pub(crate) use io::{atomic_write_0600, sweep_stale_tmp_files};
 use pip::{PipSpawner, RealSpawner};
+#[cfg(test)]
+use process::version_matches;
 pub(crate) use process::wait_for_version_deadline_at;
 pub(crate) use process::{
     process_exit_monitor, run_cancellable_probe, run_with_output_limit, run_with_timeout,
     wait_for_version_deadline_monitored,
 };
-use process::{signal_process_group, version_matches, ExecutableIdentity, ProcessIdentity};
+use process::{signal_process_group, ExecutableIdentity, ProcessIdentity};
 use std::{
     path::Path,
     sync::{Arc, Mutex},
@@ -51,6 +54,9 @@ pub fn truncate_utf8(raw: &str, max_bytes: usize) -> String {
 #[derive(Clone, Debug)]
 pub struct InstallSnapshot {
     pub phase: Phase,
+    pub request_id: Option<String>,
+    pub expected: Option<String>,
+    pub resolved_version: Option<String>,
     pub fetched: u64,
     pub message: String,
     pub error: String,
@@ -59,11 +65,17 @@ pub struct InstallSnapshot {
     pub starting_secs: Option<u64>,
     pub recovery_required: bool,
     pub recovery_error: Option<String>,
+    pub(crate) budget: Option<budget::Budget>,
+    pub(crate) peak_tree_rss_kb: u64,
+    pub(crate) timings: Vec<(&'static str, u128)>,
 }
 
 #[derive(Clone)]
 struct Inner {
     phase: Phase,
+    request_id: Option<String>,
+    expected: Option<String>,
+    resolved_version: Option<String>,
     fetched: u64,
     message: String,
     error: String,
@@ -76,9 +88,13 @@ struct Inner {
     starttime: u64,
     executable: Option<ExecutableIdentity>,
     cancelled: bool,
+    journal: Option<std::path::PathBuf>,
     shutdown: bool,
     worker_active: bool,
     recovery_error: Option<String>,
+    budget: Option<budget::Budget>,
+    peak_tree_rss_kb: u64,
+    timings: Vec<(&'static str, u128)>,
 }
 
 type InstallInitializer = dyn Fn(&InstallState, &Path) -> Result<(), String> + Send + Sync;
@@ -86,7 +102,10 @@ const SHUTDOWN_RECOVERY_LATCH: &str = "监督者正在关闭";
 
 #[derive(Clone)]
 pub struct InstallState {
-    preinstall: Option<(std::path::PathBuf, bool)>,
+    preinstall: Option<std::path::PathBuf>,
+    request_id: Option<String>,
+    was_running: bool,
+    platform_start: bool,
     inner: Arc<Mutex<Inner>>,
     settled: Arc<std::sync::Condvar>,
     on_change: Arc<dyn Fn(InstallSnapshot) + Send + Sync>,
@@ -94,6 +113,7 @@ pub struct InstallState {
     on_stop: Arc<dyn Fn() -> Result<(), String> + Send + Sync>,
     on_restore: Arc<dyn Fn() -> Result<i32, String> + Send + Sync>,
     on_initialize: Arc<InstallInitializer>,
+    on_probe: Arc<dyn Fn(i32, bool, bool) + Send + Sync>,
     spawner: Arc<dyn PipSpawner>,
     base_python: Arc<Mutex<Option<std::path::PathBuf>>>,
 }
@@ -135,8 +155,14 @@ impl InstallState {
     ) -> Self {
         Self {
             preinstall: None,
+            request_id: None,
+            was_running: false,
+            platform_start: false,
             inner: Arc::new(Mutex::new(Inner {
                 phase: Phase::Idle,
+                request_id: None,
+                expected: None,
+                resolved_version: None,
                 fetched: 0,
                 message: String::new(),
                 error: String::new(),
@@ -149,9 +175,13 @@ impl InstallState {
                 starttime: 0,
                 executable: None,
                 cancelled: false,
+                journal: None,
                 shutdown: false,
                 worker_active: false,
                 recovery_error: None,
+                budget: None,
+                peak_tree_rss_kb: 0,
+                timings: Vec::new(),
             })),
             settled: Arc::new(std::sync::Condvar::new()),
             on_change,
@@ -159,6 +189,7 @@ impl InstallState {
             on_stop: Arc::new(|| Ok(())),
             on_restore: Arc::new(|| Ok(0)),
             on_initialize: Arc::new(|_, _| Ok(())),
+            on_probe: Arc::new(|_, _, _| {}),
             spawner,
             base_python: Arc::new(Mutex::new(None)),
         }
@@ -175,6 +206,9 @@ impl InstallState {
     fn snapshot_inner(g: &Inner) -> InstallSnapshot {
         InstallSnapshot {
             phase: g.phase.clone(),
+            request_id: g.request_id.clone(),
+            expected: g.expected.clone(),
+            resolved_version: g.resolved_version.clone(),
             fetched: g.fetched,
             message: g.message.clone(),
             error: g.error.clone(),
@@ -186,7 +220,25 @@ impl InstallState {
                 .map(|at| at.elapsed().as_secs()),
             recovery_required: g.recovery_error.is_some(),
             recovery_error: g.recovery_error.clone(),
+            budget: g.budget,
+            peak_tree_rss_kb: g.peak_tree_rss_kb,
+            timings: if g.running {
+                Vec::new()
+            } else {
+                g.timings.clone()
+            },
         }
+    }
+
+    fn timed<T>(&self, stage: &'static str, run: impl FnOnce() -> T) -> T {
+        let start = std::time::Instant::now();
+        let result = run();
+        let ms = start.elapsed().as_millis();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if g.running {
+            g.timings.push((stage, ms));
+        }
+        result
     }
 
     pub fn snapshot(&self) -> InstallSnapshot {
@@ -230,6 +282,11 @@ impl InstallState {
                 return;
             }
             state.cancelled = true;
+            if let Some(path) = &state.journal {
+                if let Err(error) = transaction::persist_stop(path) {
+                    state.recovery_error = Some(format!("无法持久化停止意图: {error}"));
+                }
+            }
             let identity = (state.pid != 0).then_some(ProcessIdentity {
                 pid: state.pid,
                 starttime: state.starttime,
@@ -284,6 +341,8 @@ impl InstallState {
     fn check_cancelled(&self) -> Result<(), String> {
         if self.cancelled() {
             Err("安装已被停止".into())
+        } else if self.expired() {
+            Err("安装超时 (budget_exhausted)，已进入恢复预留时间".into())
         } else {
             Ok(())
         }
@@ -330,7 +389,16 @@ impl InstallState {
                 if !g.cancelled && !g.shutdown {
                     g.running = false;
                     g.phase = Phase::Done;
-                    g.message = format!("安装完成 v{actual}，服务已就绪");
+                    g.message = if transaction.is_none() {
+                        format!("官方 Console 已核验，内核 v{actual} 下次启动时切换")
+                    } else if transaction
+                        .as_ref()
+                        .is_some_and(|tx| tx.record.desired_running == Some(false))
+                    {
+                        format!("安装完成 v{actual}，服务保持停止，启动时再验证就绪状态")
+                    } else {
+                        format!("安装完成 v{actual}，服务已就绪")
+                    };
                     Some(Self::snapshot_inner(&g))
                 } else {
                     None
@@ -343,7 +411,18 @@ impl InstallState {
         }
         let mut error = outcome.err().unwrap_or_default();
         let mut restored_service = false;
-        if let Err(e) = self.stop_kernel() {
+        let must_stop = transaction.as_ref().is_some_and(|tx| {
+            matches!(
+                tx.record.phase,
+                TxPhase::Activated | TxPhase::HealthChecked | TxPhase::Committed
+            )
+        });
+        let stop = if must_stop {
+            self.stop_kernel()
+        } else {
+            Ok(())
+        };
+        if let Err(e) = stop {
             self.block_recovery(e.clone());
             error = format!("{error}；{e}");
         } else {
@@ -371,17 +450,12 @@ impl InstallState {
                     Err(e) => self.block_recovery(format!("无法核查事务残留: {e}")),
                     _ => {}
                 }
-                let had_active = transaction
-                    .as_ref()
-                    .map(|tx| tx.record.had_active)
-                    .unwrap_or_else(|| active.join("bin/python3").exists());
-                let restore_service = transaction.is_some()
-                    || self.preinstall.as_ref().is_none_or(|(_, running)| *running);
-                if !self.cancelled()
-                    && self.recovery_error().is_none()
-                    && had_active
-                    && restore_service
-                {
+                let restore_service = transaction.as_ref().is_some_and(|tx| {
+                    tx.record.had_active
+                        && tx.record.was_running == Some(true)
+                        && tx.record.desired_running == Some(true)
+                });
+                if !self.cancelled() && self.recovery_error().is_none() && restore_service {
                     restored_service = true;
                     let restored = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         (self.on_restore)()
@@ -427,8 +501,31 @@ impl InstallState {
         self
     }
 
-    pub fn with_preinstall_backup(mut self, data: &Path, was_running: bool) -> Self {
-        self.preinstall = Some((data.to_owned(), was_running));
+    pub(crate) fn with_request_id(mut self, request_id: Option<String>) -> Self {
+        self.request_id = request_id;
+        self
+    }
+
+    pub(crate) fn with_platform_start(mut self, start: bool) -> Self {
+        self.platform_start = start;
+        self
+    }
+
+    pub fn with_probe(
+        mut self,
+        callback: impl Fn(i32, bool, bool) + Send + Sync + 'static,
+    ) -> Self {
+        self.on_probe = Arc::new(callback);
+        self
+    }
+
+    pub fn with_install_context(
+        mut self,
+        was_running: bool,
+        backup: Option<std::path::PathBuf>,
+    ) -> Self {
+        self.was_running = was_running;
+        self.preinstall = backup;
         self
     }
 
@@ -446,6 +543,7 @@ impl InstallState {
             Ok(path) => path,
             Err(_) => return false,
         };
+        let started = std::time::Instant::now();
         let task_seq = {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if g.running
@@ -469,6 +567,16 @@ impl InstallState {
                 }
             }
             g.seq += 1;
+            g.request_id.clone_from(&self.request_id);
+            g.expected = Some(match &channel {
+                InstallChannel::Latest => "latest".into(),
+                InstallChannel::Beta => "beta".into(),
+                InstallChannel::Exact(version) => version.clone(),
+            });
+            g.timings.clear();
+            g.budget = None;
+            g.peak_tree_rss_kb = 0;
+            g.resolved_version = None;
             g.running = true;
             g.worker_active = true;
             g.phase = Phase::Downloading;
@@ -494,57 +602,113 @@ impl InstallState {
             .unwrap_or_else(|error| error.into_inner())
             .clone();
         std::thread::spawn(move || {
+            let sampler = this.sample_tree();
             let mut pending_transaction = None;
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
                 || -> Result<String, String> {
                     this.check_cancelled()?;
-                    let check_space =
-                        || crate::storage::check_space(Path::new(&venv_dir), &pid_file, 1024);
-                    check_space()?;
-                    if let Some((data, _)) = &this.preinstall {
-                        this.set(|g| g.message = "正在备份并校验已有数据，尚未开始安装".into());
-                        data_backup::create(&this, data, &pid_file)
-                            .map_err(|e| format!("安装前备份未完成，已停止安装：{e}"))?;
-                        this.check_cancelled()?;
-                        crate::storage::install_space(Path::new(&venv_dir), &pid_file)?;
-                        this.set(|g| g.message = "备份预检完成，准备独立安装环境".into());
-                    }
-                    let target_hint = match &channel {
-                        InstallChannel::Exact(v) => v.as_str(),
-                        _ => "",
-                    };
-                    let python = base_python.unwrap_or_else(|| {
-                        std::env::var("QWENPAW_PYTHON_BIN")
-                            .map(std::path::PathBuf::from)
-                            .unwrap_or_else(|_| {
-                                std::path::PathBuf::from("/var/apps/python312/target/bin/python3")
-                            })
+                    let budget = budget::Budget::detect(started, Path::new(&venv_dir), &pid_file)?;
+                    this.inner.lock().unwrap_or_else(|e| e.into_inner()).budget = Some(budget);
+                    let target = channel.resolve(|| {
+                        let url =
+                            crate::version_index::index_url(&mirror).map_err(|e| e.to_string())?;
+                        crate::version_index::fetch_versions(&url).map_err(|e| e.to_string())
+                    })?;
+                    this.set(|g| {
+                        g.resolved_version = Some(target.clone());
+                        g.message = format!("正在核验内核 v{target} 的安装计划");
                     });
-                    crate::runtime::RuntimeAdapter::ensure_supported_python(&python)?;
-                    let (transaction, external_pip) =
-                        VenvTransaction::prepare_with_python_cancellable(
-                            Path::new(&venv_dir),
-                            task_seq,
-                            target_hint,
-                            Path::new(&pin_path),
-                            &python,
-                            &this,
-                            &pid_file,
-                        )
+                    this.check_cancelled()?;
+                    let channel = InstallChannel::Exact(target);
+                    let pin = Path::new(&pin_path);
+                    let var = pin.parent().ok_or("版本钉缺少父目录")?;
+                    let plan = this.timed("verify", || {
+                        base_path_patch::InstallPlan::prepare(&channel, var)
+                    })?;
+                    let entry = crate::entry_login::path(pin);
+                    base_path_patch::check_entry(plan.patch.as_ref(), &entry)?;
+                    let active = Path::new(&venv_dir);
+                    let reuse = match &plan.patch {
+                        Some(patch) => patch.reuse_dependencies(active, pin)?,
+                        None => false,
+                    };
+                    let tools = if reuse {
+                        runtime.preflight()?
+                    } else {
+                        runtime.resolve()?
+                    };
+                    if let Some(patch) = &plan.patch {
+                        if reuse
+                            && !patch.needs_apply(active)?
+                            && patch.console_pending(var, active)
+                        {
+                            crate::entry_login::check_required(&entry, active)?;
+                            this.check_cancelled()?;
+                            this.timed("console", || patch.prepare_console(var, active))?;
+                            this.check_cancelled()?;
+                            return Ok(plan.version.to_owned());
+                        }
+                    }
+                    crate::storage::check_space(active, &pid_file, 1024)?;
+                    this.check_cancelled()?;
+                    budget::memory_guard()?;
+                    let python = tools.install_python(base_python, plan.patch.is_some())?;
+                    let (transaction, external_pip) = this
+                        .timed(if reuse { "reuse" } else { "venv" }, || {
+                            if reuse {
+                                return VenvTransaction::prepare_component_update(
+                                    active,
+                                    task_seq,
+                                    plan.version,
+                                    pin,
+                                    &this,
+                                )
+                                .map(|tx| (tx, None));
+                            }
+                            VenvTransaction::prepare_with_python_cancellable(
+                                active,
+                                task_seq,
+                                plan.version,
+                                pin,
+                                &python,
+                                &this,
+                                &pid_file,
+                            )
+                        })
                         .map_err(|e| format!("无法准备独立安装环境: {e}"))?;
                     pending_transaction = Some(transaction);
                     let transaction = pending_transaction.as_mut().unwrap();
+                    this.check_cancelled()?;
+                    crate::storage::check_space(active, &pid_file, 1024)?;
+                    if let Some(patch) = &plan.patch {
+                        patch.recheck_inputs()?;
+                    }
+                    if let Err(error) = this.stop_kernel() {
+                        this.block_recovery(error.clone());
+                        return Err(error);
+                    }
+                    this.check_cancelled()?;
+                    if let Some(data) = &this.preinstall {
+                        this.set(|g| g.message = "正在备份并校验已有数据，尚未开始安装".into());
+                        this.timed("backup", || data_backup::create(&this, data, &pid_file))
+                            .map_err(|e| format!("安装前备份未完成，已停止安装：{e}"))?;
+                        this.check_cancelled()?;
+                        crate::storage::install_space(Path::new(&venv_dir), &pid_file)?;
+                    }
                     let python = transaction.python();
-                    let plan = base_path_patch::InstallPlan::prepare(&channel)?;
-                    this.run_uv(&python, external_pip, &plan, &mirror, &pip_log)?;
-                    let metadata = runtime.metadata_command_for(&python);
+                    if !reuse {
+                        this.run_uv(&python, external_pip, &plan, &mirror, &pip_log)?;
+                    }
+                    let metadata = runtime.metadata_command_for(&python, &tools);
                     let metadata = this
-                        .run_cancellable_command(
-                            metadata,
-                            Duration::from_secs(30),
-                            "读取内核版本",
-                            &pid_file,
-                        )
+                        .timed("metadata", || {
+                            this.run_cancellable_command(
+                                metadata,
+                                Duration::from_secs(30),
+                                "读取内核版本",
+                                &pid_file,
+                            )
+                        })
                         .map_err(|error| format!("读取内核版本失败: {error}"))?;
                     if !metadata.status.success() {
                         return Err(format!(
@@ -552,58 +716,69 @@ impl InstallState {
                             String::from_utf8_lossy(&metadata.stderr).trim()
                         ));
                     }
-                    let actual = String::from_utf8_lossy(&metadata.stdout).trim().to_string();
+                    let reported = String::from_utf8_lossy(&metadata.stdout);
+                    let actual = crate::version::exact_version(reported.trim())
+                        .ok_or("安装命令成功但无法读取内核元数据版本,视为失败")?;
+                    if actual != plan.version {
+                        return Err(format!(
+                            "安装版本({actual})与请求版本({})不一致,视为失败",
+                            plan.version
+                        ));
+                    }
                     this.check_cancelled()?;
-                    if actual.is_empty() {
-                        return Err("安装命令成功但无法读取内核元数据版本,视为失败".into());
+                    if let Some(patch) = &plan.patch {
+                        this.timed("patch", || {
+                            if !reuse {
+                                patch.check_wheel_console(&transaction.record.staged)?;
+                            }
+                            patch.apply(&transaction.record.staged)
+                        })
+                        .map_err(|error| format!("应用 base-path 兼容补丁失败: {error}"))?;
                     }
-                    if let InstallChannel::Exact(want) = &channel {
-                        if !version_matches(&actual, want) {
-                            return Err(format!(
-                                "安装版本({actual})与请求版本({want})不一致,视为失败"
-                            ));
-                        }
-                    }
+                    crate::entry_login::check_required(&entry, &transaction.record.staged)?;
                     this.check_cancelled()?;
                     if let Some(patch) = plan.patch {
-                        if !patch.includes_console() {
-                            return Err("base-path 补丁缺少配套的预构建 Console".into());
-                        }
-                        patch
-                            .apply(&transaction.record.staged)
-                            .map_err(|error| format!("应用 base-path 兼容补丁失败: {error}"))?;
+                        this.timed("console", || {
+                            patch.prepare_console(var, &transaction.record.staged)
+                        })?;
+                        this.check_cancelled()?;
+                        patch.recheck_inputs()?;
                     }
-                    this.check_cancelled()?;
-                    transaction
-                        .activate()
+                    this.timed("activate", || transaction.activate())
                         .map_err(|e| format!("切换内核运行环境失败: {e}"))?;
                     this.check_cancelled()?;
-                    (on_initialize)(&this, &pid_file)
+                    this.timed("initialize", || (on_initialize)(&this, &pid_file))
                         .map_err(|error| format!("QwenPaw 初始化失败: {error}"))?;
                     this.check_cancelled()?;
-                    this.set(|g| {
-                        g.phase = Phase::Starting;
-                        g.starting_at = Some(std::time::Instant::now());
-                        g.message = format!("内核包已安装 v{actual}，等待服务就绪");
-                    });
-                    this.check_cancelled()?;
-                    let kernel_pid =
-                        (on_success)().map_err(|e| format!("内核启动失败 (spawn_failed): {e}"))?;
-                    this.check_cancelled()?;
-                    let exited = process::process_exit_monitor(kernel_pid);
-                    let health_base_path = crate::runtime::web_base_path(Path::new(&venv_dir));
-                    let health_deadline = std::time::Instant::now() + INSTALL_HEALTH_TIMEOUT;
-                    let health = process::wait_for_version_deadline_monitored(
-                        kernel_port(),
-                        &actual,
-                        health_deadline,
-                        &|| this.cancelled(),
-                        &exited,
-                        health_base_path,
-                    );
-                    this.check_cancelled()?;
-                    if let Err(error) = health {
-                        return Err(match error.kind {
+                    if transaction.record.desired_running == Some(true) {
+                        this.set(|g| {
+                            g.phase = Phase::Starting;
+                            g.starting_at = Some(std::time::Instant::now());
+                            g.message = format!("内核包已安装 v{actual}，等待服务就绪");
+                        });
+                        this.check_cancelled()?;
+                        let kernel_pid = this
+                            .timed("spawn", on_success.as_ref())
+                            .map_err(|e| format!("内核启动失败 (spawn_failed): {e}"))?;
+                        check_crash_point(CrashPoint::AfterSpawnBeforeCommit);
+                        this.check_cancelled()?;
+                        let exited = process::process_exit_monitor(kernel_pid);
+                        let health_base_path = crate::runtime::web_base_path(Path::new(&venv_dir));
+                        let health_deadline = this.stage_deadline(INSTALL_HEALTH_TIMEOUT);
+                        let health = this.timed("health", || {
+                            process::wait_for_version_deadline_monitored(
+                                kernel_port(),
+                                &actual,
+                                health_deadline,
+                                &|| this.cancelled(),
+                                &exited,
+                                health_base_path,
+                                &|protocol| (this.on_probe)(kernel_pid, protocol, false),
+                            )
+                        });
+                        this.check_cancelled()?;
+                        if let Err(error) = health {
+                            return Err(match error.kind {
                             process::HealthFailureKind::Exited => format!(
                                 "内核包已安装，但内核进程启动后提前退出 (kernel_exited): {error}"
                             ),
@@ -612,17 +787,20 @@ impl InstallState {
                                 INSTALL_HEALTH_TIMEOUT.as_secs()
                             ),
                         });
+                        }
+                        (this.on_probe)(kernel_pid, true, true);
                     }
                     this.check_cancelled()?;
+                    crate::entry_login::check_required(&entry, active)?;
                     transaction.record.resolved_version = Some(actual.clone());
-                    check_crash_point(CrashPoint::AfterSpawnBeforeCommit);
                     transaction
                         .health_checked()
                         .map_err(|e| format!("安装状态落盘失败 (tx_persist_failed): {e}"))?;
                     this.check_cancelled()?;
-                    transaction
-                        .commit(Some(&format!("{actual}\n")))
-                        .map_err(|e| format!("安装提交失败 (commit_failed): {e}"))?;
+                    this.timed("commit", || {
+                        transaction.commit(Some(&format!("{actual}\n")))
+                    })
+                    .map_err(|e| format!("安装提交失败 (commit_failed): {e}"))?;
                     Ok(actual)
                 },
             ));
@@ -636,6 +814,7 @@ impl InstallState {
             });
             this.finish_install(pending_transaction.as_mut(), Path::new(&venv_dir), outcome);
             drop(pending_transaction);
+            drop(sampler);
             let mut g = this.inner.lock().unwrap_or_else(|e| e.into_inner());
             g.worker_active = false;
             this.settled.notify_all();
@@ -721,7 +900,7 @@ printf '2.0.0\n'
         assert!(state.try_start(
             crate::runtime::RuntimeAdapter::new(&active, &dir, &dir, "info"),
             crate::api::test_support::free_port,
-            InstallChannel::Latest,
+            InstallChannel::Exact("2.0.0".into()),
             String::new(),
             dir.join("pip.log").to_string_lossy().into_owned(),
             pin.to_string_lossy().into_owned(),

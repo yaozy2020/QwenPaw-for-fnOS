@@ -1,17 +1,5 @@
 import { watch, type Ref } from 'vue';
 
-export function showDialog(el?: HTMLDialogElement | null) {
-  if (!el || el.open) return;
-  if (typeof el.showModal === 'function') el.showModal();
-  else el.setAttribute('open', '');
-}
-
-export function closeDialog(el?: HTMLDialogElement | null) {
-  if (!el) return;
-  if (typeof el.close === 'function') el.close();
-  else el.removeAttribute('open');
-}
-
 export function useOutsideDismiss(
   root: Ref<HTMLElement | undefined>,
   isOpen: () => boolean,

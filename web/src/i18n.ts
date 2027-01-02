@@ -15,7 +15,7 @@ import {
  * 管理页多语言。
  *
  * 词典由本项目维护，语言检测、存储、插值与回退规则由 fnos-console-ui/i18n 承担。
- * 存储键沿用本项目命名空间，不与其他应用共用。
+ * 管理页使用独立存储键；手动选定语言时，同步同源对话页的语言偏好。
  */
 import { zhCN, type MessageKey } from "./locales/zh-CN.ts";
 import { en } from "./locales/en.ts";
@@ -66,6 +66,7 @@ const backendCodeKeys: Readonly<Record<string, MessageKey>> = {
   operation_in_progress: "backend.operation_in_progress",
   recovery_pending: "backend.recovery_pending",
   install_busy: "backend.install_busy",
+  stale_task: "backend.stale_task",
   kernel_not_installed: "backend.kernel_not_installed",
   service_started: "backend.service_started",
   service_already_running: "backend.service_already_running",
@@ -100,12 +101,26 @@ const i18n = createI18n({
 export const {
   localeMode,
   currentLocale,
-  setLocaleMode,
-  toggleLocale,
   syncLocaleFromStorage,
   syncLocaleFromSystem,
   syncDocumentLocale,
 } = i18n;
+
+export function setLocaleMode(mode: LocaleMode, persist = true): Locale {
+  const locale = i18n.setLocaleMode(mode, persist);
+  if (persist && mode !== "system") {
+    try {
+      localStorage.setItem("language", mode === "zh-CN" ? "zh" : "en");
+    } catch {
+      return locale;
+    }
+  }
+  return locale;
+}
+
+export function toggleLocale(): Locale {
+  return setLocaleMode(currentLocale.value === "zh-CN" ? "en" : "zh-CN");
+}
 
 /** 翻译当前语言。键不存在时回退到中文，完全不存在时返回键本身。 */
 export function t(key: MessageKey, params?: Record<string, string | number>): string {

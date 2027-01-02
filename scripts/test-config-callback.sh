@@ -392,7 +392,7 @@ printf 'trace\n' > "$VAR/qwenpaw-log-level"
 printf 'https://mirrors.aliyun.com/pypi/simple/\n' > "$VAR/pip-mirror"
 printf '%s\n' "$TOKEN" > "$VAR/supervisor-token"
 chmod 0600 "$VAR/supervisor-token"
-printf '2.1.0-test\n' > "$VENV/installed"
+printf '2.1.0\n' > "$VENV/installed"
 cat > "$UI_CONFIG" <<EOF
 {
   ".url": {

@@ -24,6 +24,7 @@ html[data-ui-style="fnos"][data-theme="dark"] {
   --nav-hover-bg: rgba(255, 255, 255, 0.06);
   --brand-icon-bg: linear-gradient(145deg, rgba(255, 157, 77, 0.24), rgba(255, 127, 22, 0.10));
   --brand-icon-border: rgba(255, 157, 77, 0.36);
+  --brand-icon-fg: var(--primary-text);
   --text-main: rgba(255, 255, 255, 0.92);
   --text-sub: rgba(255, 255, 255, 0.68);
   --text-muted: #a3aab5;
@@ -36,6 +37,7 @@ html[data-ui-style="fnos"][data-theme="dark"] {
   --switch-knob: #ffffff;
   --switch-knob-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
   --primary: #ff974c;
+  --primary-fill: var(--primary);
   --on-primary: #281608;
   --primary-hover: #ff7f16;
   --primary-text: #ffb980;
@@ -90,6 +92,7 @@ html[data-ui-style="fnos"][data-theme="light"] {
   --nav-hover-bg: #f5f6f8;
   --brand-icon-bg: linear-gradient(145deg, #ff933c, #f46212);
   --brand-icon-border: transparent;
+  --brand-icon-fg: #ffffff;
   --text-main: #1d2129;
   --text-sub: #4e5969;
   --text-muted: #636b76;
@@ -102,6 +105,7 @@ html[data-ui-style="fnos"][data-theme="light"] {
   --switch-knob: #ffffff;
   --switch-knob-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
   --primary: #c44908;
+  --primary-fill: var(--primary);
   --on-primary: #fff;
   --primary-hover: #ac3a05;
   --primary-text: #b94405;
@@ -159,8 +163,8 @@ html[data-ui-style="fnos"][data-theme="light"] {
 html[data-ui-style="miuix"][data-theme="light"] {
   --bg: #f5f5f5;
   --card-bg: #ffffff;
-  --sidebar-bg: rgba(249, 251, 252, 0.88);
-  --tabbar-bg: rgba(249, 251, 252, 0.88);
+  --sidebar-bg: #f9fbfc;
+  --tabbar-bg: #f9fbfc;
   --card-border: rgba(0, 0, 0, 0.06);
   --hairline: rgba(0, 0, 0, 0.08);
   --control-shadow: none;
@@ -168,12 +172,14 @@ html[data-ui-style="miuix"][data-theme="light"] {
   --nav-hover-bg: rgba(0, 0, 0, 0.05);
   --brand-icon-bg: rgba(228, 123, 52, 0.11);
   --brand-icon-border: transparent;
+  --brand-icon-fg: var(--primary-text);
   --text-main: rgba(0, 0, 0, 0.9);
   --text-sub: rgba(0, 0, 0, 0.65);
   --text-muted: rgba(0, 0, 0, 0.58);
   --divider: rgba(0, 0, 0, 0.06);
   --token-bg: #f5f5f5;
   --primary: #e47b34;
+  --primary-fill: var(--primary);
   --on-primary: #291505;
   --primary-hover: #d26b26;
   --primary-text: #a14b12;
@@ -221,13 +227,14 @@ html[data-ui-style="miuix"][data-theme="light"] {
   --miuix-switch-knob: #ffffff;
   --miuix-switch-knob-shadow: 0 1px 3px rgba(0,0,0,0.22);
   --miuix-switch-off: rgba(120,120,128,0.32);
+  color-scheme: light;
 }
 
 html[data-ui-style="miuix"][data-theme="dark"] {
   --bg: #121212;
   --card-bg: #1f1f1f;
-  --sidebar-bg: rgba(13, 13, 13, 0.85);
-  --tabbar-bg: rgba(13, 13, 13, 0.88);
+  --sidebar-bg: #0d0d0d;
+  --tabbar-bg: #0d0d0d;
   --card-border: rgba(255, 255, 255, 0.07);
   --hairline: rgba(255, 255, 255, 0.09);
   --control-shadow: none;
@@ -235,12 +242,14 @@ html[data-ui-style="miuix"][data-theme="dark"] {
   --nav-hover-bg: rgba(255, 255, 255, 0.06);
   --brand-icon-bg: rgba(217, 132, 72, 0.15);
   --brand-icon-border: transparent;
+  --brand-icon-fg: var(--primary-text);
   --text-main: rgba(255, 255, 255, 0.88);
   --text-sub: rgba(255, 255, 255, 0.65);
   --text-muted: rgba(255, 255, 255, 0.52);
   --divider: rgba(255, 255, 255, 0.07);
   --token-bg: #292929;
   --primary: #d98448;
+  --primary-fill: var(--primary);
   --on-primary: #291505;
   --primary-hover: #e49156;
   --primary-text: #e6a678;
@@ -288,6 +297,30 @@ html[data-ui-style="miuix"][data-theme="dark"] {
   --miuix-switch-knob: #ffffff;
   --miuix-switch-knob-shadow: 0 1px 3px rgba(0,0,0,0.22);
   --miuix-switch-off: rgba(120,120,128,0.32);
+  color-scheme: dark;
+}
+
+/* 玻璃导航：只在根节点 data-glass="on" 时给半透明表面；默认不透明，页面文字不会从导航后面透出。 */
+html[data-ui-style="miuix"][data-glass="on"] {
+  --sidebar-bg: rgba(249, 251, 252, 0.88);
+  --tabbar-bg: rgba(249, 251, 252, 0.88);
+}
+html[data-ui-style="miuix"][data-glass="on"][data-theme="dark"] {
+  --sidebar-bg: rgba(13, 13, 13, 0.85);
+  --tabbar-bg: rgba(13, 13, 13, 0.88);
+}
+
+/* 升级终端固定深色：安装日志的级别色不随主题变化。 */
+:root {
+  --install-log-info: var(--terminal-text);
+  --install-log-warn: #e8b339;
+  --install-log-error: #ff7875;
+  --install-log-success: #6abe39;
+}
+
+/* 移动端卡片的极轻阴影：两种风格共用，不随深浅变化。 */
+:root {
+  --card-shadow-mobile: 0 1px 2px rgba(20, 20, 19, 0.03);
 }
 
 /* 玻璃材质（默认关闭，根节点 data-glass="on" 时启用）：色层、描边与模糊半径 */

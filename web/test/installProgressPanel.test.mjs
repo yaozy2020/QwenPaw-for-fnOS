@@ -58,6 +58,37 @@ function fixture(t, { status = async () => response(running()), logs = async () 
   };
 }
 
+test("lost receipt only accepts the exact request, even when a different task is active", async t => {
+  const result = { ...running(43), request_id: "other" };
+  const host = fixture(t, { status: async () => response(result) });
+  host.panel.begin("2.4.0", "upgrade", { seq: 42, instance: "worker-a", request_id: "mine" });
+  await host.tick();
+  assert.equal(host.panel.view.display, "unconfirmed");
+  assert.equal(host.panel.view.owned, false);
+  assert.equal(host.timers.size, 0);
+  assert.deepEqual(host.logQueries, []);
+  assert.equal(host.identity(), null);
+});
+
+test("lost receipt recognizes its own fast terminal result and clears persisted identity", async t => {
+  const request = { seq: 42, instance: "worker-a", request_id: "mine" };
+  const host = fixture(t, { status: async () => response({ ...request, seq: 43, phase: "done", upgrading: false, success: true }) });
+  host.panel.begin("2.4.0", "upgrade", request);
+  assert.equal(host.identity().request_id, "mine");
+  await host.tick();
+  assert.equal(host.panel.view.display, "done");
+  assert.equal(host.identity(), null);
+});
+
+test("a restarted supervisor cannot keep the previous task polling forever", async t => {
+  const host = fixture(t, { status: async () => response(running(42, "worker-b")) });
+  host.panel.attach(42, "worker-a");
+  await host.tick();
+  assert.equal(host.panel.view.display, "unconfirmed");
+  assert.equal(host.timers.size, 0);
+  assert.equal(host.identity(), null);
+});
+
 test("install output is retained before a terminal element is mounted", async t => {
   const { panel, logQueries } = fixture(t);
   panel.attach(42, "worker-a");

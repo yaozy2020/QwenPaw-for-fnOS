@@ -11,8 +11,13 @@ header {
     font-size: var(--fs-title2);
     font-weight: 700
 }
-html[data-theme="light"]:not([data-ui-style="miuix"]) :is(.brand-icon, .rail-brand-icon) {
-    color: #fff
+.brand-icon {
+    color: var(--brand-icon-fg)
+}
+@media (min-width: 769px) {
+    .rail-brand-icon {
+        color: var(--brand-icon-fg)
+    }
 }
 .section-nav {
     gap: 6px;
@@ -60,7 +65,7 @@ html[data-theme="light"]:not([data-ui-style="miuix"]) :is(.brand-icon, .rail-bra
     box-shadow: none
 }
 .btn-danger:hover:not(:disabled) {
-    color: #fff
+    color: var(--on-danger)
 }
 .btn-xs {
     gap: var(--sp-1);
@@ -81,16 +86,26 @@ html[data-theme="light"]:not([data-ui-style="miuix"]) :is(.brand-icon, .rail-bra
     }
 }
 .status-summary {
-    gap: 6px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
     overflow-wrap: anywhere
+}
+.status-summary .status-description {
+    flex: 1 1 12rem
+}
+.status-summary .status-text {
+    font: inherit;
+    letter-spacing: inherit
 }
 .status-head[data-state="degraded"] {
     color: var(--warning)
 }
-.status-dot {
-    width: 9px;
-    height: 9px;
-    margin-left: 5px
+.status-summary a {
+    display: inline-flex;
+    align-items: center;
+    min-block-size: 44px
 }
 .stat-value {
     font-size: var(--fs-title2)
@@ -122,51 +137,6 @@ html[data-theme="light"]:not([data-ui-style="miuix"]) :is(.brand-icon, .rail-bra
     align-items: center;
     gap: var(--sp-3)
 }
-.modal-overlay {
-    position: fixed;
-    top: 0;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    background: var(--overlay);
-    backdrop-filter: blur(8px);
-    -webkit-backdrop-filter: blur(8px);
-    display: flex;
-    align-items: flex-start;
-    justify-content: center;
-    padding: var(--sp-5);
-    padding-top: calc(40px + env(safe-area-inset-top, 0px));
-    z-index: 99999;
-    opacity: 0;
-    pointer-events: none;
-    visibility: hidden;
-    overflow-y: auto;
-    transition: opacity var(--dur-med) var(--ease-out), visibility var(--dur-med) var(--ease-out)
-}
-.modal-overlay.active {
-    opacity: 1;
-    pointer-events: auto;
-    visibility: visible;
-    transition-property: opacity
-}
-.modal-box {
-    background: var(--card-bg);
-    border: 1px solid var(--card-border);
-    border-radius: var(--r-lg);
-    width: 100%;
-    max-width: 440px;
-    padding: var(--sp-6);
-    box-shadow: var(--shadow-modal);
-    margin-top: var(--sp-5);
-    transform: translateY(-10px);
-    transition: transform var(--dur-med) var(--ease-out);
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-4)
-}
-.modal-overlay.active .modal-box {
-    transform: translateY(0)
-}
 .about-dialog {
     width: min(640px, calc(100vw - 32px));
     max-height: calc(100vh - 48px);
@@ -184,17 +154,6 @@ html[data-theme="light"]:not([data-ui-style="miuix"]) :is(.brand-icon, .rail-bra
 .about-dialog::backdrop {
     background: var(--overlay);
     overscroll-behavior: contain
-}
-.reset-password-dialog {
-    max-width: 440px
-}
-.reset-password-dialog form {
-    display: grid;
-    gap: var(--sp-4);
-    text-align: start
-}
-.reset-password-dialog::backdrop {
-    overflow: hidden
 }
 .about-close-btn {
     flex-shrink: 0;
@@ -215,16 +174,11 @@ html[data-theme="light"]:not([data-ui-style="miuix"]) :is(.brand-icon, .rail-bra
 .about-runtime .info-val.is-text {
     font-family: inherit
 }
-#upgradeModal .modal-box {
-    max-width: 680px;
-    width: 95%;
-    padding: var(--sp-5)
-}
 .upgrade-terminal-body {
-    --log-info: var(--terminal-text);
-    --log-warn: #e8b339;
-    --log-error: #ff7875;
-    --log-success: #6abe39;
+    --log-info: var(--install-log-info);
+    --log-warn: var(--install-log-warn);
+    --log-error: var(--install-log-error);
+    --log-success: var(--install-log-success);
     color-scheme: dark
 }
 @media (max-width: 768px) {
@@ -241,7 +195,7 @@ html[data-theme="light"]:not([data-ui-style="miuix"]) :is(.brand-icon, .rail-bra
         font-size: var(--fs-title3)
     }
     .card {
-        box-shadow: 0 1px 2px rgba(20, 20, 19, 0.03)
+        box-shadow: var(--card-shadow-mobile)
     }
     .card .btn-danger-ghost {
         background: transparent;
@@ -263,11 +217,8 @@ html[data-theme="light"]:not([data-ui-style="miuix"]) :is(.brand-icon, .rail-bra
         background: transparent;
         border-radius: var(--r-sm)
     }
-    .modal-box,.about-dialog {
+    .about-dialog {
         border-radius: var(--r-lg)
-    }
-    .overview-installer {
-        grid-template-columns: minmax(0, 1fr)
     }
     .about-dialog {
         padding: 18px
@@ -289,17 +240,6 @@ html[data-theme="light"]:not([data-ui-style="miuix"]) :is(.brand-icon, .rail-bra
         width: 15px;
         height: 15px
     }
-    .modal-overlay {
-        padding: var(--sp-3);
-        padding-top: calc(24px + env(safe-area-inset-top, 0px))
-    }
-    .modal-box {
-        padding: 18px
-    }
-    #upgradeModal .modal-box {
-        width: 100%;
-        max-width: 100%
-    }
     .btn {
         min-height: 44px;
         min-width: 44px
@@ -314,32 +254,12 @@ html[data-theme="light"]:not([data-ui-style="miuix"]) :is(.brand-icon, .rail-bra
 .authorized-dir-actions .btn-xs {
     min-height: 36px
 }
-dialog.modal-overlay {
-    width: 100%;
-    height: 100%;
-    max-width: none;
-    max-height: none;
-    margin: 0;
-    border: 0;
-    color: inherit
-}
-dialog.modal-overlay:not([open]) {
-    display: none
-}
-dialog.modal-overlay::backdrop {
-    background: transparent
-}
 
 /* Miuix 风格下的本项目差异：几何与控件语言由共享层 css/miuix.css 提供，
    配色由 styles/theme.css 提供；这里只保留本项目特有的容器与品牌区排布。 */
 html[data-ui-style="miuix"] .rail-brand {
     border-bottom-color: var(--divider);
     padding: 18px 0 16px
-}
-html[data-ui-style="miuix"] .modal-box {
-    border-color: transparent;
-    border-radius: var(--r-lg);
-    padding: 24px
 }
 html[data-ui-style="miuix"] .about-dialog {
     border-color: transparent;
@@ -475,48 +395,6 @@ html[data-ui-style][data-theme] .overview-web-cta {
         color: var(--on-primary)
     }
 
-    html[data-ui-style][data-theme] .status-summary .status-head {
-        display: inline-flex;
-        justify-self: start;
-        align-items: center;
-        gap: 6px;
-        padding: 5px 12px;
-        border-radius: var(--r-full);
-        background: var(--success-bg);
-        color: var(--success);
-        font-size: var(--fs-footnote1);
-        font-weight: 600;
-        line-height: 1.3
-    }
-    html[data-ui-style][data-theme] .status-summary .status-head .status-text {
-        font-size: inherit;
-        font-weight: inherit;
-        letter-spacing: 0
-    }
-    html[data-ui-style][data-theme] .status-summary .status-head[data-state="stopped"] {
-        background: var(--danger-bg);
-        color: var(--danger-text)
-    }
-    html[data-ui-style][data-theme] .status-summary .status-head[data-state="degraded"] {
-        background: var(--warning-bg);
-        color: var(--warning)
-    }
-    html[data-ui-style][data-theme] .status-summary .status-head[data-state="uninstalled"],
-    html[data-ui-style][data-theme] .status-summary .status-head[data-state="connecting"] {
-        background: var(--token-bg);
-        color: var(--text-sub)
-    }
-    html[data-ui-style][data-theme] .status-summary .status-head .status-dot {
-        width: 7px;
-        height: 7px;
-        margin-left: 0;
-        box-shadow: none
-    }
-    html[data-ui-style][data-theme] .status-summary {
-        align-items: flex-start;
-        gap: 8px
-    }
-
     html[data-ui-style][data-theme] .header-actions {
         gap: 6px
     }
@@ -563,8 +441,8 @@ html[data-ui-style][data-theme] .overview-web-cta {
         padding-top: 12px
     }
 
-    /* 小操作按钮补齐 44px 触控高度（视觉高度仍由透明边框收窄）。 */
-    html[data-ui-style] :is(.btn, .btn-outline, .btn-sm, .btn-xs),
+    /* 移动端所有按钮补齐 44px 触控高度（视觉高度仍由透明边框收窄）；新版共享层已在源头修复，锁定更新后可删。 */
+    html[data-ui-style] :is(button, .btn, .btn-outline, .btn-sm, .btn-xs),
     html[data-ui-style] .authorized-dir-actions .btn-xs,
     html[data-ui-style] #exportLogsBtn {
         min-height: 44px

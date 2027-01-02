@@ -1,3 +1,9 @@
+mod components;
+pub(crate) mod official;
+mod verified;
+pub(crate) use components::{capabilities, check_entry, installed_version};
+use verified::{Pass, VerifiedPayload};
+
 use super::{InstallChannel, TxPhase, VenvTxRecord};
 use crate::version::has_bundled_patch;
 use ring::digest::{digest, SHA256};
@@ -16,6 +22,11 @@ const MAX_MANIFEST_FILES: usize = 4096;
 const MAX_MANIFEST_DELETE_FILES: usize = 12_288;
 const MAX_PAYLOAD_FILE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_PAYLOAD_BYTES: usize = 128 * 1024 * 1024;
+
+#[cfg(test)]
+thread_local! {
+    static INFLATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 #[derive(Deserialize)]
 struct Manifest {
@@ -49,7 +60,9 @@ struct ManifestDelete {
 
 pub(crate) struct BasePathPatch {
     root: PathBuf,
+    verified: Option<VerifiedPayload>,
     fingerprint: String,
+    console_complete: bool,
     equivalent_runtime_fingerprints: Vec<String>,
     base_version: String,
     files: Vec<ManifestFile>,
@@ -66,6 +79,13 @@ fn channel_base_version(channel: &InstallChannel) -> Option<&str> {
 }
 
 pub(crate) fn for_channel(channel: &InstallChannel) -> Result<Option<BasePathPatch>, String> {
+    load_channel(channel, &mut Pass::Stored)
+}
+
+fn load_channel(
+    channel: &InstallChannel,
+    pass: &mut Pass<'_>,
+) -> Result<Option<BasePathPatch>, String> {
     let Some(base_version) = channel_base_version(channel) else {
         return Ok(None);
     };
@@ -79,25 +99,51 @@ pub(crate) fn for_channel(channel: &InstallChannel) -> Result<Option<BasePathPat
     if explicit.is_none() && !root.exists() {
         return Ok(None);
     }
-    BasePathPatch::from_root(&root, channel)
+    BasePathPatch::load(&root, channel, pass)
 }
 
-// One immutable manifest per install. Do not keep the decompressed Console while pip/uv run.
 pub(super) struct InstallPlan<'a> {
-    pub(super) channel: &'a InstallChannel,
+    pub(super) version: &'a str,
     pub(super) patch: Option<BasePathPatch>,
 }
 
 impl<'a> InstallPlan<'a> {
-    pub(super) fn prepare(channel: &'a InstallChannel) -> Result<Self, String> {
-        let patch = for_channel(channel)?;
-        if matches!(channel, InstallChannel::Exact(version) if has_bundled_patch(version))
-            && patch.is_none()
-        {
+    fn inspect(channel: &'a InstallChannel) -> Result<Self, String> {
+        Self::load(channel, &mut Pass::Stored)
+    }
+
+    pub(super) fn prepare(channel: &'a InstallChannel, var: &Path) -> Result<Self, String> {
+        let mut verified = VerifiedPayload::new(var);
+        let mut plan = Self::load(channel, &mut Pass::Verify(&mut verified))?;
+        if let Some(patch) = &mut plan.patch {
+            verified.seal()?;
+            patch.verified = Some(verified);
+        }
+        Ok(plan)
+    }
+
+    fn load(channel: &'a InstallChannel, pass: &mut Pass<'_>) -> Result<Self, String> {
+        let InstallChannel::Exact(version) = channel else {
+            return Err("安装计划需要已解析的精确版本".into());
+        };
+        if crate::version::exact_version(version).as_ref() != Some(version) {
+            return Err("安装计划版本未规范化".into());
+        }
+        let patch = load_channel(channel, pass)?;
+        if has_bundled_patch(version) && patch.is_none() {
             return Err("已适配内核缺少补丁目录，拒绝未锁定安装".into());
         }
-        let plan = Self { channel, patch };
+        if let Some(patch) = &patch {
+            if !patch.includes_console() || (patch.external_console() && !patch.console_complete) {
+                return Err("base-path 补丁缺少配套的预构建 Console".into());
+            }
+            if patch.external_console() {
+                patch.walk_payload(true, pass, |_, _| Ok(()))?;
+            }
+        }
+        let plan = Self { version, patch };
         plan.requirements_lock()?;
+        plan.bootstrap_lock()?;
         Ok(plan)
     }
 
@@ -174,6 +220,7 @@ impl BasePathPatch {
     fn bootstrap_lock(&self) -> Result<PathBuf, String> {
         let (path, raw) = self.checked_lock("app/bootstrap.lock")?;
         let text = std::str::from_utf8(&raw).map_err(|_| "安装器依赖锁不是 UTF-8".to_string())?;
+        validate_target(text, &self.base_version)?;
         for package in ["pip", "uv"] {
             let prefix = format!("{package}==");
             let pins = text
@@ -188,8 +235,21 @@ impl BasePathPatch {
     }
 }
 
+fn validate_target(text: &str, version: &str) -> Result<(), String> {
+    let target = crate::target_profile::CURRENT;
+    let header = format!(
+        "# fnOS {} {} qwenpaw=={version}",
+        target.arch, target.python_abi
+    );
+    if text.starts_with("# fnOS ") && text.lines().next() != Some(header.as_str()) {
+        return Err(format!("依赖锁平台不匹配，请安装 {} 版外壳", target.arch));
+    }
+    Ok(())
+}
+
 fn validate_requirements(raw: &[u8], version: &str) -> Result<(), String> {
     let text = std::str::from_utf8(raw).map_err(|_| "依赖锁不是 UTF-8".to_string())?;
+    validate_target(text, version)?;
     let mut pins = text
         .lines()
         .map(str::trim)
@@ -214,11 +274,22 @@ pub(crate) fn active(venv: &Path) -> bool {
 
 impl BasePathPatch {
     pub(crate) fn from_root(root: &Path, channel: &InstallChannel) -> Result<Option<Self>, String> {
+        Self::load(root, channel, &mut Pass::Full)
+    }
+
+    fn load(
+        root: &Path,
+        channel: &InstallChannel,
+        pass: &mut Pass<'_>,
+    ) -> Result<Option<Self>, String> {
         let Some(base_version) = channel_base_version(channel) else {
             return Ok(None);
         };
         require_directory(root)?;
-        let raw = read_regular(&root.join("manifest.json"), MAX_MANIFEST_BYTES)?;
+        pass.track(root)?;
+        let manifest_path = root.join("manifest.json");
+        pass.track(&manifest_path)?;
+        let raw = read_regular(&manifest_path, MAX_MANIFEST_BYTES)?;
         let fingerprint = sha256(&raw);
         let mut manifest: Manifest = serde_json::from_slice(&raw)
             .map_err(|error| format!("base-path 补丁清单不是有效 JSON: {error}"))?;
@@ -274,15 +345,41 @@ impl BasePathPatch {
         }
         let patch = Self {
             root: root.to_path_buf(),
+            verified: None,
             fingerprint,
+            console_complete: manifest.console_complete,
             equivalent_runtime_fingerprints: manifest.equivalent_runtime_fingerprints,
             base_version: base_version.into(),
             files: manifest.files,
             delete_files: manifest.delete_files,
         };
-        // Validate the entire source before an upgrade can request a venv repair.
-        patch.visit_payload(|_, _| Ok(()))?;
+        patch.walk_payload(false, pass, |_, _| Ok(()))?;
         Ok(Some(patch))
+    }
+
+    pub(super) fn recheck_inputs(&self) -> Result<(), String> {
+        if let Some(verified) = &self.verified {
+            verified.recheck()?;
+        }
+        Ok(())
+    }
+
+    fn external_console(&self) -> bool {
+        has_bundled_patch(&self.base_version)
+    }
+
+    fn runtime_files(&self) -> impl Iterator<Item = &ManifestFile> {
+        self.files
+            .iter()
+            .filter(|file| !self.external_console() || !file.path.starts_with("console/"))
+    }
+
+    fn runtime_deletes(&self) -> &[ManifestDelete] {
+        if self.external_console() {
+            &[]
+        } else {
+            &self.delete_files
+        }
     }
 
     pub(crate) fn needs_apply(&self, venv: &Path) -> Result<bool, String> {
@@ -297,11 +394,18 @@ impl BasePathPatch {
         let current = std::str::from_utf8(&current)
             .map_err(|error| format!("读取 base-path 补丁指纹失败: {error}"))?;
         let current = current.trim();
-        Ok(current != self.fingerprint
-            && !self
+        if let Some(matches) = self.components_current(venv, current)? {
+            return Ok(!matches);
+        }
+        if current == self.fingerprint
+            || self
                 .equivalent_runtime_fingerprints
                 .iter()
-                .any(|fingerprint| fingerprint == current))
+                .any(|f| f == current)
+        {
+            return Ok(false);
+        }
+        Ok(!self.legacy_runtime_matches(venv, current)?)
     }
 
     pub(crate) fn includes_console(&self) -> bool {
@@ -310,23 +414,29 @@ impl BasePathPatch {
             .any(|file| file.path.starts_with("console/"))
     }
 
-    fn visit_payload(
+    fn walk_payload(
         &self,
+        console_only: bool,
+        pass: &mut Pass<'_>,
         mut consume: impl FnMut(&ManifestFile, &[u8]) -> Result<(), String>,
     ) -> Result<(), String> {
         require_directory(&self.root)?;
         let payload = self.root.join("payload");
         require_directory(&payload)?;
-        let packed = match fs::symlink_metadata(self.root.join("console-storage")) {
-            Ok(_)
-                if read_regular(&self.root.join("console-storage"), 32)? == b"sha256-gzip-v1\n" =>
-            {
-                true
-            }
-            Ok(_) => return Err("未知 Console 存储格式".into()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-            Err(error) => return Err(format!("无法读取 Console 存储格式: {error}")),
-        };
+        let runtime_only = self.external_console() && !console_only;
+        let storage = self.root.join("console-storage");
+        let packed = !runtime_only
+            && match fs::symlink_metadata(&storage) {
+                Ok(_) => {
+                    pass.track(&storage)?;
+                    if read_regular(&storage, 32)? != b"sha256-gzip-v1\n" {
+                        return Err("未知 Console 存储格式".into());
+                    }
+                    true
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                Err(error) => return Err(format!("无法读取 Console 存储格式: {error}")),
+            };
         let objects = self
             .root
             .parent()
@@ -334,6 +444,7 @@ impl BasePathPatch {
             .join("console-sha256");
         if packed {
             require_directory(&objects)?;
+            pass.track(&objects)?;
         }
         // A packed Console references only validated SHA256 names in the sibling directory.
         // Each version still validates its own manifest independently of every other version.
@@ -345,6 +456,7 @@ impl BasePathPatch {
         let mut pending = vec![payload.clone()];
         let mut entries = 0;
         while let Some(directory) = pending.pop() {
+            pass.track(&directory)?;
             require_directory(&directory)?;
             for entry in fs::read_dir(&directory)
                 .map_err(|error| format!("读取补丁载荷目录失败: {error}"))?
@@ -355,6 +467,9 @@ impl BasePathPatch {
                 let relative = path
                     .strip_prefix(&payload)
                     .map_err(|error| format!("补丁载荷路径越界: {error}"))?;
+                if runtime_only && relative == Path::new("console") {
+                    continue;
+                }
                 if entries > MAX_MANIFEST_FILES * 8 || relative.components().count() > 64 {
                     return Err("base-path 补丁载荷目录超过限制".into());
                 }
@@ -381,6 +496,9 @@ impl BasePathPatch {
         }
         let mut total = 0;
         for file in &self.files {
+            if self.external_console() && file.path.starts_with("console/") != console_only {
+                continue;
+            }
             let relative = relative_payload_path(&file.path)?;
             let console = packed && file.path.starts_with("console/");
             let gzip = format!("{}.gz", file.path);
@@ -388,23 +506,19 @@ impl BasePathPatch {
                 .get(gzip.as_str())
                 .filter(|_| console && !file.path.ends_with(".gz") && !file.path.ends_with(".br"));
             let patched = if let Some(digest) = gzip_digest {
-                let bytes = read_regular(&objects.join(digest), MAX_PAYLOAD_FILE_BYTES)?;
-                let mut decoder = flate2::bufread::GzDecoder::new(bytes.as_slice());
-                let mut decoded = Vec::new();
-                decoder
-                    .by_ref()
-                    .take(MAX_PAYLOAD_FILE_BYTES as u64 + 1)
-                    .read_to_end(&mut decoded)
-                    .map_err(|e| format!("无法还原 {gzip}: {e}"))?;
-                if decoded.len() > MAX_PAYLOAD_FILE_BYTES || !decoder.into_inner().is_empty() {
-                    return Err(format!("压缩载荷超限或含尾随数据: {gzip}"));
+                if matches!(pass, Pass::Stored) {
+                    // The paired .gz is a separate manifest entry with its own stored hash.
+                    continue;
                 }
-                decoded
-            } else if console {
-                read_regular(&objects.join(&file.sha256), MAX_PAYLOAD_FILE_BYTES)?
+                pass.decode(&objects, digest, &gzip)?
             } else {
-                let source = existing_target(&payload, relative)?
-                    .ok_or_else(|| format!("base-path 补丁源文件缺失: {}", file.path))?;
+                let source = if console {
+                    objects.join(&file.sha256)
+                } else {
+                    existing_target(&payload, relative)?
+                        .ok_or_else(|| format!("base-path 补丁源文件缺失: {}", file.path))?
+                };
+                pass.track(&source)?;
                 read_regular(&source, MAX_PAYLOAD_FILE_BYTES)?
             };
             if sha256(&patched) != file.sha256 {
@@ -420,7 +534,8 @@ impl BasePathPatch {
     }
 
     pub(crate) fn apply(&self, venv: &Path) -> Result<(), String> {
-        if !self.delete_files.is_empty() {
+        self.recheck_inputs()?;
+        if !self.runtime_deletes().is_empty() {
             require_prepared_staging(venv, &self.base_version)?;
         }
         let package = python_package(venv)?;
@@ -432,7 +547,8 @@ impl BasePathPatch {
         // The new venv owns the scratch directory. Stage only verified changes, one file
         // at a time. Never reopen the source or touch the package before full validation.
         let mut changes = PatchChanges::new(venv)?;
-        self.visit_payload(|file, data| {
+        let mut pass = self.verified.as_ref().map_or(Pass::Full, Pass::Reuse);
+        self.walk_payload(false, &mut pass, |file, data| {
             let relative = relative_payload_path(&file.path)?;
             match existing_target(&package, relative)? {
                 Some(target) => {
@@ -456,17 +572,19 @@ impl BasePathPatch {
             }
             changes.stage(relative, data)
         })?;
-        for file in &self.delete_files {
+        for file in self.runtime_deletes() {
             check_delete_target(&package, file)?;
         }
+        self.recheck_inputs()?;
         changes.apply(&package)?;
-        for file in &self.delete_files {
+        for file in self.runtime_deletes() {
             // Recheck the directory chain and hash immediately before removing this file.
             if let Some(target) = check_delete_target(&package, file)? {
                 fs::remove_file(&target)
                     .map_err(|error| format!("删除旧 Console 文件 {} 失败: {error}", file.path))?;
             }
         }
+        self.record_components(venv)?;
         let marker = venv.join(MARKER_FILE);
         super::atomic_write_0600(
             &marker.to_string_lossy(),
@@ -609,7 +727,7 @@ fn require_directory(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn read_regular(path: &Path, maximum: usize) -> Result<Vec<u8>, String> {
+pub(crate) fn read_regular(path: &Path, maximum: usize) -> Result<Vec<u8>, String> {
     let file = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -694,7 +812,7 @@ fn require_prepared_staging(venv: &Path, base_version: &str) -> Result<(), Strin
     )?;
     let record: VenvTxRecord = serde_json::from_slice(&raw)
         .map_err(|error| format!("无法读取 Console 清理所属的 venv 事务: {error}"))?;
-    if record.schema_version != 1
+    if !record.valid_schema()
         || record.tx_id != tx_id
         || record.phase != TxPhase::Prepared
         || record.target_version != base_version
@@ -851,6 +969,14 @@ mod tests {
     }
 
     #[test]
+    fn foreign_target_lock_is_rejected_before_install() {
+        let data = b"# fnOS foreign cp312 qwenpaw==2.3.1\nqwenpaw==2.3.1\n";
+        assert!(validate_requirements(data, "2.3.1")
+            .unwrap_err()
+            .contains("平台"));
+    }
+
+    #[test]
     fn shipping_payloads_have_version_specific_bootstrap_locks() {
         for version in ["2.3.0.post1", "2.3.1", "2.3.1.post1"] {
             let channel = InstallChannel::Exact(version.into());
@@ -859,9 +985,10 @@ mod tests {
                 .unwrap()
                 .join(format!("patches/qwenpaw-{version}-base-path"));
             let plan = InstallPlan {
-                channel: &channel,
+                version,
                 patch: BasePathPatch::from_root(&root, &channel).unwrap(),
             };
+            assert!(plan.patch.as_ref().unwrap().supports_entry(), "{version}");
             assert_eq!(
                 plan.bootstrap_lock().unwrap(),
                 root.join("payload/app/bootstrap.lock")
@@ -903,16 +1030,25 @@ mod tests {
         unsafe { std::env::set_var("TRIM_APPDEST", &appdest) };
         for version in ["2.3.0.post1", "2.3.1", "2.3.1.post1"] {
             let channel = InstallChannel::Exact(version.into());
-            let error = InstallPlan::prepare(&channel).err().unwrap();
+            let error = InstallPlan::prepare(&channel, &std::env::temp_dir())
+                .err()
+                .unwrap();
             assert!(error.contains("缺少补丁目录"), "{error}");
         }
         for version in ["2.3.0", "2.3.1b2", "2.3.1b3", "2.3.1b4"] {
             let channel = InstallChannel::Exact(version.into());
-            let plan = InstallPlan::prepare(&channel).unwrap();
+            let plan = InstallPlan::prepare(&channel, &std::env::temp_dir()).unwrap();
             assert!(plan.patch.is_none());
             assert!(plan.requirements_lock().unwrap().is_none());
         }
         let _ = fs::remove_dir_all(root.parent().unwrap());
+    }
+
+    #[test]
+    fn unresolved_selection_cannot_become_an_unlocked_plan() {
+        for channel in [InstallChannel::Beta, InstallChannel::Latest] {
+            assert!(InstallPlan::prepare(&channel, &std::env::temp_dir()).is_err());
+        }
     }
 
     #[test]
@@ -980,6 +1116,9 @@ mod tests {
             staged: staged.clone(),
             backup: parent.join(format!(".venv.rollback.{tx_id}")),
             had_active: false,
+            was_running: None,
+            desired_running: None,
+            platform_start: false,
             target_version: "2.3.0".into(),
             pin_path: parent.join("qwenpaw-version"),
             previous_pin: None,
@@ -1026,6 +1165,142 @@ mod tests {
         fs::write(package.join("console/assets/old.js"), b"old-js").unwrap();
         // A file unchanged from the wheel need not appear in the patch's files list.
         fs::write(package.join("console/assets/shared.js"), b"unchanged-wheel").unwrap();
+    }
+
+    #[test]
+    fn packed_update_reuses_one_inflation_and_rejects_changed_inputs() {
+        const TEST: &str = "install::base_path_patch::tests::packed_update_reuses_one_inflation_and_rejects_changed_inputs";
+        let (root, venv, package) = fixture("packed-update");
+        let dir = root.parent().unwrap();
+        if std::env::var_os("QP_PACKED_TEST_CHILD").is_none() {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST, "--nocapture"])
+                .env("QP_PACKED_TEST_CHILD", "1")
+                .env("TRIM_APPDEST", dir)
+                .env_remove("QWENPAW_BASE_PATH_PATCH")
+                .status()
+                .unwrap();
+            fs::remove_dir_all(dir).unwrap();
+            assert!(result.success());
+            return;
+        }
+        let version = "2.3.1.post1";
+        let channel = InstallChannel::Exact(version.into());
+        let var = dir.join("var");
+        fs::create_dir(&var).unwrap();
+        let root = PathBuf::from(std::env::var_os("TRIM_APPDEST").unwrap())
+            .join(format!("www/patches/qwenpaw-{version}-base-path"));
+        let app = root.join("payload/app");
+        fs::create_dir_all(&app).unwrap();
+        let objects = root.parent().unwrap().join("console-sha256");
+        fs::create_dir(&objects).unwrap();
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(b"official").unwrap();
+        let gzip = encoder.finish().unwrap();
+        let object = objects.join(sha256(&gzip));
+        fs::write(&object, &gzip).unwrap();
+        fs::write(root.join("console-storage"), b"sha256-gzip-v1\n").unwrap();
+        let mut files = Vec::new();
+        for (name, data) in [
+            ("_app.py", "app"),
+            ("console_static.py", "static"),
+            ("bootstrap.lock", "pip==1\nuv==1\n"),
+            ("requirements.lock", "qwenpaw==2.3.1.post1\n"),
+        ] {
+            fs::write(app.join(name), data).unwrap();
+            fs::write(package.join("app").join(name), data).unwrap();
+            files.push(
+                serde_json::json!({"path":format!("app/{name}"),"sha256":sha256(data.as_bytes())}),
+            );
+        }
+        for name in ["index.html", "assets/duplicate.html"] {
+            files.push(
+                serde_json::json!({"path":format!("console/{name}"),"sha256":sha256(b"official")}),
+            );
+            files.push(
+                serde_json::json!({"path":format!("console/{name}.gz"),"sha256":sha256(&gzip)}),
+            );
+        }
+        let manifest = serde_json::to_vec(
+            &serde_json::json!({"schema_version":1,"base_version":version,
+            "console_complete":true,"files":files}),
+        )
+        .unwrap();
+        fs::write(root.join("manifest.json"), &manifest).unwrap();
+        fs::write(venv.join(MARKER_FILE), sha256(&manifest)).unwrap();
+        let dist = package
+            .parent()
+            .unwrap()
+            .join(format!("qwenpaw-{version}.dist-info"));
+        fs::create_dir(&dist).unwrap();
+        fs::write(
+            dist.join("METADATA"),
+            format!("Name: qwenpaw\nVersion: {version}\n"),
+        )
+        .unwrap();
+        let health = || {
+            serde_json::to_value(capabilities(&venv, var.to_str().unwrap(), true, version)).unwrap()
+        };
+        let prepare = || InstallPlan::prepare(&channel, &var).unwrap().patch.unwrap();
+        let damaged = prepare();
+        damaged.verified.as_ref().unwrap().damage_cache();
+        assert!(damaged.prepare_console(&var, &venv).is_err());
+        assert!(!var.join("official-console").exists());
+        assert_eq!(INFLATIONS.replace(0), 1);
+        assert_eq!(health()["rebuildable"], true);
+        let checks = INFLATIONS.replace(0);
+        let patch = prepare();
+        patch.prepare_console(&var, &venv).unwrap();
+        let path = official::select(&var, &venv, true).unwrap();
+        assert_eq!(
+            fs::read(path.join("assets/duplicate.html")).unwrap(),
+            b"official"
+        );
+        assert!(!patch.needs_apply(&venv).unwrap());
+        assert!(!patch.console_pending(&var, &venv));
+        let update = INFLATIONS.replace(0);
+        assert_eq!(health()["rebuildable"], true);
+        assert_eq!((checks, update, INFLATIONS.get()), (0, 1, 0));
+        for input in [
+            &object,
+            &root.join("manifest.json"),
+            &app.join("requirements.lock"),
+        ] {
+            let patch = prepare();
+            let replacement = dir.join("replacement");
+            fs::copy(input, &replacement).unwrap();
+            fs::rename(replacement, input).unwrap();
+            assert!(
+                patch.prepare_console(&var, &venv).is_err(),
+                "{}",
+                input.display()
+            );
+        }
+        let patch = prepare();
+        fs::write(&object, b"corrupt").unwrap();
+        assert!(patch.prepare_console(&var, &venv).is_err());
+        assert_eq!(health()["rebuildable"], false);
+        assert_eq!(fs::read(path.join("index.html.gz")).unwrap(), gzip);
+        fs::write(&object, &gzip).unwrap();
+        let patch = prepare();
+        let index = path.join("index.html");
+        fs::set_permissions(&index, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::write(&index, b"damaged!").unwrap();
+        fs::set_permissions(&index, fs::Permissions::from_mode(0o444)).unwrap();
+        assert!(patch.prepare_console(&var, &venv).is_err());
+        assert!(patch.console_pending(&var, &venv));
+        let remove_published = || {
+            for sub in [&path, &path.join("assets")] {
+                fs::set_permissions(sub, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            fs::remove_dir_all(&path).unwrap();
+        };
+        remove_published();
+        INFLATIONS.set(0);
+        assert_eq!(official::select(&var, &venv, true).as_ref(), Some(&path));
+        assert_eq!(INFLATIONS.get(), 1);
+        remove_published();
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1834,6 +2109,25 @@ mod tests {
     }
 
     #[test]
+    fn component_identity_ignores_manifest_format_and_detects_installed_drift() {
+        let (root, venv, package) = fixture("component-identity");
+        let target = package.join("app/_app.py");
+        fs::write(&target, b"official").unwrap();
+        write_manifest(&root, b"official", b"patched");
+        let patch = load_patch(&root);
+        patch.apply(&venv).unwrap();
+        let manifest = root.join("manifest.json");
+        let mut raw = fs::read(&manifest).unwrap();
+        raw.push(b'\n');
+        fs::write(&manifest, raw).unwrap();
+        assert!(!load_patch(&root).needs_apply(&venv).unwrap());
+        fs::write(&target, b"unknown").unwrap();
+        assert!(patch.needs_apply(&venv).unwrap());
+        assert_eq!(fs::read(&target).unwrap(), b"unknown");
+        fs::remove_dir_all(root.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn creates_missing_console_parent_directories() {
         let (root, venv, package) = fixture("new-console-directory");
         std::fs::create_dir_all(root.join("payload/console/.vite")).unwrap();
@@ -1994,12 +2288,20 @@ mod tests {
         )
         .unwrap()
         .unwrap();
+        patch.check_wheel_console(&staged).unwrap();
+        let before = fs::metadata(package.join("console/index.html")).unwrap();
         patch.apply(&staged).unwrap();
-
         assert_eq!(
             fs::read(package.join("console/index.html")).unwrap(),
-            b"new-index"
+            b"official-index"
         );
+        assert_eq!(
+            std::os::unix::fs::MetadataExt::ino(&before),
+            std::os::unix::fs::MetadataExt::ino(
+                &fs::metadata(package.join("console/index.html")).unwrap()
+            )
+        );
+        assert!(!patch.needs_apply(&staged).unwrap());
         let _ = std::fs::remove_dir_all(root.parent().unwrap());
     }
 }

@@ -12,6 +12,7 @@ const authTones: Record<AuthStateKey, string> = {
 };
 
 export interface AuthPresentation {
+  readonly state: AuthStateKey;
   readonly tone: string;
   readonly label: string;
   readonly admin: string;
@@ -20,6 +21,7 @@ export interface AuthPresentation {
 
 function makeAuthPresentation(key: AuthStateKey): AuthPresentation {
   return {
+    state: key,
     tone: authTones[key],
     get label() { return t(`auth.${key}.label`); },
     get admin() { return t(`auth.${key}.admin`); },

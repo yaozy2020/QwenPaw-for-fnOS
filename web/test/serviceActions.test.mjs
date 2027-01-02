@@ -98,23 +98,41 @@ test("failed commands release pending state and can be retried", async () => {
   } });
   await actions.control("start");
   assert.equal(actions.view.pending, "");
-  assert.match(messages.at(-1), /connection lost/);
+  assert.match(actions.view.error, /connection lost/);
   await actions.uninstall();
   assert.equal(actions.view.pending, "");
-  assert.match(messages.at(-1), /busy/);
+  assert.match(actions.view.uninstallError, /busy/);
   assert.deepEqual(calls, ["start", "uninstall"]);
   await actions.control("start");
   assert.deepEqual(calls, ["start", "uninstall", "start", "status", "logs"]);
+  // 失败信息留到同类操作的下一次开始：启动清掉启动的错误，卸载的错误仍在。
+  assert.equal(actions.view.error, "");
+  assert.match(actions.view.uninstallError, /busy/);
+  await actions.uninstall();
+  assert.equal(actions.view.uninstallError, "");
+  assert.deepEqual(calls, ["start", "uninstall", "start", "status", "logs", "uninstall", "status", "logs"]);
+});
+
+test("start submits without a prompt while stop and restart still confirm", async () => {
+  const { actions, calls, confirmations } = fixture();
+  await actions.control("start");
+  assert.deepEqual(confirmations, []);
+  assert.deepEqual(calls, ["start", "status", "logs"]);
+  await actions.control("stop");
+  await actions.control("restart");
+  assert.equal(confirmations.length, 2);
+  assert.deepEqual(confirmations.map(options => options.type), ["danger", "primary"]);
 });
 
 test("uninstall requires a confirmed installed version before opening a prompt", async () => {
-  const { actions, service, calls, confirmations, messages } = fixture();
+  const { actions, service, calls, confirmations } = fixture();
   service.versionValue = "";
   await actions.uninstall();
-  const unconfirmed = messages.at(-1);
+  const unconfirmed = actions.view.uninstallError;
+  assert.notEqual(unconfirmed, "");
   service.data.installed = false;
   await actions.uninstall();
-  assert.notEqual(messages.at(-1), unconfirmed);
+  assert.notEqual(actions.view.uninstallError, unconfirmed);
   assert.deepEqual(calls, []);
   assert.deepEqual(confirmations, []);
 });

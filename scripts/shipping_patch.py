@@ -5,6 +5,9 @@ import json
 from pathlib import Path
 import re
 
+from fnos_platform import TARGETS, PROFILES
+from target_locks import target_payload
+
 ROOT = Path(__file__).resolve().parents[1]
 
 # Source preparation and payload generation must agree on the exact upstream revision.
@@ -78,10 +81,23 @@ def checked_payload(directory):
     return raw, payload
 
 
-def shipping_payloads(root=ROOT):
+def target_manifest(source, platform):
+    if platform not in TARGETS:
+        raise ValueError(f'unsupported FPK platform: {platform}')
+    text = source.decode()
+    for key, old, new in [('platform', 'x86', platform), ('os_min_version', TARGETS['x86'][1], TARGETS[platform][1])]:
+        text, count = re.subn(rf'(?m)^({key}[ \t]*=[ \t]*){re.escape(old)}$', rf'\g<1>{new}', text)
+        if count != 1:
+            raise ValueError(f'invalid source manifest {key}')
+    return text.replace('需 fnOS ' + TARGETS['x86'][1], '需 fnOS ' + TARGETS[platform][1]).encode()
+
+
+def shipping_payloads(root=ROOT, *, platform='x86'):
     """Yield the exact manifest and logical files consumed by staging and both audits."""
+    if platform not in TARGETS:
+        raise ValueError(f'unsupported FPK platform: {platform}')
     for version, directory in shipping_patches(root):
-        raw, payload = checked_payload(directory)
+        raw, payload = target_payload(PROFILES[platform], *checked_payload(directory))
         yield version, directory, raw, payload
 
 
@@ -115,12 +131,19 @@ def stage_patch(directory, output, *, prepared=None):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--stage', type=Path)
+    parser.add_argument('--platform', choices=TARGETS, default='x86')
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument('--stage', type=Path)
+    output.add_argument('--manifest-out', type=Path)
     args = parser.parse_args()
-    if args.stage is None:
+    if args.manifest_out is not None:
+        data = target_manifest((ROOT / 'manifest').read_bytes(), args.platform)
+        with args.manifest_out.open('xb') as stream:
+            stream.write(data)
+    elif args.stage is None:
         for _, directory in shipping_patches():
             print(directory.name)
     else:
-        for _, directory, raw, payload in shipping_payloads():
+        for _, directory, raw, payload in shipping_payloads(platform=args.platform):
             stage_patch(directory, args.stage, prepared=(raw, payload))
             print(directory.name)

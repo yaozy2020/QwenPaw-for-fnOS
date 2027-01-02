@@ -97,6 +97,10 @@ function closeWebEntryOverlay(): void {
   webEntry.url = "about:blank";
   document.documentElement.classList.remove("web-entry-open");
   webEntryHistoryPushed = false;
+  if (settingsPanel.state.entryLogin !== true) {
+    void fetchStatus();
+    if (visited.configuration) void settingsPanel.fetchWebProxyPort();
+  }
   const trigger = webTrigger;
   webTrigger = null;
   // History traversal restores browser focus after popstate, not inside it.
@@ -179,6 +183,7 @@ const panel = {
   navigation, visited, prompt, settings: settingsPanel, dirs: authorizedDirsPanel, status: statusPanel,
   versions: versionPanel, logs: logPanel, progress: installProgress, service: serviceActions,
   checkOrUpgrade, checkOnlineVersions, checkEnvironment: api.environment, toggleAutoRefresh,
+  consoleAddon: api.consoleAddon, changeConsoleAddon: api.changeConsoleAddon,
   openConsole, dismissWeb, openBackup: () => openWebPage("/app/qwenpaw/web/backups", document.getElementById("openBackupBtn")),
 };
 export type PanelContext = typeof panel;
@@ -227,7 +232,11 @@ statusPolling.start();
 function resumeVisiblePage(): void {
   statusPanel.viewChanged();
   syncStatusEvents();
-  if (!document.hidden) installProgress.resume();
+  if (document.hidden) return;
+  installProgress.resume();
+  if (visited.configuration && !navigation.hides('configuration') && settingsPanel.state.entryLogin === false && !settingsPanel.state.pending) {
+    void settingsPanel.fetchWebProxyPort();
+  }
 }
 document.addEventListener("visibilitychange", resumeVisiblePage);
 window.addEventListener("pageshow", resumeVisiblePage);

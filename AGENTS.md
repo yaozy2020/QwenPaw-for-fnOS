@@ -1,126 +1,48 @@
-# AGENTS.md
+# QwenPaw for fnOS 开发指引
 
-## 项目概述
+`qwenpaw` 是轻量 FPK。外壳版本看 `manifest`，内核和 Python/Node 依赖按需安装。外壳升级保留内核版本钉；组件变化走原版本事务，受信的同锁补丁增量复用依赖。x86 最低 fnOS `1.2.1200`，ARM64 调试包最低 `1.2.1102`，沿用现有安装目录、共享根和 Gateway 前缀。
 
-QwenPaw for fnOS 是将 QwenPaw 部署到飞牛 NAS 的轻量外壳包。Rust 负责安装、升级、配置、进程监管和管理控制台；QwenPaw 内核及其 Python/Node 运行依赖按需安装。
+## 从任务入口查起
 
-生产 Web 主线为 `fnOS 统一网关 → Rust Gateway / Socket → QwenPaw Web`。生命周期回调是转发固定子命令的薄入口，生产 CGI 已退役。
+复用本轮工作树状态，首次进入或基线变化时查 `git status --short --branch`，保留已有改动。先定位用户操作和预期结果，只读对应章节与源码；跨层再查调用方和测试。
 
-外壳与内核版本双轨：外壳升级保留内核版本钉，不隐式升级或降级内核。环境缺损或适配补丁变化时，按原版本钉经既有事务恢复或更新。
-
-## 当前状态与阅读顺序
-
-- 用户已确认 **1.8.0 已上架**（2026-12-19 确认），1.7.0 已下架。1.7.0 更新日志汇总 1.6.8–1.7.0。1.6.0 为首个发布版本，1.6.5 已发布，1.6.8 更新已撤回，1.6.9 已合并。应用中心状态以实际送审和发布记录为准。
-- 开发版本以 `manifest` 为准；展示名称为 `QwenPaw`，应用标识为 `qwenpaw`，沿用安装目录、共享根和 Gateway 前缀。
-- 管理层工作前先读[当前交接](docs/session-handoff-2026-11-04.md)、[管理契约](docs/management-contract-inventory.md)和[架构与验证](docs/management-refactor-plan.md)，再核对当前源码与工作树。送审物料、摘要及验证范围集中记在交接文档，不在此追加候选流水账。
-- 用户可见文案只描述可核对的事实和操作后果。`adapted_versions` 标记返回列表中的随包适配版本；旧单版本字段仅作兼容。`recommended_version` 负责默认选择，预发布版不得因补丁匹配而推荐或预选。补丁匹配不代表认证或稳定性保证，不承诺镜像速度、安装耗时或数据恢复结果。
-
-## 协作与工作区边界
-
-- 先运行 `git status --short`，保留用户及前序会话的未提交修改，不用 reset、checkout 或 clean 覆盖。
-- 主会话编写代码和回归用例并执行核心测试。子代理仅在获得授权时用于探索、讨论、独立测试及复测，不代写或修改代码。
-- 不在工作区外创建目录。测试前确认临时目录、缓存、截图和构建输出位置；无法隔离的检查不运行，也不报告通过。
-- 上游内核按需手动适配。只有明确要求跟进时才准备目标版本。仓库无定时查新任务，也不自动建单或改写版本钉和载荷。外壳升级和日常 CI 只验证已有适配。上游 PR 与本地适配分开处理。
-- 正式基线读 [`patches/verified-version`](patches/verified-version)，额外兼容版本读 [`patches/retained-versions`](patches/retained-versions)。Beta 不随包适配、不推荐、不预选；手动选择走非随包路径。`python3 -B scripts/shipping_patch.py` 列出完整随包清单，历史目录不能作为出货依据。手动跟进参见[PR 8719 合入后的内核适配](docs/session-handoff-2026-11-04.md#pr-8719-合入后的内核适配)。
-- 不自动 commit、push、tag、发布或部署；不执行真实卸载、删除用户数据或修改真实 NAS 服务。
-
-## 项目专用 skill
-
-- [qwenpaw-cleanup-review](.agents/skills/qwenpaw-cleanup-review/SKILL.md) 用于代码清理、竞态审查、回归有效性、CI 和项目指引维护。按需查阅[模块地图](.agents/skills/qwenpaw-cleanup-review/references/module-map.md)和[验证参考](.agents/skills/qwenpaw-cleanup-review/references/validation.md)。只要求审查时不自动修改代码。
-- 客户端未注册名称时可直接读取该文件遵循流程；skill 不扩大用户授权范围，也不替代项目契约。
-
-## 工程边界
-
-- Rust 是唯一系统管理核心；TypeScript 用于前端、客户端协议及工程工具。不另建 Node 管理服务或第二套安装、配置、恢复实现；保持单 crate 与现有模块主线。
-- fnOS `cmd/*` 只定位原生程序、传递固定子命令并 `exec`。业务判断、配置写入、联网、安装编排和进程清扫统一进入 Rust。
-- upgrade/uninstall 只执行 cmd sibling `qwenpaw-supervisor`，接受 root 或当前回调用户属主；root 回调仍只接受 root 属主。不可用即失败关闭、退出 127，不恢复持久 helper、target fallback 或 CGI/action 回退。不能仅用 `-O` 排除合法 root 文件。只有升级向导 `upgrade_init` 保留既有的同目录优先、旧 target 兼容查找，两处均按同一属主规则核验。
-- 工程侧 Python/Shell 可保留，但不得进入生产管理业务链路。受管运行时只经 `RuntimeAdapter` 以固定 argv 调用 venv、pip、QwenPaw CLI 和限定探针，不把管理 JSON、联网或版本策略藏进 `python -c`。
-- HTTP 与私有控制通道共用传输无关的 `ManagementCore`；Gateway UDS、管理回环 HTTP、私有控制 UDS 的用途及身份边界分开。
-- 最低 `os_min_version=1.2.1200`；安装向导的可选工作目录使用该版本支持的 `type=file`、`directory=true` 控件。不得公开内部管理端口。
-- Web 基线为 Chrome/Edge 111、Firefox 114、Safari 16.4，与 Vite 8 Baseline 对齐；保留已知兼容问题的局部兜底，新增现代特性需评估关键流程降级，不维护旧设备专用包或通用 polyfill。
-
-## 目录与职责
-
-| 路径 | 职责 |
+| 任务 | 入口与依据 |
 |---|---|
-| `manifest` | FPK 版本和应用元数据来源 |
-| `cmd/`、`wizard/`、`config/` | 平台薄入口、向导、权限及资源声明 |
-| `supervisor/` | Rust 管理核心、生命周期、配置和安装事务 |
-| `supervisor/src/api/`、`install/` | 按职责拆分的 API 与安装编排，不合回单体文件 |
-| `app/ui/` | 两个桌面入口的 Gateway 配置与图标 |
-| `web/src/` | Vue 3 + TypeScript 源码，Vite 预编译自包含控制台 |
-| `patches/` | 分版本适配载荷、源码补丁、哈希锁及清单 |
-| `scripts/`、`tools/` | 回归、构建、版本同步、审计及打包工具 |
-| `docs/` | 当前契约、交接及注明范围的历史证据 |
+| 控制台、任务状态 | `web/src/`、`app/ui/` → [状态、导航和任务](docs/management-contract-inventory.md#管理台状态导航和任务) |
+| API、网关、登录 | `supervisor/src/api/`、`gateway/` → [管理核心](docs/management-contract-inventory.md#入口与管理核心)、[鉴权与独立反代](docs/management-contract-inventory.md#原生鉴权与独立反代) |
+| 设置、端口、安装、生命周期 | `cmd/`、`wizard/`、`config/` → `supervisor/src/`；[配置与安装](docs/management-contract-inventory.md#配置安装与适配载荷)、[事务与恢复](docs/management-refactor-plan.md#事务边界) |
+| 清理、竞态、CI、指引维护 | 工作区优先用 `fpk-cleanup-review`；独立仓用[专项入口](.agents/skills/qwenpaw-cleanup-review/SKILL.md)，二选一。查位置用[模块地图](.agents/skills/qwenpaw-cleanup-review/references/module-map.md)，查命令用[验证参考](.agents/skills/qwenpaw-cleanup-review/references/validation.md) |
+| 接续、送审、历史证据 | 按版本定位[交接](docs/session-handoff-2026-11-04.md)；发布以[发布记录](docs/session-handoff-2026-11-04.md#发布状态与日志规则)或用户确认为准。候选包、摘要、实测与待验只记交接 |
 
-`web/dist/`、`app/www/`、`app/bin/`、`build/`、`supervisor/target/`、`web/node_modules/` 为生成物，不手工编辑或混入提交。清理不得删除当前送审物料、源码测试或必需工具链。
+主会话编写代码与用例、执行核心测试。获授权的子代理只做探索、讨论、独立测试或复测。提交、推送、打标签、签名、发布和部署须明确授权。禁止真实卸载、删除用户数据或修改真实 NAS 服务。生成的 `web/dist/`、`app/www/`、`app/bin/`、`build/`、`supervisor/target/` 和依赖不手改、不提交；清理保留送审物料、测试和工具链。
 
-## 开发命令
+## 验证：先选场景，再补交付检查
 
-常用构建入口见 [README](README.md#开发与构建)。先按[验证参考](.agents/skills/qwenpaw-cleanup-review/references/validation.md)准备隔离环境，再从主仓根目录运行相应检查。依赖遵循锁文件。
+- 纯文档核对差异、链接、命令与清单。清单变化才用 `python3 -B scripts/gen-audit.py` 重生成 `AUDIT_REPORT.md` 并加 `--check` 复核。
+- 代码按[风险选测](docs/management-refactor-plan.md#按风险选择验证)，先复现再修复，用原入口验结果。只补缺失的行为断言。通过的综合检查已覆盖相同输入、环境和场景时复用。失败先核对前置条件、首个断言和实际值，再复跑原场景；不以重试、延时或跳过换通过。
+- Rust 至少跑对应 `cargo test --locked`（`supervisor/`），跨 target 或交付加严格 Clippy。Shell 跑语法检查和 `STRICT_CI=1 bash scripts/lint.sh`，保留收集失败后统一退出的语义。仓库检查 `bash scripts/preflight.sh` 已含版本一致性，lint 与审计报告另验。
+- Web 用 `web/test/` 对应用例；浏览器用 `STRICT_CI=1` 和隔离的 `QWENPAW_UI_ARTIFACT_DIR`。`test:e2e` 与 `test:e2e:gateway` 选一，WebKit 另验。只允许预期切页取消那条已建立的 SSE。以 root 运行 Gateway 夹具时，隔离环境须同时映射 UID/GID 0 和 1000；安装用例按实际运行时空间预检准备临时卷。
+- x86 调试包用 `FPK_MODE=debug bash build.sh`，ARM64 仅用 `FPK_PLATFORM=arm FPK_MODE=debug bash build.sh`，均执行 preflight 和包审计。ARM64 仅在暂存目录生成清单与依赖锁，复审时同样指定 `FPK_PLATFORM=arm`。x86 脚本默认签名，仅授权后按[本机签名](README.md#本机签名)执行，调试包和签名包分放。`developer.key` 仅留作者本机受控位置，禁止入库、上传、入包或出现在日志、截图和聊天中；泄露须注销重签。
+- 合并前 [CI](.github/workflows/ci.yml) 的 `validate`、`web`、`gateway`、`rust`、`runtime` 分别阻断失败；`gateway` 分别运行严格 Chromium、WebKit。全部通过才由 `candidate` 同批构建、审计、比较并分架构上传无签名包及验收材料（14 天）。本地用 `bash .github/candidate.sh qwenpaw <新目录>`，按 README 用 `.github/fnos_candidate.py gate` 分架构检查缺项。正式包须本机签名、审计、验签和对应真机验收。报告区分通过、失败、条件跳过与未运行。
 
-- 仓库检查用 `bash scripts/preflight.sh`、`STRICT_CI=1 bash scripts/lint.sh` 和 `python3 -B scripts/gen-audit.py --check`。preflight 已含版本一致性检查。
-- 浏览器行为测试用 `STRICT_CI=1` 并设置工作区内的 `QWENPAW_UI_ARTIFACT_DIR`。`test:e2e` 和 `test:e2e:gateway` 是同一入口，WebKit 单独验证。
-- 管理 API 使用普通 release，SIGKILL 恢复使用独立 test-hooks 监督者与普通测试运行时。二者均需隔离目录和进程。SIGKILL 不等于断电验证。
-- 日常打包显式使用 `FPK_MODE=debug bash build.sh`。脚本默认走签名模式，仅在明确要求签名时按[本机签名](README.md#本机签名)执行，分开存放调试包和签名包。
+**测试隔离**：按验证参考在工作区内准备临时目录、缓存和输出，依赖按锁文件安装。显式设置 `TRIM_*`、`wizard_*`，不继承宿主状态。涉及信号或身份须隔离进程、挂载与网络；用工作目录、测试控制目录及进程身份认领实例，发信号前登记核验，替身自持健康端点，清理后无关哨兵存活。管理 API 用普通 release；SIGKILL 用独立 test-hooks 监督者和普通测试运行时，记录来源与摘要，断电另验。无法隔离则停下说明；前置失败、端口不可用、就绪超时、未触发注入点均判失败。
 
-## 跨层变更与验证
+- 成品静态切换与回退用 `python3 -B scripts/test-builtin-console.py <FPK> <包SHA256>`；仅跨架构切换可加 `--runner <qemu-aarch64-static绝对路径>`。另在目标架构 Linux 内用 `--migration` 跑成品升级回调与重复迁移。两种模式均由隔离 PID 1 驱动直启非 root 子进程，使用 `supervisor/target/release/qwenpaw-test-runtime` 健康替身（与运行脚本的系统同架构）。完整内核登录和两入口离线验收另跑。
 
-- 按可独立验证的行为拆分改动，明确受影响行为与不变量，再选已有用例；有相关覆盖缺口才新增。测试结果须验证对外行为，不只检查 import、名称、文件形状或固定成功替身。
-- 不因重构机械扩大测试；纯文档改动检查内容、引用和清单一致性即可。代码变更先跑受影响用例；合并前完整 CI 与交付门禁按改动和发布范围执行，局部通过不代替包级或平台验证。
-- Rust 变更至少运行对应 `cargo test --locked`，涉及全部 target 或交付时运行严格 Clippy。Shell 变更运行语法与综合 lint；保留门禁脚本收集失败后统一退出的模式，不盲目加 `set -e`。
-- `/status` 首帧不等版本探测；安装或恢复后须在明确时限内确认实际版本，不能只检查 HTTP 成功。浏览器只允许同一条已建立 SSE 因预期切页取消，不按 URL 批量忽略新请求失败。
-- 测试从隔离环境启动，按场景显式设置 `TRIM_*` 和 `wizard_*`，不得继承宿主的升级状态、目录或向导值。核验受管内核归属时使用工作目录、测试控制目录及进程身份，不依赖飞牛回调变量。
-- 平台前置失败、端口不可用、就绪超时及未触发注入点均使测试失败。记录二进制来源与摘要；目录隔离不等于 `/proc` 隔离。发信号前登记核验目标身份，健康端点由替身自身持有，清理后无关哨兵仍存活。
-- 先查失败任务的首个断言、期望与实际值；修复后先复跑原失败用例，不靠自动重试、随意延时或跳过换取通过。区分通过、失败、未运行和条件跳过。
-- [CI](.github/workflows/ci.yml) 的 `validate`、`web`、`gateway`、`rust`、`runtime` 独立报告。全部通过后 `candidate` 才构建、审计和上传无签名 FPK，保留 14 天。CI 不签名、不发布。保留各项的失败阻断和独立反馈，不为节约运行时间跳过行为检查。
-- 正式包在作者本机签名，经审计、验签及对应真机验收后提交开发者中心。`developer.key` 不进入仓库、GitHub Secrets、Actions、Issue、聊天、截图或 FPK；泄露须注销重签。证书可公开。
+## 必守契约
 
-## 版本与更新日志
+- Rust 单 crate 是唯一管理核心。`cmd/*` 只定位原生程序、传固定子命令并 `exec`。不恢复 CGI、持久 helper 或并行管理服务。运行时仅经 `RuntimeAdapter` 以固定 argv 调用；不拼 Shell，不把管理逻辑放进 `python -c`。HTTP 与控制通道共用 `ManagementCore`，网关 UDS、管理回环、私有控制 UDS 分开鉴权。
+- `serve` 在读配置、写盘前拒绝 root。升级/卸载仅执行 `cmd` 同目录监督者，限 root 或当前回调用户属主，root 回调只接受 root；失败退出 127。仅 `upgrade_init` 可按同一属主规则兼容旧 target。删除限已核验的 `TRIM_*` 应用根，禁止全卷删除或递归改用户 ACL。敏感及事务文件最小权限、原子写入。
+- 生命周期、安装、配置与版本钉变更互斥，冲突 409；固定锁序、有界等待、锁 FD 不继承。关闭时拒绝新启动，等待事务收尾。发信号核验 PID、starttime、程序身份，停止覆盖进程组及后代。管理页安装按确认时的 `seq + instance` 在操作锁内校验基准，写前保存预期序号、实例和 `request_id`。响应丢失仅核对原请求，匹配后才读日志；平台控制通道同样只查不重提。
+- 安装先将渠道解析为精确版本，重试复用 `resolved_version`。核验随包补丁、平台锁、Python 并准备独立 staging venv 后再停服。事务 v2 分开保存原环境、原运行状态和目标运行意图。仅私有平台回调可传 `platform_start`，区分临时禁启与原本停机。所有安装核验实装版本和已绑定入口能力；首装、运行中更新和平台要求启动时须在同一截止时间内确认实际版本和默认 Agent 已激活；停机更新离线核验，首启补验。随包三版通过只读探测返回 `fnos_core_ready`，旧协议检查 `/api/healthz` 的 `status` 和 `agents_loaded`；可选 SDK 文件状态独立报告。安装按 CPU、cgroup、内存、swap、磁盘余量限制并发和阶段时间，记录树 RSS 峰值，超时走失败回滚并保留恢复时间。未提交先停新实例、恢复环境和版本钉、按意图恢复服务；已提交补钉并完成清理。取消和关闭持久化停机意图，恢复失败保留证据并阻断启动与变更。配置统一走事务，查询只读。环境回滚不回滚业务数据，完整删除不可逆。
+- 管理端口仅回环，默认动态，显式固定冲突失败；内核分开保存偏好、显式来源和实际端口，占用时明示回退，升级保留显式偏好与日志级别。修改时必查上表端口契约（含遗留 18091、升级回调、`/port/check`）。`/status` 不暴露管理端口，首帧不等版本探测；安装或恢复后限时核对实际版本。
+- 管理写操作校验管理员、CSRF、方法和来源，未知路由 404。独立反代仅用原生鉴权，外层 HTTPS 回源独立 HTTP 端口；首次注册密钥仅由管理员网关一次性注入。仅管理员网关同源注册或登录成功后，经内核私有通道核验本次原生会话归属，持操作锁自动绑定，保留已有绑定。公网配置及每次转发实时要求已启用鉴权且完成注册，未知拒绝。Console 静态白名单仅 GET/HEAD，Python 与 Rust 一致。普通 API 禁查询 Token；预览 Cookie 限路径、HttpOnly、SameSite=Strict。fnOS 退出后旧会话仍可能有效。
+- 新密码参数化 scrypt，旧 SHA-256 验证成功才迁移；恢复轮换签名密钥、保留账号。只信已核验私有通道的受管 IP，保留 IP 限速与账号有界退避。新源和安装仅 HTTPS。Release/FPK 用白名单 staging，拒绝陈旧二进制、test-hooks 与测试 peer override，核对执行位。
 
-- 修改版本以 `manifest` 为起点，使用 `scripts/sync-version.py` 同步并 `--check`。文件清单变化时生成 `AUDIT_REPORT.md` 并核对。
-- **按实际发布批次写日志**：多个未发布版本合并发布时，只累计这批未发布变更；单版本发布只写本版，不重复已发布历史。适用于 manifest changelog、安装包说明及对外版本说明。发布状态以实际记录或用户确认为准，构建、签名、测试或送审不等于发布。
-- 每个新功能递增基础版本最后一段，其修复/测试从 `-1` 顺延；阶段性更新递增中间段并归零末段。不无意义增加修复号，不把多个无关功能塞进一版。历史版本不回改。
-- 正式 tag、manifest、README 版本及 FPK 文件名使用一致的 `x.y.z`；`-N` 仅用于预发布/测试包。Cargo 可保留独立 SemVer 预发布后缀，由版本脚本校验主干及锁文件。
+## 适配与版本
 
-## 必须保持的运行时不变量
-
-### 事务与恢复
-
-- 内核安装在独立 staging venv 完成健康、精确版本和持久化提交决定；版本钉与提交状态一致。
-- 未提交失败先停新实例，再恢复环境与版本钉，最后恢复旧服务；已提交事务完成新环境收尾。安全收尾前不释放互斥，恢复失败保留证据并阻断启动和变更。
-- 端口、日志级别、镜像及桌面入口变更走统一事务；状态查询不得写配置。程序环境回滚不等于用户数据回滚，完整删除不可回滚，不改变上游数据格式。
-
-### 进程与并发
-
-- 启停、重启、安装、卸载、配置和版本钉修改互斥，冲突如实返回 409。停止覆盖进程组及后代，监督者关闭期间禁止新启动并等待在途事务安全收尾。
-- 发信号前核验 PID、starttime 和身份；锁 FD 不泄漏给子进程，保持固定锁顺序及有界等待。
-- 安装归属由受理序号与监督者实例共同确认；响应丢失不猜成功、不重复提交。合法 `seq + instance` 可恢复轮询。
-
-### 鉴权与平台安全
-
-- 独立 Web 端口只提供 HTTP，内网直连使用实际反代端口；HTTPS 由用户在外层反向代理配置 TLS 证书，以 HTTP 回源到独立反代，不能改指内核或管理端口。
-- 独立反代只用原生鉴权，不读写旧反代密码文件、不接受旧会话、不授予桌面绑定身份。首次注册仅由 fnOS 管理员网关注入 supervisor 持有的 0600 一次性密钥；独立 TCP 和普通回环不能抢注。
-- 公网配置及每次转发实时要求上游鉴权启用且已注册；未初始化、关闭或未知均失败关闭，不用展示缓存放行。回环反代和 fnOS 管理入口不经过该公网门禁。
-- Console 页面与随包图片仅按明确路径允许 GET/HEAD；业务 API、未知路径及写请求仍鉴权。Python 载荷与 Rust 预检规则必须一致。
-- 新密码采用参数化 scrypt；旧 SHA-256 仅在验证成功后迁移。密码恢复支持已知记录格式且轮换原生签名密钥，不清空账号。
-- 登录 IP 信任只限已核验私有通道中的受管 scope，不全局信任 X-Forwarded-For。保留 IP 限速与账号有界退避，不因同名失败长期锁死正确密码。
-- 普通 HTTP API 不接受查询 Token；预览仅用限定路径的 HttpOnly、SameSite=Strict Cookie。SSE 与 WebSocket 升级保留兼容例外，不表示外壳支持 WebSocket 代理。
-- 管理写操作保留管理员、CSRF、方法和来源检查，未知路由 404；上游代理按自身契约处理授权，不套用管理 CSRF。
-- 输入不拼接 Shell；外部命令使用固定 argv。新源配置及安装仅用 HTTPS；旧 HTTP 记录仅可读/查询，安装前迁移。
-- 随包 2.3.1.post1/2.3.1/2.3.0.post1 安装校验各自补丁清单、bootstrap 与完整依赖锁，精确版本及制品哈希必须匹配，缺失不降级。其他版本（含不再随包适配的 2.3.1b2、2.3.1b3 等 beta）只锁引导安装器，不宣称依赖全锁。uv 使用复制模式与新受管缓存，保留旧缓存；未知补丁内容拒绝覆盖。
-- 管理端口与内核端口分离：`SUPERVISOR_PORT` 未设置、为空或为 `0` 时内部管理直接绑定动态回环 `127.0.0.1:0`（不回读落盘端口作为绑定目标）；为合法 `1024–65535` 时严格固定绑定，占用失败不退避并明确报出端口与占用原因；其他非空非法值在启动时写明非法值与合法范围并以退出码 2 失败关闭。启动持实例锁后先删除旧 `var/supervisor-port` 避免窗口误读上一实例端口，绑定后先原子写 0600 `var/supervisor-port`（实际管理端口 M）再开放自启动、Gateway UDS、私有控制 UDS 与 HTTP；`core.supervisor_port`、`current_listen_port`、健康检查、就绪探测与 `doctor --json` 的 `manager.port`（未就绪为 `null`）均使用实际 M，端口为 0 时就绪探测直接判未就绪，浏览器 `/status` 不公开管理端口。内核回环用户偏好存 `var/service_port`（`0` 自动或 1024–65535 固定），显式来源标记存 `var/service_port_mode`（`fixed:X`/`auto:0` 与数值匹配才构成证明，两文件同属设置事务 journal）；`TRIM_SERVICE_PORT` 不作为内核端口来源也不进入管理子进程环境保留白名单，`config_init` 只输出 `wizard_port` 与 `wizard_log_level`、不回灌 `service_port`。无 `fixed:18091` 证明的遗留偏好 `18091` 自动迁移为偏好 `0`；显式 `fixed` 偏好（含显式 18091 与固定 X）及当前日志级别在外壳升级和重启时保留：升级向导无端口/日志级别字段，平台向 `UPGRADE` 回调注入的持久化 `wizard_port`/`wizard_log_level`（含非空 `"0"` 与安装向导旧值）不作为升级输入，`install_callback` 在 `UPGRADE` 下提交空设置补丁（保持管理进程启动与交接流程）且不覆盖端口偏好与日志级别；非升级安装/重装向导的显式端口与日志级别仍正常应用。`kernel.spawn` 只把实际运行端口 P 写入 0600 `var/kernel_port_actual` 并更新内存端口、绝不覆盖偏好文件；固定偏好被占用时自动回退到空闲 P 并在 `qwenpaw.log`、`supervisor.log` 与设置响应 message 明示原端口与回退端口 P，其余读取方（`/status` `port`、反代上游、健康检查、HTTP/UDS settings 响应）均使用实际运行端口 P。端口范围、管理端口冲突、内核端口冲突由共享纯校验拆为 `invalid_port_range`、`supervisor_port_in_use`、`kernel_port_in_use` 与全角中文文案；只读 `GET /port/check` 供前端确认框前预检（不写盘、不拿写锁、需 token），不在 `/status` 暴露管理端口。可识别旧监督者不得当外部冲突绕开，只收尾唯一且身份一致的实例。
-- 删除限制于校验后的 `TRIM_*` 应用根，禁止 `/vol*` 全局删除或递归改变用户 ACL。敏感和事务文件保持最小权限及原子写。
-- 常驻 `serve` 在读配置或写盘前拒绝 euid 0；平台须按 package 用户契约启动，不以主动降权替代身份验证。
-- Release/FPK 排除 test-hooks 与测试 peer override；故障注入只在测试构建，包审计拒绝相应标记。打包使用白名单 staging，不复用构建失败后的陈旧程序；生命周期入口及工具执行位属于发布契约。
-
-## 文档与交付
-
-- [README](README.md)：用户功能、安装升级及当前版本说明。
-- [管理契约](docs/management-contract-inventory.md)：现行接口、鉴权和客户端行为。
-- [架构与验证](docs/management-refactor-plan.md)：模块边界、事务矩阵及分层验证。
-- [当前交接](docs/session-handoff-2026-11-04.md)：发布状态、送审物料、验证证据和待验项。
-- [Gateway 迁移记录](docs/unified-gateway-migration-plan.md)、[平台证据](docs/platform-validation-2026-11-03.md)、[首发记录](docs/store-submission-1.6.0.md)：按各自历史版本范围引用。
-- `docs/backend-design.md` 为历史提案，不作为当前实现依据。
-
-交付只报告实际检查及其环境、物料和限制。历史结果、源码通过或已送审不能代替当前 FPK 的真机证据。fnOS logout 后旧会话仍有效是用户接受的已知平台问题，不宣称已撤销或已修复。
+- 平台、交付工具锁定本仓 `scripts/fnos_platform.py`、`supervisor/src/target_profile.rs`、`scripts/fnos-platform.lock` 与 `scripts/fnos_{profile,receipt}.py`。两种构建均内置 `fnos-inventory.json` 并输出 `.fpk.receipt.json`，离线复核执行 `python3 -B scripts/fnos_receipt.py verify <包> <可信回执SHA256>`。运行时用 `RuntimeResolver` 每次按注册目标和各卷套件生成计划，安装、重启和配置切换先核验解释器、架构及动态库。手动环境检测在 4 秒总预算内将 `pip` 与其余工具分开探测，最多同时运行两条版本命令；回归要覆盖低速 `pip`、超时回收与固定返回顺序。
+- `python3 -B scripts/target_locks.py` 离线核查三版双架构摘要和 CPython 3.12 文件；`--wheelhouse <目录> --download` 下载并核验，`scripts/test-target-locks.py <目录> --platform x86|arm` 需对应平台的 Python 3.12。仅更新审核来源时用 `--refresh <新元数据目录>` 并复核 `cp312-sources.json`。两项源码包用 bootstrap 锁定构建工具。`python3 -B scripts/shipping_patch.py` 从 `patches/verified-version` 与 `patches/retained-versions` 列出随包版本，逐版核对清单、引导、完整依赖锁、精确版本和哈希，缺失拒绝。其他版本仅锁引导；uv 复制模式使用新受管缓存并保留旧缓存。`venv/.qwenpaw-components.json` 对依赖、后端、入口、官方 Console 与内置前端分别记录指纹；环境回执的文件表只约束受管运行时，兼容旧表含 `console/` 的环境。复用前核验实装和双锁，后端更新用独立副本整组提交。升级回调对已运行内核立即首探；健康检查核验存储对象指纹，不展开成对的 gzip。安装停服前完整验证，单事务按压缩摘要复用匿名文件内的解压结果；复用时核对内容，写入前核对源身份，损坏或替换即拒绝。三个随包版本的官方页从锁定提交重放源码补丁构建；禁止页面自动查询 PyPI 或拉取外部默认图标，更新入口、资源哈希、预压缩和历史清单后运行 `python3 -B scripts/test-shipping-console.py`。官方页按版本与内容摘要独立发布至 `var/official-console/`，启动时按实装入口协议复核候选和历史目录，纯静态更新不切 venv、不写版本钉、不调用 pip/uv。未知补丁拒绝覆盖。仅明确要求时[手动跟进上游](docs/session-handoff-2026-11-04.md#pr-8719-合入后的内核适配)，与上游 PR 分开处理。
+- 可选 dsh-web 由独立仓构建。`vendor/dsh-web/` 固定构建中间件、回执和审核清单；换版复核源快照、依赖许可及兼容范围，再更新 `scripts/shipping_console.py` 的审核摘要。两架构只分发相同的只读静态资源、清单与许可。`/console-addon` 仅管理员按 `revision` 保存选择，下次内核启动生效。选择与启动校验真实注册、实装版本、入口协议和资源摘要，失败回退官方。旧包只作迁移比对，禁止运行时上传或随包复制私有仓及凭据。
+- 文案只写可核实行为与后果。`adapted_versions` 仅标注随包适配，`recommended_version` 决定默认选择。Beta 不随包、不推荐、不预选。Web 基线 Chrome/Edge 111、Firefox 114、Safari 16.4；保留局部兼容。工作目录向导用 `type=file`、`directory=true`。
+- 新功能递增基础版本末段，修复/测试用 `-1` 起的序号，阶段更新递增中段并归零末段。正式 tag、manifest、README、FPK 统一 `x.y.z`，Cargo 允许独立预发布后缀。改 `manifest` 后用 `python3 -B scripts/sync-version.py` 同步并校验。按实际发布批次累计未发布变化，不回改历史。

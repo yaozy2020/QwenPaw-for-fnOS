@@ -1,7 +1,7 @@
-use super::{truncate_utf8, uv_args, uv_bootstrap_args, InstallChannel, InstallState, Phase};
+use super::{truncate_utf8, uv_args, uv_bootstrap_args, InstallState, Phase};
 use std::{
     io::{self, Read, Write},
-    os::fd::AsRawFd,
+    os::fd::{AsRawFd, FromRawFd, OwnedFd},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
@@ -26,14 +26,35 @@ impl PipSpawner for RealSpawner {
 const LOG_LINE_CAP: usize = 4096;
 const LOG_TOTAL_CAP: u64 = 1024 * 1024;
 const NO_OUTPUT_TIMEOUT: Duration = Duration::from_secs(15 * 60);
-const TOTAL_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
-fn uv_install_args(channel: &InstallChannel, requirements: Option<&Path>) -> Vec<String> {
-    let mut args = uv_args(channel);
+fn installer_exit_fd(child: &Child) -> Option<OwnedFd> {
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, child.id(), 0) as i32 };
+    (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+fn wait_for_installer(fd: Option<&OwnedFd>, interval: Duration) {
+    let started = Instant::now();
+    if let Some(fd) = fd {
+        let mut event = libc::pollfd {
+            fd: fd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ready = unsafe { libc::poll(&mut event, 1, interval.as_millis() as i32) };
+        if ready == 0 || (ready > 0 && event.revents & (libc::POLLIN | libc::POLLHUP) != 0) {
+            return;
+        }
+    }
+    std::thread::sleep(interval.saturating_sub(started.elapsed()));
+}
+
+fn uv_install_args(version: &str, requirements: Option<&Path>) -> Vec<String> {
+    let mut args = uv_args(version);
     if let Some(path) = requirements {
         args.pop();
         args.extend([
             "--require-hashes".into(),
+            "--no-build-isolation".into(),
             "--requirement".into(),
             path.to_string_lossy().into_owned(),
         ]);
@@ -188,7 +209,7 @@ impl InstallState {
         mirror: &str,
         pip_log: &str,
     ) -> Result<(), String> {
-        use std::os::unix::fs::DirBuilderExt;
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
         let scratch = python
             .parent()
             .and_then(Path::parent)
@@ -197,10 +218,21 @@ impl InstallState {
         std::fs::DirBuilder::new()
             .mode(0o700)
             .create(&scratch)
-            .map_err(|e| format!("创建安装临时目录失败: {e}"))?;
+            .and_then(|()| {
+                std::fs::set_permissions(&scratch, std::fs::Permissions::from_mode(0o700))
+            })
+            .map_err(|e| format!("创建私有安装临时目录失败: {e}"))?;
         let result = [InstallerTool::PipBootstrap(external_pip), InstallerTool::Uv]
             .into_iter()
-            .try_for_each(|tool| self.run_installer(python, plan, mirror, pip_log, tool, &scratch));
+            .try_for_each(|tool| {
+                let stage = match tool {
+                    InstallerTool::PipBootstrap(_) => "pip",
+                    InstallerTool::Uv => "uv",
+                };
+                self.timed(stage, || {
+                    self.run_installer(python, plan, mirror, pip_log, tool, &scratch)
+                })
+            });
         let cleanup =
             std::fs::remove_dir_all(&scratch).map_err(|e| format!("清理安装临时目录失败: {e}"));
         result.and(cleanup)
@@ -220,6 +252,7 @@ impl InstallState {
         use std::os::unix::process::CommandExt;
         let check_space = || crate::storage::check_space(python, Path::new(pip_log), 512);
         check_space()?;
+        super::budget::memory_guard()?;
         let var = Path::new(pip_log)
             .parent()
             .ok_or("安装日志路径缺少父目录")?;
@@ -232,6 +265,9 @@ impl InstallState {
             .map_err(|error| format!("选择安装缓存目录失败: {error}"))?;
         std::fs::create_dir_all(&cache_dir)
             .map_err(|error| format!("创建安装缓存目录失败: {error}"))?;
+        if let Some(patch) = &plan.patch {
+            patch.recheck_inputs()?;
+        }
         let mut cmd = match tool {
             InstallerTool::PipBootstrap(external) => {
                 let requirements = plan.bootstrap_lock()?;
@@ -258,20 +294,24 @@ impl InstallState {
                     .join("uv");
                 let requirements = plan.requirements_lock()?;
                 let mut cmd = crate::child_process::runtime(&uv);
-                cmd.args(uv_install_args(plan.channel, requirements.as_deref()))
+                cmd.args(uv_install_args(plan.version, requirements.as_deref()))
                     .arg("--python")
                     .arg(python)
                     // Patch files must never share an inode with the installer cache.
                     .env("UV_LINK_MODE", "copy")
                     .env("UV_DEFAULT_INDEX", mirror);
-                if std::env::var_os("UV_CONCURRENT_DOWNLOADS").is_none()
-                    && std::thread::available_parallelism().is_ok_and(|n| n.get() <= 2)
-                {
-                    cmd.env("UV_CONCURRENT_DOWNLOADS", "4");
-                }
                 cmd
             }
         };
+        let budget = match self.budget() {
+            Some(budget) => budget,
+            None => super::budget::Budget::detect(Instant::now(), python, Path::new(pip_log))?,
+        };
+        budget.configure(&mut cmd);
+        let deadline = budget.installer_deadline(Instant::now(), !append_log);
+        if Instant::now() >= deadline {
+            return Err("安装超时 (budget_exhausted)，已预留启动和恢复时间".into());
+        }
         cmd.env("TMPDIR", scratch);
         cmd.env(
             match tool {
@@ -383,6 +423,7 @@ impl InstallState {
         let mut wait_err = None;
         let mut timeout_reason = String::new();
         let mut cache_checked = Instant::now();
+        let exit_fd = installer_exit_fd(&child);
         loop {
             match child.try_wait() {
                 Ok(Some(status)) => {
@@ -398,7 +439,7 @@ impl InstallState {
             if self.cancelled() {
                 break;
             }
-            if let Err(error) = check_space() {
+            if let Err(error) = check_space().and_then(|_| super::budget::memory_guard()) {
                 timeout_reason = error;
                 break;
             }
@@ -419,14 +460,19 @@ impl InstallState {
                 );
                 break;
             }
-            if elapsed > TOTAL_TIMEOUT {
+            if Instant::now() >= deadline {
                 timeout_reason = format!(
-                    "安装超时: 总时长超过 {} 分钟,已终止",
-                    TOTAL_TIMEOUT.as_secs() / 60
+                    "安装超时 (budget_exhausted): {} 已达到阶段截止时间",
+                    if append_log { "uv" } else { "pip" }
                 );
                 break;
             }
-            std::thread::sleep(Duration::from_millis(500));
+            wait_for_installer(
+                exit_fd.as_ref(),
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(500)),
+            );
         }
         let cleanup = terminate_process_group(&mut child, self.registered_identity(pid));
         reader_stop.store(true, Ordering::Release);
@@ -464,7 +510,7 @@ impl InstallState {
 #[cfg(test)]
 mod reader_tests {
     use super::*;
-    use std::{fs::File, os::fd::FromRawFd, sync::mpsc};
+    use std::{fs::File, sync::mpsc};
 
     #[test]
     fn reader_stops_while_a_writer_keeps_the_pipe_open() {
@@ -562,19 +608,20 @@ mod lock_tests {
     fn hash_locked_uv_install_uses_only_the_validated_requirements_file() {
         let lock = Path::new("/app/patches/requirements.lock");
         assert_eq!(
-            uv_install_args(&InstallChannel::Exact("2.3.0.post1".into()), Some(lock)),
+            uv_install_args("2.3.0.post1", Some(lock)),
             vec![
                 "pip",
                 "install",
                 "--upgrade",
                 "--require-hashes",
+                "--no-build-isolation",
                 "--requirement",
                 "/app/patches/requirements.lock",
             ]
         );
         assert_eq!(
-            uv_install_args(&InstallChannel::Latest, None),
-            vec!["pip", "install", "--upgrade", "qwenpaw"]
+            uv_install_args("2.4.0b2", None),
+            vec!["pip", "install", "--upgrade", "qwenpaw==2.4.0b2"]
         );
     }
 }

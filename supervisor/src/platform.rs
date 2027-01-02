@@ -151,10 +151,10 @@ fn install_callback(cfg: &Config, existing: bool) -> Result<(), String> {
     let upgrading = env::var("TRIM_APP_STATUS").is_ok_and(|status| status == "UPGRADE");
     if upgrading {
         let pin = read_pin_state(&cfg.var_dir)?;
-        if matches!(&pin, PinState::Exact(version) if crate::version::has_bundled_patch(version))
+        if matches!(&pin, PinState::Exact(version) if platform_handoff() || crate::version::has_bundled_patch(version))
             || upgrade_patch_pending(cfg, &pin)?
         {
-            log_message(cfg, "已识别适配内核，延至升级回调检查并启动", false);
+            log_message(cfg, "已识别内核版本钉，延至升级回调检查并启动", false);
             return Ok(());
         }
     }
@@ -225,9 +225,15 @@ fn upgrade_callback(cfg: &Config) -> Result<(), String> {
         let socket = control::socket_path(&cfg.var_dir);
         let health = control::upgrade_health(&socket)?;
         let runtime = &health["runtime"];
+        if runtime["installed"] == true && runtime["running"] == false {
+            let mut stopped = cfg.clone();
+            stopped.auto_start = false;
+            run_runtime_install_flow(&stopped, Lifecycle::Upgrade, upgrade_mirror.as_deref())?;
+            return commit_upgrade_mirror(cfg, upgrade_mirror.as_deref());
+        }
         if runtime["running"] == true && runtime["initialized"] == true {
             let pin = read_pin_state(&cfg.var_dir)?;
-            if matches!(pin, PinState::Exact(_)) && !upgrade_patch_pending(cfg, &pin)? {
+            if matches!(pin, PinState::Exact(_)) && !upgrade_pending(cfg, &pin, true)? {
                 control::ensure_initialized(&socket)?;
                 verify_upgraded_kernel(cfg, &socket, &health)?;
                 return commit_upgrade_mirror(cfg, upgrade_mirror.as_deref());
@@ -289,14 +295,29 @@ fn upgrade_callback(cfg: &Config) -> Result<(), String> {
 }
 
 fn upgrade_patch_pending(cfg: &Config, pin: &PinState) -> Result<bool, String> {
+    upgrade_pending(cfg, pin, false)
+}
+
+fn upgrade_pending(cfg: &Config, pin: &PinState, include_console: bool) -> Result<bool, String> {
     let PinState::Exact(version) = pin else {
         return Ok(false);
     };
     let channel = crate::install::InstallChannel::Exact(version.clone());
-    match crate::install::base_path_patch::for_channel(&channel)? {
-        Some(patch) => patch.needs_apply(Path::new(&cfg.kernel_venv)),
-        None => Ok(false),
+    let venv = Path::new(&cfg.kernel_venv);
+    let record = Path::new(&cfg.var_dir).join(crate::entry_login::RECORD);
+    let patch = crate::install::base_path_patch::for_channel(&channel)?;
+    if let Some(patch) = patch {
+        if patch.needs_apply(venv)? {
+            crate::install::base_path_patch::check_entry(Some(&patch), &record)?;
+            return Ok(true);
+        }
+        if include_console && patch.console_pending(Path::new(&cfg.var_dir), venv) {
+            crate::entry_login::check_required(&record, venv)?;
+            return Ok(true);
+        }
     }
+    crate::entry_login::check_required(&record, venv)?;
+    Ok(false)
 }
 
 fn run_runtime_install_flow(
@@ -320,7 +341,12 @@ fn run_runtime_install_flow(
             let PinState::Exact(expected) = &pin else {
                 return Err("无法核对已安装内核的版本钉，请在控制台确认内核版本".into());
             };
-            if health["runtime"]["version"].as_str() != Some(expected.as_str()) {
+            if health["runtime"]["version"]
+                .as_str()
+                .and_then(crate::version::exact_version)
+                .as_ref()
+                != Some(expected)
+            {
                 return Err("运行环境版本与版本钉不一致，已暂停自动重装".into());
             }
             if upgrade_patch_pending(cfg, &pin)? {
@@ -380,7 +406,7 @@ fn run_runtime_install_flow(
                 format!("运行环境缺损，按精确版本钉 {version} 恢复")
             };
             log_message(cfg, &message, false);
-            control::install_and_wait(&socket, &version, &mirror)
+            control::install_and_wait(&socket, &version, &mirror, cfg.auto_start)
         }
     }
 }
@@ -415,7 +441,7 @@ fn verify_upgraded_kernel(
         .filter(|s| !s.is_empty())
         .ok_or("无法确认升级后的内核版本")?;
     if let PinState::Exact(pin) = read_pin_state(&cfg.var_dir)? {
-        if pin != expected {
+        if crate::version::exact_version(expected).as_ref() != Some(&pin) {
             return Err("运行环境版本与版本钉不一致，已暂停自动重装".into());
         }
     }
@@ -425,7 +451,7 @@ fn verify_upgraded_kernel(
         Instant::now() + crate::kernel::READY_TIMEOUT,
         crate::runtime::web_base_path(Path::new(&cfg.kernel_venv)),
     )
-    .map_err(|error| format!("升级后内核版本检查未通过: {error}"))?;
+    .map_err(|error| format!("升级后内核版本检查未通过或默认 Agent 未就绪: {error}"))?;
     let final_health = control::upgrade_health(socket)?;
     let current = &final_health["runtime"];
     if current["running"] != true
@@ -516,10 +542,7 @@ fn running_version(response: &serde_json::Value) -> Option<String> {
     }
     let payload = serde_json::from_slice::<serde_json::Value>(&body).ok()?;
     let version = payload.get("version")?.as_str()?;
-    match crate::install::InstallChannel::parse(version)? {
-        crate::install::InstallChannel::Exact(value) if value == version => Some(value),
-        _ => None,
-    }
+    crate::version::exact_version(version)
 }
 
 fn runtime_plan(installed: bool, active_venv: bool, pin: PinState) -> Result<RuntimePlan, String> {
@@ -533,6 +556,13 @@ fn runtime_plan(installed: bool, active_venv: bool, pin: PinState) -> Result<Run
             Err("运行环境缺损且没有合法精确版本钉，拒绝重装或升级内核".into())
         }
         PinState::Missing => Ok(RuntimePlan::FirstInstall),
+    }
+}
+
+pub(crate) fn pinned_kernel_version(var_dir: &str) -> Option<String> {
+    match read_pin_state(var_dir).ok()? {
+        PinState::Exact(version) => Some(version),
+        PinState::Missing | PinState::Invalid(_) => None,
     }
 }
 
@@ -812,6 +842,8 @@ fn secure_upgrade_permissions(
         "service_port_mode",
         "kernel_port_actual",
         "qwenpaw-version",
+        "console-addon.json",
+        "console-preference.json",
         "supervisor.lock",
         ".qwenpaw-lifecycle.lock",
         "supervisor-control.sock",
@@ -957,6 +989,8 @@ fn is_private_var_file(name: &str) -> bool {
         || name == "service_port_mode"
         || name == "kernel_port_actual"
         || name == "qwenpaw-version"
+        || name == "console-addon.json"
+        || name == "console-preference.json"
         || name == "supervisor-control.sock"
         || name.ends_with(".lock")
         || name.ends_with(".sock")
@@ -1355,6 +1389,8 @@ mod tests {
             var.join("service_port_mode"),
             var.join("kernel_port_actual"),
             var.join("qwenpaw-version"),
+            var.join("console-addon.json"),
+            var.join("console-preference.json"),
             var.join("settings-transaction.json"),
             var.join("web-proxy-transaction.json"),
             var.join("qwenpaw-config.log"),

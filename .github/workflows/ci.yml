@@ -18,6 +18,10 @@ jobs:
   validate:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    outputs:
+      preflight: ${{ steps.preflight.outcome }}
+      lint: ${{ steps.lint.outcome }}
+      audit_report: ${{ steps.audit_report.outcome }}
     steps:
       # Shared steps are expanded independently on each runner. Pin actions to commit SHAs.
       - &checkout
@@ -49,12 +53,15 @@ jobs:
           exit "$fail"
 
       - name: Preflight (version and repository hygiene)
+        id: preflight
         if: &python-ready ${{ !cancelled() && steps.python.outcome == 'success' }}
         run: bash scripts/preflight.sh
       - name: Static lint (Shell and management boundary)
+        id: lint
         if: *python-ready
         run: STRICT_CI=1 bash scripts/lint.sh
       - name: Verify AUDIT_REPORT.md is up-to-date
+        id: audit_report
         if: *python-ready
         run: python3 -B scripts/gen-audit.py --check
       - name: Official fnpack resolver regressions
@@ -110,6 +117,9 @@ jobs:
 
   web:
     runs-on: ubuntu-24.04
+    outputs:
+      web_tests: ${{ steps.web_tests.outcome }}
+      web_typecheck: ${{ steps.web_typecheck.outcome }}
     timeout-minutes: 15
     steps:
       - *checkout
@@ -127,18 +137,19 @@ jobs:
         run: npm ci --prefix web --registry="$NPM_REGISTRY" --no-audit --no-fund
       - name: Frontend dependency audit
         run: npm audit --prefix web --registry=https://registry.npmjs.org
-      - &chromium
-        name: Install Chromium and system dependencies
+      - name: Install Chromium and system dependencies
         id: browser
         if: &web-ready ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         working-directory: web
         run: npx playwright install --with-deps chromium
       - name: Frontend Node and browser behavior tests
+        id: web_tests
         if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
         env:
           QWENPAW_UI_ARTIFACT_DIR: ${{ github.workspace }}/build/ui-screenshots
         run: STRICT_CI=1 npm test --prefix web
       - name: Frontend strict typecheck
+        id: web_typecheck
         if: *web-ready
         run: npm run typecheck --prefix web
       - name: Console build and Gateway artifact checks
@@ -159,19 +170,37 @@ jobs:
 
   gateway:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    outputs:
+      gateway_chromium: ${{ steps.chromium.outcome }}
+      gateway_webkit: ${{ steps.webkit.outcome }}
+    timeout-minutes: 30
     env:
+      STRICT_CI: "1"
       PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/build/playwright-browsers
     steps:
       - *checkout
       - *web-node
       - *web-install
-      - *chromium
+      - name: Install both Gateway browsers
+        working-directory: web
+        run: npx playwright install --with-deps chromium webkit
       - name: Chromium Gateway UDS E2E delivery gate
+        id: chromium
+        env:
+          QWENPAW_UI_ARTIFACT_DIR: ${{ runner.temp }}/gateway-chromium
         run: sudo -E env "PATH=$PATH" QWENPAW_E2E_WEB_PROXY_PORT=0 npm run test:e2e:gateway --prefix web
+      - name: WebKit Gateway UDS E2E delivery gate
+        id: webkit
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        env:
+          QWENPAW_UI_ARTIFACT_DIR: ${{ runner.temp }}/gateway-webkit
+        run: sudo -E env "PATH=$PATH" QWENPAW_E2E_WEB_PROXY_PORT=0 npm run test:e2e:gateway:webkit --prefix web
 
   rust:
     runs-on: ubuntu-24.04
+    outputs:
+      rust_tests: ${{ steps.rust_tests.outcome }}
+      rust_clippy: ${{ steps.rust_clippy.outcome }}
     timeout-minutes: 20
     defaults:
       run:
@@ -186,17 +215,28 @@ jobs:
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
       - name: cargo test --locked
+        id: rust_tests
         if: &rust-ready ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: sudo -E env "PATH=$PATH" "CARGO_TARGET_DIR=${RUNNER_TEMP}/qwenpaw-root-target" cargo test --locked
       - name: cargo clippy --locked (warnings = errors)
+        id: rust_clippy
         if: *rust-ready
         run: cargo clippy --locked --all-targets -- -D warnings
 
   runtime:
     runs-on: ubuntu-24.04
+    outputs:
+      gateway_uds: ${{ steps.gateway_uds.outcome }}
+      locked_install: ${{ steps.locked_install.outcome }}
+      lifecycle: ${{ steps.lifecycle.outcome }}
+      venv_recovery_7: ${{ steps.recovery.outcome }}
     timeout-minutes: 20
     steps:
       - *checkout
+      - name: Install Brotli for UDS fixtures
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libbrotli-dev
       - name: Build release binaries for runtime regressions
         id: binaries
         working-directory: supervisor
@@ -208,6 +248,7 @@ jobs:
           sha256sum target/release/qwenpaw-supervisor target/release/qwenpaw-test-runtime
 
       - name: Lifecycle identity and concurrency regression
+        id: lifecycle
         if: &runtime-ready ${{ !cancelled() && steps.binaries.outcome == 'success' }}
         run: STRICT_CI=1 bash scripts/test-lifecycle.sh
       - name: Configuration callback regression
@@ -220,14 +261,20 @@ jobs:
         if: *runtime-ready
         run: python3 scripts/test-runtime-venv-contract.py
       - name: Hash-locked install and payload application regression
+        id: locked_install
         if: *runtime-ready
         run: python3 scripts/test-locked-install.py
       - name: Supervisor API and configuration transactions
         if: *runtime-ready
         run: python3 scripts/test-supervisor-api.py
-      - name: Gateway disconnected mutation recovery
+      - name: Gateway identity, origin and disconnected mutation recovery
+        id: gateway_uds
         if: *runtime-ready
-        run: sudo -E env "PATH=$PATH" python3 scripts/test-gateway-uds.py GatewayUDSTests.test_disconnected_configuration_retains_gate_until_rollback
+        run: |
+          sudo -E env "PATH=$PATH" STRICT_CI=1 python3 scripts/test-gateway-uds.py \
+            GatewayUDSTests.test_role_matrix_rejects_missing_and_ordinary_identity_without_side_effects \
+            GatewayUDSTests.test_csrf_origin_rejections_and_host_rewrite_success \
+            GatewayUDSTests.test_disconnected_configuration_retains_gate_until_rollback
 
       # Recovery needs both the ordinary runtime helper and the instrumented supervisor.
       - name: Build instrumented supervisor for crash injection
@@ -235,13 +282,14 @@ jobs:
         if: *runtime-ready
         run: CARGO_TARGET_DIR="$PWD/supervisor/target/test-hooks" cargo build --locked --release --features test-hooks --bin qwenpaw-supervisor --manifest-path supervisor/Cargo.toml
       - name: Venv transaction crash-injection (7 real SIGKILL points)
+        id: recovery
         if: ${{ !cancelled() && steps.hooks.outcome == 'success' }}
         run: bash scripts/test-venv-recovery.sh
 
   candidate:
     needs: [validate, web, gateway, rust, runtime]
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - *checkout
       - *python
@@ -249,32 +297,27 @@ jobs:
       - name: Install musl build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y musl-tools
-          rustup target add x86_64-unknown-linux-musl
-      - name: Build and audit unsigned candidate FPK
+          sudo apt-get install -y musl-tools gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+          rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+          bash .github/prepare-arm.sh
+      - name: Build and audit both unsigned targets and compare the batch
         env:
-          FPK_MODE: debug
-          FPK_OUT: ${{ runner.temp }}/qwenpaw-candidate
+          CANDIDATE_NEEDS: ${{ toJSON(needs) }}
           NPM_REGISTRY: ${{ vars.NPM_REGISTRY || 'https://registry.npmjs.org' }}
-        run: |
-          bash build.sh
-          cd "$FPK_OUT"
-          shopt -s nullglob
-          artifacts=(*.fpk *.fpk.sha256 *.fpk.fnpack.json)
-          fpk=${artifacts[0]:-}
-          if [[ ${#artifacts[@]} -ne 3 || $fpk != *-debug.fpk || ! -s $fpk || ! -s $fpk.sha256 || ! -s $fpk.fnpack.json ]]; then
-            echo '::error::候选目录应只包含一个调试包及其同名摘要和 fnpack 记录'
-            exit 1
-          fi
-          sha256sum -- "$fpk" | diff -u -- "$fpk.sha256" -
-      - name: Upload candidate for manual fnOS acceptance
+        run: bash .github/candidate.sh qwenpaw "$RUNNER_TEMP/qwenpaw-candidate"
+      - name: Archive x86 candidate and evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: qwenpaw-candidate-${{ github.sha }}
-          path: |
-            ${{ runner.temp }}/qwenpaw-candidate/*.fpk
-            ${{ runner.temp }}/qwenpaw-candidate/*.fpk.sha256
-            ${{ runner.temp }}/qwenpaw-candidate/*.fpk.fnpack.json
+          name: qwenpaw-candidate-x86-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/qwenpaw-candidate/x86/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: Archive ARM64 candidate and evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: qwenpaw-candidate-arm-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/qwenpaw-candidate/arm/
           if-no-files-found: error
           compression-level: 0
           retention-days: 14

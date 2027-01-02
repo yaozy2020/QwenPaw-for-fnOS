@@ -174,37 +174,6 @@ pub(super) async fn web_proxy_port_get(
     Json(data).into_response()
 }
 
-pub(super) async fn entry_migrate(
-    State(state): State<AppState>,
-    req: Request<axum::body::Body>,
-) -> axum::response::Response {
-    if !check_token(&state.token, &req) {
-        return err_json(StatusCode::UNAUTHORIZED, "invalid token");
-    }
-    let _operation = match begin_operation(&state) {
-        Ok(g) => g,
-        Err(response) => return *response,
-    };
-    #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Proof {
-        token: String,
-    }
-    let Ok(bytes) = axum::body::to_bytes(req.into_body(), 8192).await else {
-        return err_json(StatusCode::BAD_REQUEST, "请求无效");
-    };
-    let Ok(proof) = serde_json::from_slice::<Proof>(&bytes) else {
-        return err_json(StatusCode::BAD_REQUEST, "旧会话格式无效");
-    };
-    match crate::entry_login::migrate(&state.kernel, proof.token).await {
-        Ok(()) => {
-            state.events.invalidate();
-            Json(json!({"success":true})).into_response()
-        }
-        Err((status, msg)) => err_json(status, msg),
-    }
-}
-
 pub(super) async fn web_proxy_port_set(
     State(state): State<AppState>,
     req: Request<axum::body::Body>,
@@ -559,7 +528,7 @@ mod tests {
                                 }
                             }
                             let body: &[u8] = if request[..size].starts_with(b"GET /api/version ") {
-                                br#"{"version":"2.3.0"}"#
+                                br#"{"version":"2.3.0","fnos_core_ready":true}"#
                             } else {
                                 br#"{"enabled":true,"has_users":true}"#
                             };
@@ -691,7 +660,7 @@ with socket.socket() as s:
         with c:
             c.settimeout(2)
             if c.recv(4096).startswith(b'GET /api/version '):
-                c.sendall(b'HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{"version":"2.3.0"}')
+                c.sendall(b'HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{"version":"2.3.0","fnos_core_ready":true}')
 "#;
 
     fn cold_fixture(name: &str, delay: &str) -> (TestDir, AppState, KernelGuard) {

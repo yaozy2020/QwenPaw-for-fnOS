@@ -81,16 +81,18 @@ async fn manager_start_auto_assigns_and_persists_a_loopback_port() {
 }
 
 #[tokio::test]
-async fn previously_retired_ports_bind_successfully() {
-    for port in [19090, 19091] {
-        let dir = TestDir::new("web-proxy-formerly-retired");
-        let state = dir.state(free_port());
-        let manager = WebProxyManager::start(state, port, false).await.unwrap();
-        assert_eq!(manager.state().await, (port, false));
-        assert!(accepts_connections(port).await);
-        drop(manager);
-        assert!(wait_until_bindable(port).await);
-    }
+async fn an_explicitly_fixed_port_binds_accepts_connections_and_is_released() {
+    let dir = TestDir::new("web-proxy-fixed-port");
+    let state = dir.state(free_port());
+    let (reservation, port) = occupied_listener();
+    drop(reservation);
+
+    let manager = WebProxyManager::start(state, port, false).await.unwrap();
+
+    assert_eq!(manager.state().await, (port, false));
+    assert!(accepts_connections(port).await);
+    drop(manager);
+    assert!(wait_until_bindable(port).await);
 }
 
 #[tokio::test]

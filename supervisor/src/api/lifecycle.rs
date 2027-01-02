@@ -90,6 +90,10 @@ pub(super) async fn restart(
         Ok(guard) => guard,
         Err(response) => return *response,
     };
+    let plan = match state.core.preflight_runtime().await {
+        Ok(plan) => plan,
+        Err(error) => return err_json(StatusCode::CONFLICT, &error),
+    };
     state.kernel.stop().await;
     state.invalidate_auth_cache();
     if let Some(error) = stop_verification_error(&state.kernel) {
@@ -97,7 +101,7 @@ pub(super) async fn restart(
     }
     let kernel = Arc::clone(&state.kernel);
     let events = state.events.clone();
-    let res = tokio::task::spawn_blocking(move || kernel.spawn_observed(events))
+    let res = tokio::task::spawn_blocking(move || kernel.spawn_observed_with(events, Some(&plan)))
         .await
         .unwrap_or_else(|e| Err(e.to_string()));
     match res {

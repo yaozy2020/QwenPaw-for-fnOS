@@ -50,19 +50,15 @@ async function refreshDashboard() {
     </div>
     <div class="overview-installer" id="overviewInstaller" :hidden="!status.needsInstaller">
       <div class="installer-summary">
-        <div>
-          <span>{{ t('overview.targetVersion') }}</span>
-          <strong id="overviewInstallVersion">{{ target ? `v${target}${panel.versions.isAdapted() ? ` · ${panel.versions.patchLabel(target)}` : ''}` : t('overview.selectVersion') }}</strong>
-        </div>
+        <span>{{ t('overview.targetVersion') }}</span>
+        <strong id="overviewInstallVersion">{{ target ? `v${target}${panel.versions.isAdapted() ? ` · ${panel.versions.patchLabel(target)}` : ''}` : t(panel.versions.view.loading ? 'version.loading' : 'overview.selectVersion') }}</strong>
       </div>
-      <div class="installer-actions">
-        <a class="btn btn-outline" id="overviewGoInstall" href="#version">{{ t('overview.goInstall') }}</a>
-      </div>
-      <p class="card-note">{{ t('overview.changeTargetNote') }}</p>
+      <a class="btn btn-outline" id="overviewGoInstall" href="#version">{{ t('overview.goInstall') }}</a>
     </div>
     <button type="button" id="overviewRunningInstall" class="btn-outline" :hidden="!status.busyInstall || panel.progress.view.open" aria-haspopup="dialog" @click="panel.progress.attachRunning()">{{ t('overview.runningInstall') }}</button>
+    <p v-if="panel.service.view.error" id="serviceActionError" class="notice notice-danger" role="alert">{{ panel.service.view.error }}</p>
     <div class="card-actions service-actions" :hidden="!usable">
-      <a v-if="status.data?.installed && status.data?.running && status.data.startup !== 'starting' && status.reachable" class="btn-primary btn-sm overview-web-cta" href="/app/qwenpaw/web/" @click="panel.openConsole">{{ t('overview.openChat') }}</a>
+      <a v-if="status.consoleAvailable" class="btn-primary btn-sm overview-web-cta" href="/app/qwenpaw/web/" @click="panel.openConsole">{{ t('overview.openChat') }}</a>
       <button class="btn-primary btn-sm" id="btnStartService" :disabled="!!panel.service.view.pending" @click="panel.service.control('start')" :hidden="!!status.data?.running">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v16l14-8z"/></svg>{{ t('overview.startService') }}
       </button>

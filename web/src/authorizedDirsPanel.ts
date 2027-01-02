@@ -37,6 +37,7 @@ export function createAuthorizedDirsPanel({ service, visible, showToast, confirm
     if (service.busyInstall) return "authz.installBusy";
     if (service.data?.installed === false) return "authz.installFirst";
     if (!service.data?.installed) return "authz.unreachable";
+    if (service.starting) return "status.starting";
     return service.data.running ? null : "authz.startFirst";
   });
   const raw = reactive({
@@ -322,9 +323,12 @@ export function createAuthorizedDirsPanel({ service, visible, showToast, confirm
       const result = readStoredAuthorizationResult();
       const matches = result?.state === pendingState;
       pendingState = undefined;
-      if (matches && result.paths[0]) {
-        void bind(result);
-        return;
+      if (matches) {
+        if (result.method === 'pickUserFile' && result.paths[0]) {
+          void bind(result);
+          return;
+        }
+        clearStoredAuthorizationResult(result.state);
       }
     }
     if (visible()) void refresh();
